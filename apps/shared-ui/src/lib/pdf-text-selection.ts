@@ -1,8 +1,55 @@
 import type { PdfAnnotationAnchor } from "./pdf-annotations";
 import type { PdfTextQuotePart } from "./pending-pdf-quote";
+import type { DocumentSelection, PdfSelectionController } from "textglide";
+
+/** Sent to the `.pdf-viewer` element while its text selection changes, including mid-drag. */
+export const PDF_SELECTION_EVENT = "pdfselectionchange";
+const glides = new WeakMap<Element, PdfSelectionController>();
+
+export function setPdfGlide(reader: HTMLElement, glide: PdfSelectionController | null) {
+  if (glide) glides.set(reader, glide); else glides.delete(reader);
+}
+
+type PdfTextSource = { id: string; name: string };
+
+/** The quote and highlight cover exactly the outline the reader drew. */
+function readGlideSelection(reader: HTMLElement, source: PdfTextSource, selection: DocumentSelection) {
+  // Pages that were never on screen are still loading their text.
+  if (selection.incompletePages.length) return null;
+  const parts: PdfTextQuotePart[] = [];
+  const anchors: PdfAnnotationAnchor[] = [];
+  let anchor: DOMRect | undefined;
+  for (const { page, text, rects } of selection.pages) {
+    // A quote makes one paragraph per line, so blank lines would add empty ones.
+    const quote = text.replace(/\n+/g, "\n");
+    const regions = rects.flatMap(rect => {
+      const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+      const width = Math.min(1, rect.x + rect.width) - x, height = Math.min(1, rect.y + rect.height) - y;
+      return width > 0 && height > 0 ? [{ x, y, width, height }] : [];
+    });
+    if (!quote || !regions.length) continue;
+    const x = Math.min(...regions.map(region => region.x)), y = Math.min(...regions.map(region => region.y));
+    parts.push({ text: quote, source: { documentId: source.id, name: source.name, page, region: { x, y,
+      width: Math.min(1 - x, Math.max(...regions.map(region => region.x + region.width)) - x),
+      height: Math.min(1 - y, Math.max(...regions.map(region => region.y + region.height)) - y) } } });
+    anchors.push({ page, regions });
+    if (anchor) continue;
+    const bounds = reader.querySelector(`[data-pdf-page="${page}"]`)?.getBoundingClientRect();
+    if (!bounds) return null;
+    const first = regions.reduce((top, region) => region.y < top.y ? region : top);
+    anchor = new DOMRect(bounds.left + first.x * bounds.width, bounds.top + first.y * bounds.height, first.width * bounds.width, first.height * bounds.height);
+  }
+  return parts.length && anchor ? { parts, anchors, anchor } : null;
+}
 
 /** Read rendered text only: canvas pixels, source controls and reader chrome never enter a quote. */
-export function readPdfTextSelection(reader: HTMLElement, source: { id: string; name: string }) {
+export function readPdfTextSelection(reader: HTMLElement, source: PdfTextSource) {
+  const viewer = reader.closest(".pdf-viewer");
+  const glide = viewer && glides.get(viewer);
+  if (glide) {
+    const selection = glide.getSelection();
+    return selection && readGlideSelection(reader, source, selection);
+  }
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0);
