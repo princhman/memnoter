@@ -1,0 +1,86 @@
+/* Tokens match apps/shared-ui/src/App.css. */
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/dm-sans";
+
+:root {
+  color-scheme: light;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --primary: oklch(0.457 0.24 277.023);
+  --primary-foreground: oklch(0.962 0.018 272.314);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.46 0 0);
+  --destructive: oklch(0.46 0.19 27.325);
+  --input: oklch(0.922 0 0);
+  --border: oklch(0.922 0 0);
+  --ring: oklch(0.55 0 0);
+  --field: transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #111111;
+    --foreground: oklch(0.9 0 0);
+    --primary: oklch(0.398 0.195 277.366);
+    --muted: oklch(0.25 0 0);
+    --muted-foreground: oklch(0.72 0 0);
+    --destructive: oklch(0.77 0.1 22.216);
+    --input: oklch(1 0 0 / 15%);
+    --border: oklch(1 0 0 / 10%);
+    --ring: oklch(0.72 0 0);
+    --field: var(--muted);
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  width: 400px;
+  margin: 0;
+  padding: 0 12px;
+  background: var(--background);
+  color: var(--foreground);
+  font: 13px/1.4 "Inter Variable", sans-serif;
+}
+
+header { display: flex; align-items: center; justify-content: space-between; padding: 10px 0 8px; }
+h1 { margin: 0; font: 600 15px "DM Sans Variable", sans-serif; }
+p { margin: 0; }
+form { display: flex; flex-direction: column; gap: 8px; }
+#pairing, .notice { padding-bottom: 12px; }
+label { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; font-weight: 500; }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.row.three { grid-template-columns: 1fr 1fr 1fr; }
+.hint { color: var(--muted-foreground); font-weight: 400; }
+
+input, select, textarea, button {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--input);
+  border-radius: 0.625rem;
+  outline: none;
+}
+input, select, textarea { width: 100%; min-width: 0; padding: 4px 9px; background: var(--field); font-weight: 400; }
+input, select { height: 32px; }
+textarea { resize: vertical; field-sizing: content; min-height: 46px; max-height: 110px; }
+:is(input, select, textarea, button):focus-visible { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent); }
+
+button { height: 32px; padding: 0 10px; border-color: transparent; background: var(--primary); color: var(--primary-foreground); font-weight: 500; cursor: pointer; }
+button:hover { background: color-mix(in oklch, var(--primary) 85%, var(--background)); }
+button:disabled { opacity: 0.5; pointer-events: none; }
+button.outline { border-color: var(--border); background: var(--field); color: var(--foreground); }
+button.outline:hover, button.ghost:hover { background: var(--muted); }
+button.ghost { background: transparent; color: var(--foreground); }
+button.icon { width: 28px; height: 28px; padding: 6px; }
+button.icon svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.notice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+
+/* The actions stay in reach while the fields scroll. */
+footer { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; margin: 0 -12px; padding: 10px 12px 12px; border-top: 1px solid var(--border); background: var(--background); }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.result { overflow-wrap: anywhere; }
+.result.error { color: var(--destructive); }
+.result button { height: 26px; margin-left: 6px; }

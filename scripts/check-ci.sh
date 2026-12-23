@@ -39,6 +39,9 @@ run "script lifecycle contracts" python3 scripts/with-build-slot.py --resource w
 run "build" pnpm build
 run "marketing editor freshness" node scripts/check-marketing-demo.mjs
 run "lint" pnpm lint
+run "browser extension typecheck" pnpm --filter memnoter-browser-extension typecheck
+run "browser extension tests" pnpm --filter memnoter-browser-extension test
+run "browser extension build" pnpm --filter memnoter-browser-extension build
 run "fetch locked Rust sources for browser tests" cargo fetch --locked
 run "shared-ui tests" pnpm --filter memnoter-shared-ui test:ci
 run "cargo test" cargo test --workspace
