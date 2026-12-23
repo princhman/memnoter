@@ -26,6 +26,7 @@ impl Default for Settings {
 
 struct Recording {
     id: String,
+    module_id: String,
     meter: Arc<capture::Meter>,
     thread: std::thread::JoinHandle<()>,
 }
@@ -46,6 +47,10 @@ pub struct Recorder {
     /// Saved recordings a window has yet to announce, including any filed at
     /// launch before one was listening.
     saved: Mutex<Vec<store::Saved>>,
+    /// Recordings whose transcription failed, until retried or the next launch.
+    failed: Mutex<HashSet<String>>,
+    /// When the speech model last failed to load.
+    broken: Mutex<Option<Instant>>,
 }
 
 #[derive(serde::Serialize)]
@@ -64,6 +69,7 @@ struct ModelStatus {
 #[serde(rename_all = "camelCase")]
 struct Active {
     id: String,
+    module_id: String,
     seconds: u64,
     silent: bool,
 }
@@ -104,7 +110,9 @@ impl Recorder {
             error: download.error.as_ref().filter(|(id, _)| *id == spec.id).map(|(_, error)| error.clone()),
         }).collect();
         let active = self.recording.lock().unwrap().as_ref().map(|recording| Active {
-            id: recording.id.clone(),
+            // A long recording moves on to a new file every three hours.
+            id: self.live.lock().unwrap().clone().unwrap_or_else(|| recording.id.clone()),
+            module_id: recording.module_id.clone(),
             seconds: recording.meter.samples.load(Ordering::SeqCst) / store::RATE as u64,
             silent: recording.meter.silent.load(Ordering::SeqCst),
         });
@@ -178,7 +186,7 @@ impl Recorder {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let name = self.next_name(chrono::Local::now().format("Lecture %-d %b, %H:%M").to_string())?;
-        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id), name, store::PART_SAMPLES)?;
+        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id.clone()), name, store::PART_SAMPLES)?;
         let meter = Arc::new(capture::Meter::default());
         let (started, result) = std::sync::mpsc::channel();
         let thread = {
@@ -191,7 +199,7 @@ impl Recorder {
             let _ = std::fs::remove_dir_all(self.root().join(&id));
             return Err(error);
         }
-        *recording = Some(Recording { id, meter, thread });
+        *recording = Some(Recording { id, module_id, meter, thread });
         Ok(())
     }
 
@@ -216,7 +224,6 @@ impl Recorder {
 
     fn work(&self, app: &tauri::AppHandle) {
         let mut loaded: Option<model::Loaded> = None;
-        let mut failed = HashSet::new();
         let mut busy = Instant::now();
         store::discard_partial_decodes(&self.root());
         loop {
@@ -226,19 +233,20 @@ impl Recorder {
                 loaded = None;
             }
             // Loading takes memory, so only do it when something needs a transcript.
+            let before = self.failed.lock().unwrap().clone();
+            let mut failed = before.clone();
             let needed = self.live.lock().unwrap().is_some()
                 || std::fs::read_dir(self.root()).is_ok_and(|mut dirs| dirs.next().is_some())
                 || memnoter_core::untranscribed_recordings(self.core.data_dir(), &self.core.db)
                     .is_ok_and(|pending| pending.iter().any(|(id, _)| !failed.contains(id)));
-            if needed && loaded.is_none() {
+            let retry = self.broken.lock().unwrap().is_none_or(|at| at.elapsed() > Duration::from_secs(30));
+            if needed && loaded.is_none() && retry {
                 if let Some(spec) = wanted {
                     match model::Loaded::open(spec, &self.models()) {
                         Ok(model) => loaded = Some(model),
-                        Err(error) => {
-                            eprintln!("Loading {}: {error}", spec.id);
-                            std::thread::sleep(Duration::from_secs(30));
-                        }
+                        Err(error) => eprintln!("Loading {}: {error}", spec.id),
                     }
+                    *self.broken.lock().unwrap() = loaded.is_none().then(Instant::now);
                 }
             }
             let model = loaded.as_mut().map(|l| l as &mut dyn store::Transcriber);
@@ -247,17 +255,22 @@ impl Recorder {
                 store::Step::default()
             });
             self.saved.lock().unwrap().extend(step.saved);
-            if step.changed {
+            // Only the new ones: a retry may have cleared others meanwhile.
+            let new_failures: Vec<String> = failed.difference(&before).cloned().collect();
+            let changed = step.changed || !new_failures.is_empty();
+            self.failed.lock().unwrap().extend(new_failures);
+            if changed {
                 let _ = app.emit("desktop-documents-changed", ());
                 let _ = app.emit("recording-changed", ());
             }
-            if step.worked || self.live.lock().unwrap().is_some() {
+            let live = self.live.lock().unwrap().is_some();
+            if step.worked || live {
                 busy = Instant::now();
             } else if busy.elapsed() > Duration::from_secs(60) {
                 loaded = None;
             }
             if !step.worked {
-                std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(if live { 500 } else { 2000 }));
             }
         }
     }
@@ -279,6 +292,8 @@ pub fn start(app: &tauri::AppHandle, core: Arc<Core>) {
         live: Default::default(),
         download: Mutex::default(),
         saved: Mutex::default(),
+        failed: Mutex::default(),
+        broken: Mutex::default(),
         core,
     });
     if let Some(settings) = std::fs::read(recorder.settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
@@ -352,6 +367,21 @@ pub fn recording_take_saved(window: tauri::WebviewWindow, recorder: tauri::State
     let elsewhere = window.app_handle().webview_windows().values()
         .any(|other| other.label() != window.label() && other.is_focused().unwrap_or(false));
     if elsewhere { Vec::new() } else { std::mem::take(&mut *recorder.saved.lock().unwrap()) }
+}
+
+#[tauri::command]
+pub async fn recording_progress(recorder: tauri::State<'_, Arc<Recorder>>, document_id: String) -> Result<Option<store::View>, String> {
+    let live = recorder.live.lock().unwrap().clone();
+    let failed = recorder.failed.lock().unwrap().clone();
+    let broken = recorder.broken.lock().unwrap().is_some();
+    store::view(&recorder.core, &recorder.root(), live.as_deref(), &failed, broken, &document_id)
+}
+
+#[tauri::command]
+pub fn recording_retry(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, document_id: String) {
+    recorder.failed.lock().unwrap().remove(&document_id);
+    *recorder.broken.lock().unwrap() = None;
+    let _ = app.emit("recording-changed", ());
 }
 
 #[tauri::command]

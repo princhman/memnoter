@@ -12,6 +12,9 @@ pub const RATE: usize = 16_000;
 /// Three hours of 32 kbps audio is about 44 MB, under the 50 MB file limit.
 pub const PART_SAMPLES: u64 = (3 * 3600 * RATE) as u64;
 const CHUNK: usize = 30 * RATE;
+/// Shorter while recording, so that the text keeps up: cut at pauses, it reads
+/// as accurately as the long chunk and arrives in half the time.
+const LIVE_CHUNK: usize = 12 * RATE;
 
 pub type Live = Arc<Mutex<Option<String>>>;
 
@@ -197,13 +200,13 @@ fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     fs::read(m4a).map_err(text)
 }
 
-/// Where to cut the next chunk: the quietest moment in its last third.
-fn cut(pcm: &[f32]) -> usize {
+/// Where to cut a chunk of this size: the quietest moment in its last third.
+fn cut(pcm: &[f32], size: usize) -> usize {
     let window = 3 * RATE / 10;
-    (2 * CHUNK / 3..CHUNK - window)
+    (2 * size / 3..size - window)
         .step_by(RATE / 10)
         .min_by(|&a, &b| energy(&pcm[a..a + window]).total_cmp(&energy(&pcm[b..b + window])))
-        .map_or(CHUNK, |at| at + window / 2)
+        .map_or(size, |at| at + window / 2)
 }
 
 fn energy(pcm: &[f32]) -> f32 {
@@ -213,20 +216,20 @@ fn energy(pcm: &[f32]) -> f32 {
 /// Transcribes the next chunk, if there is one. Returns whether it did work,
 /// and saves the transcript once a finished recording has been read to the end.
 fn advance(core: &Core, dir: &Path, id: &str, live: bool, model: &mut dyn Transcriber) -> Result<bool, String> {
-    let state = dir.join("lines.json");
-    let mut progress: Progress = fs::read(&state).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let size = if live { LIVE_CHUNK } else { CHUNK };
+    let mut progress = read_progress(dir);
     let mut file = File::open(dir.join("audio.pcm")).map_err(text)?;
     let total = file.metadata().map_err(text)?.len() as usize / 2;
     let left = total.saturating_sub(progress.offset);
-    if live && left < CHUNK {
+    if live && left < size {
         return Ok(false);
     }
     if left > 0 {
         file.seek(SeekFrom::Start(progress.offset as u64 * 2)).map_err(text)?;
         let mut bytes = Vec::new();
-        file.take(CHUNK as u64 * 2).read_to_end(&mut bytes).map_err(text)?;
+        file.take(size as u64 * 2).read_to_end(&mut bytes).map_err(text)?;
         let pcm: Vec<f32> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
-        let end = if pcm.len() == CHUNK && (live || left > CHUNK) { cut(&pcm) } else { pcm.len() };
+        let end = if pcm.len() == size && (live || left > size) { cut(&pcm, size) } else { pcm.len() };
         // Models invent words for silence.
         if energy(&pcm[..end]) > 1e-7 {
             let start = (progress.offset * 1000 / RATE) as i64;
@@ -234,7 +237,7 @@ fn advance(core: &Core, dir: &Path, id: &str, live: bool, model: &mut dyn Transc
             progress.words.extend(words.into_iter().map(|word| Word { t: word.t + start, end: word.end + start, ..word }));
         }
         progress.offset += end;
-        write_json(&state, &progress)?;
+        write_json(&dir.join("lines.json"), &progress)?;
     }
     if !live && progress.offset >= total {
         let transcript = memnoter_core::Transcript { lines: lines(&progress.words), model: model.name() };
@@ -242,6 +245,66 @@ fn advance(core: &Core, dir: &Path, id: &str, live: bool, model: &mut dyn Transc
         fs::remove_dir_all(dir).map_err(text)?;
     }
     Ok(true)
+}
+
+fn read_progress(dir: &Path) -> Progress {
+    fs::read(dir.join("lines.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// Stored recordings in the order they are transcribed: those already started
+/// come first, so a later one never interrupts them.
+fn stored(root: &Path) -> Result<Vec<String>, String> {
+    let mut ids: Vec<String> = match fs::read_dir(root) {
+        Ok(entries) => entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(text(error)),
+    };
+    ids.sort_by_cached_key(|id| (!root.join(id).join("lines.json").exists(), id.clone()));
+    Ok(ids)
+}
+
+/// Where a recording without a finished transcript stands. Its lines are only
+/// ever shown: the transcript is saved, and synced, once all of it is read.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    pub name: String,
+    pub module_id: Option<String>,
+    /// "recording", "transcribing", "queued" or "failed".
+    pub state: &'static str,
+    pub percent: u8,
+    pub lines: Vec<TranscriptLine>,
+}
+
+pub fn view(core: &Core, root: &Path, live: Option<&str>, failed: &HashSet<String>, broken: bool, id: &str) -> Result<Option<View>, String> {
+    let dir = root.join(id);
+    let meta: Option<Meta> = fs::read(dir.join("meta.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let untranscribed = || memnoter_core::untranscribed_recordings(core.data_dir(), &core.db);
+    let waiting = untranscribed()?;
+    let added = meta.as_ref().is_none_or(|meta| meta.added);
+    if added && !waiting.iter().any(|(other, _)| other == id) {
+        return Ok(None);
+    }
+    let ready = |other: &String| !failed.contains(other) && live != Some(other);
+    let state = if failed.contains(id) || broken {
+        "failed"
+    } else if live == Some(id) {
+        "recording"
+    } else {
+        let head = stored(root)?.into_iter().find(|other| ready(other) && root.join(other).join("meta.json").exists())
+            .or_else(|| waiting.into_iter().map(|(other, _)| other).find(|other| ready(other)));
+        if head.as_deref() == Some(id) { "transcribing" } else { "queued" }
+    };
+    let progress = read_progress(&dir);
+    let total = fs::metadata(dir.join("audio.pcm")).map_or(0, |m| m.len() as usize / 2);
+    let (name, module_id) = meta.map_or_else(Default::default, |meta| (meta.name, meta.module_id));
+    Ok(Some(View {
+        name,
+        module_id,
+        state,
+        percent: (progress.offset * 100 / total.max(1)).min(99) as u8,
+        lines: lines(&progress.words),
+    }))
 }
 
 #[derive(Default)]
@@ -254,21 +317,18 @@ pub struct Step {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Saved {
     pub id: String,
     pub name: String,
+    pub module_id: Option<String>,
 }
 
 /// One unit of background work. Failures are remembered in `failed` for this
 /// launch and leave the audio where it is.
 pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transcriber>, failed: &mut HashSet<String>) -> Result<Step, String> {
     let mut done = Step::default();
-    let mut ids: Vec<String> = match fs::read_dir(root) {
-        Ok(entries) => entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(text(error)),
-    };
-    ids.sort();
+    let ids = stored(root)?;
     // Read after listing: a recording started meanwhile is not in the list.
     let current = live.lock().unwrap().clone();
     for id in ids.iter().filter(|id| !failed.contains(*id) && current.as_ref() != Some(id)).cloned().collect::<Vec<_>>() {
@@ -282,7 +342,7 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
                 write_json(&dir.join("meta.json"), &meta)?;
                 fs::remove_file(dir.join("audio.m4a")).map_err(text)?;
                 done.changed = true;
-                done.saved.push(Saved { id: id.clone(), name: meta.name.clone() });
+                done.saved.push(Saved { id: id.clone(), name: meta.name.clone(), module_id: meta.module_id.clone() });
             }
             let finished = !memnoter_core::recording_exists(&core.db, &id)?
                 || memnoter_core::recording_transcript(&core.db, id.clone())?.is_some();
@@ -298,8 +358,9 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
         }
     }
     let Some(model) = model else { return Ok(done) };
-    let mut queue: Vec<String> = ids.into_iter().filter(|id| current.as_ref() != Some(id) && root.join(id).is_dir()).collect();
-    queue.extend(current.clone());
+    // The lecture being recorded goes first, so a backlog never delays its text.
+    let mut queue: Vec<String> = current.iter().cloned().collect();
+    queue.extend(ids.into_iter().filter(|id| current.as_ref() != Some(id) && root.join(id).is_dir()));
     for id in queue.into_iter().filter(|id| !failed.contains(id)).collect::<Vec<_>>() {
         let is_live = current.as_ref() == Some(&id);
         match advance(core, &root.join(&id), &id, is_live, model) {
@@ -393,7 +454,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(saved, [Saved { id: id.clone(), name: "Lecture".into() }]);
+        assert_eq!(saved, [Saved { id: id.clone(), name: "Lecture".into(), module_id: None }]);
         let lines = memnoter_core::recording_transcript(&core.db, id).unwrap().unwrap().lines;
         let got: Vec<_> = lines.iter().map(|line| (line.t, line.text.as_str())).collect();
         assert_eq!(got, [(1000, "Hello."), (19_000, "We're mindful of Dr. Who.")]);
@@ -440,6 +501,58 @@ mod tests {
         memnoter_core::list_documents(core.data_dir(), &core.db, None).unwrap()
     }
 
+    fn record(root: &Path, live: &Live, id: &str, seconds: usize) -> Writer {
+        let mut writer = Writer::create(root, live.clone(), id.into(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        writer.write(&tone(seconds)).unwrap();
+        writer
+    }
+
+    #[test]
+    fn the_live_recording_goes_ahead_of_a_backlog_and_its_text_stays_local_until_finished() {
+        let (core, root, old) = setup();
+        drop(record(&root, &Live::default(), &old, 70));
+        let (live, id) = (Live::default(), uuid::Uuid::new_v4().to_string());
+        let writer = record(&root, &live, &id, 25);
+        let mut model = Fake(Vec::new());
+        let mut failed = HashSet::new();
+        let see = |id: &str, failed: &HashSet<String>| view(&core, &root, live.lock().unwrap().as_deref(), failed, false, id).unwrap().unwrap();
+        step(&core, &root, &live, Some(&mut model), &mut failed).unwrap();
+        assert!(model.0[0] <= LIVE_CHUNK);
+        let now = see(&id, &failed);
+        assert_eq!((now.state, now.lines[0].text.as_str(), now.name.as_str()), ("recording", "words.", "Lecture"));
+        assert_eq!(memnoter_core::recording_transcript(&core.db, id.clone()).unwrap(), None);
+        // The second live chunk, then the first of the old recording.
+        step(&core, &root, &live, Some(&mut model), &mut failed).unwrap();
+        step(&core, &root, &live, Some(&mut model), &mut failed).unwrap();
+        assert!(model.0[2] > LIVE_CHUNK);
+        assert_eq!(see(&old, &failed).state, "transcribing");
+        assert!(see(&old, &failed).percent > 20);
+        drop(writer);
+        // The one already started is not overtaken.
+        fs::remove_file(root.join(&id).join("lines.json")).unwrap();
+        step(&core, &root, &live, None, &mut failed).unwrap();
+        fs::create_dir_all(root.join(&id)).unwrap();
+        assert_eq!(see(&id, &failed).state, "queued");
+    }
+
+    #[test]
+    fn a_failed_recording_says_so_until_it_is_retried() {
+        struct Broken;
+        impl Transcriber for Broken {
+            fn name(&self) -> String { "broken".into() }
+            fn transcribe(&mut self, _: &[f32]) -> Result<Vec<Word>, String> { Err("no".into()) }
+        }
+        let (core, root, id) = setup();
+        drop(record(&root, &Live::default(), &id, 40));
+        let mut failed = HashSet::new();
+        step(&core, &root, &Live::default(), Some(&mut Broken), &mut failed).unwrap();
+        assert_eq!(view(&core, &root, None, &failed, false, &id).unwrap().unwrap().state, "failed");
+        failed.remove(&id);
+        drain(&core, &root, &Live::default(), &mut Fake(Vec::new()));
+        assert!(view(&core, &root, None, &failed, false, &id).unwrap().is_none());
+        assert!(memnoter_core::recording_transcript(&core.db, id).unwrap().is_some());
+    }
+
     #[test]
     fn a_long_recording_continues_in_a_second_part_without_losing_audio() {
         let (_, root, first) = setup();
@@ -484,10 +597,10 @@ mod tests {
         let live = Live::default();
         let mut writer = Writer::create(&root, live.clone(), id.clone(), None, "Lecture".into(), PART_SAMPLES).unwrap();
         writer.write(&tone(40)).unwrap();
-        // Only whole chunks are read while the recording is still going.
+        // Only whole chunks, short ones, are read while the recording is still going.
         let mut model = Fake(Vec::new());
         drain(&core, &root, &live, &mut model);
-        assert_eq!(model.0.len(), 1);
+        assert!(model.0.len() >= 2 && model.0.iter().all(|&length| length <= LIVE_CHUNK));
         assert!(documents(&core).is_empty());
         drop(writer);
         fs::remove_file(root.join(&id).join("lines.json")).unwrap();
