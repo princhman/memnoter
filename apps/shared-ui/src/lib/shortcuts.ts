@@ -43,6 +43,7 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "review.flag", title: "Flag card, in review", keys: "Mod-1…7" },
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
+  { id: "agent.toggle", title: "Toggle agent chat", keys: "Mod-j" },
   { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
   { id: "pdf.open-beside", title: "Open beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open full screen", keys: "Mod-Shift-o" },

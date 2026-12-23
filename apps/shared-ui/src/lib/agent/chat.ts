@@ -5,7 +5,9 @@ import { AGENT_NAMES, agentSettings, setAgentSettings, type AgentId } from "./se
 import type { AgentHost } from "./tools.ts";
 
 export type Message =
-  | { id: number; type: "user" | "assistant" | "error"; text: string }
+  | { id: number; type: "user"; text: string }
+  | { id: number; type: "assistant"; text: string }
+  | { id: number; type: "error"; text: string }
   | { id: number; type: "activity"; text: string; failed?: string }
   | { id: number; type: "approval"; text: string; state: "pending" | "allowed" | "denied" };
 
@@ -22,6 +24,8 @@ let serial = 0;
 // Bumped by every new chat, so an old turn cannot write into it.
 let generation = 0;
 const answers = new Map<number, (allowed: boolean) => void>();
+
+agentSettings.subscribe(() => { if (!agentSettings.state.enabled) newChat(); });
 
 export function setAgentHost(next: AgentHost) { host = next; }
 export function setAgentRuntime(next: Runtime) { runtime = next; }

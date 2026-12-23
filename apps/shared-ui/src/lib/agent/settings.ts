@@ -26,3 +26,11 @@ export function setAgentSettings(patch: Partial<AgentSettings>) {
   agentSettings.setState(old => ({ ...old, ...patch }));
   try { localStorage.setItem(KEY, JSON.stringify(agentSettings.state)); } catch { /* Lasts until restart. */ }
 }
+
+// Another window changed them.
+if (typeof window !== "undefined") window.addEventListener?.("storage", event => { if (event.key === KEY) agentSettings.setState(load); });
+
+export const agentPanel = createStore({ open: false, width: 400 });
+export function setAgentPanel(patch: Partial<{ open: boolean; width: number }>) {
+  agentPanel.setState(old => ({ ...old, ...patch }));
+}

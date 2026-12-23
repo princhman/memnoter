@@ -5,22 +5,24 @@ const MIN_MAIN = 360;
 const clampWidth = (width: number) => Math.max(320, Math.min(4000, width));
 const paneWidth = (width: number) => `min(${width}px, max(320px, calc(100% - ${MIN_MAIN}px)))`;
 
-export function ResizablePdfPane({ width, onWidthChange, label, paneRef, children }: {
+export function ResizablePdfPane({ width, onWidthChange, label, dividerLabel, paneRef, children }: {
   width: number;
   onWidthChange: (width: number) => void;
   label: string;
+  dividerLabel?: string;
   paneRef?: Ref<HTMLElement>;
   children: ReactNode;
 }) {
   return <>
-    <PdfPaneDivider width={width} onWidthChange={onWidthChange} />
+    <PdfPaneDivider label={dividerLabel} width={width} onWidthChange={onWidthChange} />
     <aside ref={paneRef} aria-label={label} className="flex min-h-0 shrink-0 flex-col bg-background" style={{ width: paneWidth(width) }}>
       {children}
     </aside>
   </>;
 }
 
-export function PdfPaneDivider({ width, onWidthChange, touchMax }: {
+export function PdfPaneDivider({ width, onWidthChange, touchMax, label = "Resize files panel" }: {
+  label?: string;
   width: number;
   onWidthChange: (width: number) => void;
   touchMax?: number;
@@ -36,7 +38,7 @@ export function PdfPaneDivider({ width, onWidthChange, touchMax }: {
     if (commit) onWidthChange(drag.width);
   }, [onWidthChange]);
   useEffect(() => () => finishResize(false), [finishResize]);
-  return <div role="separator" aria-label="Resize files panel" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={320} aria-valuemax={touchMax ?? 4000} tabIndex={0} className={touchMax ? "native-file-divider" : "relative z-20 w-1 shrink-0 touch-none cursor-col-resize bg-border hover:bg-primary focus-visible:bg-primary focus-visible:outline-none"} onKeyDown={event => {
+  return <div role="separator" aria-label={label} aria-orientation="vertical" aria-valuenow={width} aria-valuemin={320} aria-valuemax={touchMax ?? 4000} tabIndex={0} className={touchMax ? "native-file-divider" : "relative z-20 w-1 shrink-0 touch-none cursor-col-resize bg-border hover:bg-primary focus-visible:bg-primary focus-visible:outline-none"} onKeyDown={event => {
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); finishResize(false); onWidthChange(clampWidth(width + (event.key === "ArrowLeft" ? 20 : -20))); }
     }} onPointerDown={event => {
       if (event.button !== 0 || !event.isPrimary || resize.current) return;

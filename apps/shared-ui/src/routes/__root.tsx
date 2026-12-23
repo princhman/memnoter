@@ -34,6 +34,7 @@ import { useSectionNavigationShortcuts } from "@/hooks/use-section-navigation-sh
 import { FileBreadcrumb } from "@/components/file-breadcrumb";
 import { useAnyWorksheetOpen, WORKSHEET_ACTIONS_SLOT } from "@/lib/pdf-pane";
 import { ModuleReviewButton } from "@/components/module-review-button";
+import { AgentButton, AgentDock } from "@/components/agent/dock";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { UndoRedo } from "@/components/undo-redo";
 import { FindBar } from "@/components/find-bar";
@@ -311,6 +312,7 @@ const NormalRootLayout = () => {
                 <ModuleReviewAction />
                 {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
                 <FilesPanelButton />
+                <AgentButton />
               </div>
             </header>
 
@@ -321,6 +323,7 @@ const NormalRootLayout = () => {
               <Outlet />
             </main>
           </SidebarInset>
+          <AgentDock />
           <div data-tauri-drag-region="deep" className="absolute left-0 top-0 z-50 flex h-8 items-center">
             {/* Traffic lights cover this corner only in the Mac app window. */}
             {showTrafficLights && <div className="h-full w-(--app-traffic-lights-width)" />}
