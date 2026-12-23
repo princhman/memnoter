@@ -52,7 +52,10 @@ function focusSelectedTab() {
   });
 }
 
-/** The panel's top row. The chat's own controls sit at its end. */
+/** With tabs, the panel's row already names what is below it. */
+export const useSideTabbed = () => usePanel().tabs.length > 1;
+
+/** The panel's top row. The shown tab's own controls sit at its end. */
 export function SidePanelTabs({ tab, controls }: { tab: "page" | "chat"; controls?: ReactNode }) {
   const { tabs, side, activity } = usePanel();
   const overlay = useOverlayPanel();

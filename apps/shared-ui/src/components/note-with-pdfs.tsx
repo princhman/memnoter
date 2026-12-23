@@ -5,10 +5,10 @@ import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { useChatShowing } from "@/lib/agent/settings";
 import { toggleTab, useRegisterSide } from "@/lib/side-panel";
-import { SidePanelTabs } from "./side-panel-tabs";
+import { SidePanelTabs, useSideTabbed } from "./side-panel-tabs";
 import { setModulePage, setOpenedModule, useModulePage } from "@/lib/store";
 import { QuestionBank } from "./question-bank";
-import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft } from "lucide-react";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
@@ -33,6 +33,8 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   useEffect(() => { setOpenedModule(moduleId); }, [moduleId]);
   const { data: docs = [] } = useDocuments();
   const pane = usePdfPane(moduleId);
+  const tabbed = useSideTabbed();
+  const [actions, setActions] = useState<HTMLElement | null>(null);
   const showingQuestions = bankEnabled && (!showModulePage || modulePage === "questions");
   const worksheetOpen = useWorksheetOpen(moduleId);
   const root = useRef<HTMLDivElement>(null);
@@ -84,12 +86,12 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   }} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} onOpenNote={showingQuestions ? openQuoteNote : undefined} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
     <div key={showingQuestions ? "questions" : "note"} className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
     {open && <ResizablePdfPane width={pane.width} onWidthChange={setPaneWidth} label="Files" paneRef={aside} panel>
-      <SidePanelTabs tab="page" />
+      <SidePanelTabs tab="page" controls={tabbed ? <div ref={setActions} className="contents" /> : undefined} />
       {active ? <div className="min-h-0 flex-1"><DocumentViewer key={active.id} doc={active} notePane={!showingQuestions} paneModuleId={moduleId}
         leading={<>
           <ToolButton label="All files" onClick={() => updatePdfPane(moduleId, { active: null })}><ChevronLeft /></ToolButton>
           <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>
-        </>} /></div> : <PdfFileList moduleId={moduleId} originPane={{ moduleId, modulePage: showingQuestions ? "questions" : "notes" }} />}
+        </>} /></div> : <PdfFileList moduleId={moduleId} originPane={{ moduleId, modulePage: showingQuestions ? "questions" : "notes" }} actionsSlot={tabbed ? actions : undefined} />}
     </ResizablePdfPane>}
   </div></div>;
 }

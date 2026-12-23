@@ -10,7 +10,7 @@ import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { documentName } from "@/lib/pdf-state";
 import { acceptsPanelShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { toggleTab, useRegisterSide } from "@/lib/side-panel";
-import { SidePanelTabs } from "./side-panel-tabs";
+import { SidePanelTabs, useSideTabbed } from "./side-panel-tabs";
 import { useDocuments } from "@/lib/use-documents";
 import { DocumentViewer } from "./document-viewer";
 import { FileBrowser } from "./file-browser";
@@ -62,7 +62,7 @@ function SideNote({ doc, side }: { doc: DocumentRecord; side: FileSide }) {
   </div>;
 }
 
-function SideFiles({ doc, side }: { doc: DocumentRecord; side: FileSide }) {
+function SideFiles({ doc, side, actionsSlot }: { doc: DocumentRecord; side: FileSide; actionsSlot?: HTMLElement | null }) {
   const { data: documents = [] } = useDocuments();
   // The main file is never its own companion.
   const file = documents.find(item => item.id === side.fileId && item.id !== doc.id);
@@ -73,7 +73,7 @@ function SideFiles({ doc, side }: { doc: DocumentRecord; side: FileSide }) {
       <span className="min-w-0 truncate text-sm">{documentName(file.name)}</span>
     </>} />
   </div>;
-  if (doc.moduleId) return <PdfFileList moduleId={doc.moduleId} excludeDocumentId={doc.id} onOpen={open} />;
+  if (doc.moduleId) return <PdfFileList moduleId={doc.moduleId} excludeDocumentId={doc.id} onOpen={open} actionsSlot={actionsSlot} />;
   return <FileBrowser excludeDocumentId={doc.id} compact canCreate={false} onOpen={open}
     listClassName="min-h-0 flex-1 select-auto overflow-y-auto overscroll-contain" />;
 }
@@ -86,10 +86,13 @@ function View({ shown, children }: { shown: boolean; children: ReactNode }) {
 function Panel({ doc, side }: { doc: DocumentRecord; side: FileSide }) {
   const [visited, setVisited] = useState<FileSideView[]>([side.view]);
   if (!visited.includes(side.view)) setVisited([...visited, side.view]);
-  return <div className="relative flex min-h-0 flex-1 flex-col">
+  const tabbed = useSideTabbed();
+  const [actions, setActions] = useState<HTMLElement | null>(null);
+  return <><SidePanelTabs tab="page" controls={tabbed ? <div ref={setActions} className="contents" /> : undefined} />
+    <div className="relative flex min-h-0 flex-1 flex-col">
     {visited.includes("note") && <View shown={side.view === "note"}><SideNote doc={doc} side={side} /></View>}
-    {visited.includes("files") && <View shown={side.view === "files"}><SideFiles doc={doc} side={side} /></View>}
-  </div>;
+    {visited.includes("files") && <View shown={side.view === "files"}><SideFiles doc={doc} side={side} actionsSlot={tabbed ? side.view === "files" ? actions : null : undefined} /></View>}
+    </div></>;
 }
 
 export function FileWithSide({ doc, children }: { doc: DocumentRecord; children: (quoteInNote: false | undefined) => ReactNode }) {
@@ -117,7 +120,6 @@ export function FileWithSide({ doc, children }: { doc: DocumentRecord; children:
   return <div ref={root} className="relative flex h-full min-h-0">
     <div className="min-w-0 flex-1">{children(quoting ? false : undefined)}</div>
     {side.open && <ResizablePdfPane width={side.width} onWidthChange={setWidth} label="Beside the file" dividerLabel="Resize side panel" panel>
-      <SidePanelTabs tab="page" />
       <Panel doc={doc} side={side} />
     </ResizablePdfPane>}
   </div>;

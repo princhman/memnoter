@@ -1,6 +1,6 @@
 import { hideChat } from "@/lib/agent/settings";
 import { toggleTab, useRegisterSide } from "@/lib/side-panel";
-import { SidePanelTabs } from "./side-panel-tabs";
+import { SidePanelTabs, useSideTabbed } from "./side-panel-tabs";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { useQuery } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
@@ -156,7 +156,7 @@ function WorksheetReferenceNote({ moduleId, title, onBack }: { moduleId: string;
   </>;
 }
 
-function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string; view: ReferenceView; onChoose: (view: ReferenceView) => void }) {
+function WorksheetReferenceView({ moduleId, view, onChoose, actionsSlot }: { moduleId: string; view: ReferenceView; onChoose: (view: ReferenceView) => void; actionsSlot?: HTMLElement | null }) {
   const { data: docs = [] } = useDocuments();
   const { data: modules = [] } = useModules();
   const showFiles = () => onChoose({ kind: "files" });
@@ -165,7 +165,7 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
     <ActiveEditorProvider><DocumentViewer key={active.id} doc={active} worksheetReference
       leading={<ReferenceBack label="All files" title={documentName(active.name)} onBack={showFiles} />} /></ActiveEditorProvider>
   </div>;
-  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false}
+  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false} actionsSlot={actionsSlot}
     onOpen={doc => onChoose({ kind: "pdf", documentId: doc.id })}
     headerActions={<Button variant="ghost" size="sm" onClick={() => onChoose({ kind: "note" })}>Notes</Button>} />;
   const title = modules.find(module => module.id === moduleId)?.name || "Untitled note";
@@ -177,6 +177,8 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
 function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: BesideProps) {
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(() => parsePdfPane(null).width);
+  const tabbed = useSideTabbed();
+  const [actions, setActions] = useState<HTMLElement | null>(null);
   const [view, setView] = useState<ReferenceView>({ kind: "files" });
   const root = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
@@ -231,8 +233,8 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
       {children}
     </div>
     {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside} panel>
-      <SidePanelTabs tab="page" />
-      <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} />
+      <SidePanelTabs tab="page" controls={tabbed ? <div ref={setActions} className="contents" /> : undefined} />
+      <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} actionsSlot={tabbed ? actions : undefined} />
     </ResizablePdfPane>}
   </div>;
 }
