@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { ChartColumn, ChevronDown, ChevronRight, PanelsTopLeft } from "lucide-react";
@@ -21,6 +22,7 @@ import { CardCounts } from "./card-counts";
 import { ActivityCalendar } from "./home-charts";
 import { Button } from "./ui/button";
 import { IconTooltip } from "./ui/icon-tooltip";
+import { ToolButton } from "./ui/tool-button";
 import { MiddleTruncate } from "./middle-truncate";
 import { useModuleSectionNavigation } from "./module-section-menu";
 import { useOpenStatistics } from "@/hooks/use-statistics";
@@ -89,6 +91,9 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
   const { data: modules = [], isPending: loadingModules } = useModules();
   const [expanded, setExpanded] = useState(() => new Set(savedViews.get(moduleId)?.expanded));
   const home = useRef<HTMLDivElement>(null);
+  const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
+  const countsId = useId();
+  useLayoutEffect(() => setHeaderActions(document.getElementById("page-actions-slot")), []);
   const restoredScroll = useRef(savedViews.get(moduleId)?.scroll ?? 0);
   const index = useQuery(indexQuery);
   const due = useDueCounts(index.isSuccess);
@@ -171,37 +176,36 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
     return () => window.removeEventListener("keydown", keydown);
   }, [canStart, startToday]);
 
-  const showCards = () => void navigateSection("cards", moduleId);
-  const browseActions = <div className="flex justify-end gap-2">
-    <Button size="sm" variant="ghost" className="px-2" onClick={showCards}>
-      <PanelsTopLeft />Cards
-    </Button>
-    <Button size="sm" variant="ghost" className="px-2" onClick={() => void openStatistics()}>
-      <ChartColumn />Statistics
-    </Button>
-  </div>;
+  const showStatistics = <Button size="sm" variant="ghost" className="px-2" onClick={() => void openStatistics()}>
+    <ChartColumn />Statistics
+  </Button>;
+  const needsStudyMore = ready && hasCards && !canStart;
   const hasError = index.isError || inventory.isError || due.isError;
 
   return <div ref={home} tabIndex={-1} className="mx-auto w-full max-w-[44rem] space-y-7 outline-hidden">
-    {ready && days.size > 0 && <ActivityCalendar days={days} today={today} names={names} action={browseActions} />}
-    {ready && days.size === 0 && (hasCards || resume) && browseActions}
+    {headerActions && createPortal(
+      <div className="flex shrink-0 items-center gap-2">
+        {needsStudyMore && <span className="whitespace-nowrap text-xs text-muted-foreground">
+          {limited?.new || limited?.review ? "Daily limit reached" : "No cards due"}
+        </span>}
+        <ToolButton label="Cards" hint={formatKeys(action("navigation.cards").keys)} size="icon-xs"
+          side="bottom" onClick={() => void navigateSection("cards", moduleId)}>
+          <PanelsTopLeft aria-hidden="true" />
+        </ToolButton>
+        {canStart && <IconTooltip label={buttonLabel} hint={formatKeys(action("review.today").keys)} side="bottom">
+          <Button size="xs" className="gap-2" aria-label={buttonLabel} aria-describedby={countsId} onClick={startToday}>
+            {buttonLabel}
+            <CardCounts id={countsId} counts={counts} monochrome className="font-normal" />
+          </Button>
+        </IconTooltip>}
+        {needsStudyMore && <Button size="xs" variant="secondary" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>}
+      </div>, headerActions)}
+    {ready && (days.size > 0
+      ? <ActivityCalendar days={days} today={today} names={names} action={showStatistics} />
+      : <div className="flex justify-end">{showStatistics}</div>)}
     {ready && !hasCards && !resume && <div className="grid min-h-[min(60dvh,30rem)] content-center justify-items-center gap-3">
       <h1 className="text-base font-medium">No cards yet</h1>
-      <div className="flex flex-wrap justify-center gap-2">
-        {capabilities.folderImport && <Button onClick={() => requestApp(IMPORT_ANKI_EVENT)}>Import cards</Button>}
-        <Button variant="secondary" onClick={showCards}><PanelsTopLeft />Cards</Button>
-      </div>
-    </div>}
-    {ready && (hasCards || resume) && <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
-      {canStart ? <>
-        <IconTooltip label={buttonLabel} hint={formatKeys(action("review.today").keys)}>
-          <Button onClick={startToday}>{buttonLabel}</Button>
-        </IconTooltip>
-        <CardCounts counts={counts} className="text-sm" />
-      </> : <>
-        <p className="text-sm text-muted-foreground">{limited?.new || limited?.review ? "Daily limit reached" : "No cards due"}</p>
-        <Button variant="secondary" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>
-      </>}
+      {capabilities.folderImport && <Button onClick={() => requestApp(IMPORT_ANKI_EVENT)}>Import cards</Button>}
     </div>}
     {ready && hasCards && <section className="space-y-2" aria-labelledby="review-one-part">
       <h2 id="review-one-part" className="text-base font-semibold">Review one part</h2>
