@@ -953,7 +953,21 @@ struct HandwritingEditor: View {
         // Leave a draft this version can't read for one that can.
         guard let (archive, recovery) = decoded else { return }
         let name = recovery.name.isEmpty ? "Recovered handwriting.memink" : recovery.name
-        _ = try await archive.addDocument(named: name, in: modules.first { $0.id == recovery.moduleId }?.id, client: client)
+        let module = modules.first { $0.id == recovery.moduleId }?.id
+        do {
+            _ = try await archive.addDocument(named: name, in: module, client: client)
+        } catch HandwritingArchive.Failure.tooLarge {
+            // A draft can outgrow the file limit. Its ink and its photos each
+            // fit, and both copies keep their places on the board.
+            let ink = try await archive.withoutImages.addDocument(named: name, in: module, client: client)
+            do {
+                _ = try await archive.withoutInk.addDocument(named: "Images from \(name)", in: module, client: client)
+            } catch {
+                // The draft still holds everything, so the next try starts over.
+                try? await client.write("delete_document", LibraryDocumentArgs(id: ink.id))
+                throw error
+            }
+        }
         try await draft.remove(through: .max)
         await draft.removeUnusedImages()
     }

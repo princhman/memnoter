@@ -94,6 +94,14 @@ struct HandwritingArchive: Sendable {
     var viewport: HandwritingViewport? = nil
     let images: [DrawingImage]
 
+    var withoutImages: Self {
+        Self(layout: layout, paper: paper, origin: origin, drawing: drawing, viewport: viewport, images: [])
+    }
+
+    var withoutInk: Self {
+        Self(layout: layout, paper: paper, origin: origin, drawing: PKDrawing(), viewport: viewport, images: images)
+    }
+
     func encoded(includePreview: Bool = true, ink: Data? = nil) throws -> Data {
         try contentChunks(includePreview: includePreview, ink: ink).reduce(into: Data()) { $0.append($1) }
     }

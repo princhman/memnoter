@@ -68,7 +68,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     }
 }
 
-private struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
+struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
 private struct RenameDocumentArgs: Encodable, Sendable { let id: String; let name: String }
 private struct FolderItemArgs: Encodable, Sendable { let item: FileFolderRecord }
 private struct PlaceDocumentsArgs: Encodable, Sendable {

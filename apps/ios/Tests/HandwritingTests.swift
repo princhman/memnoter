@@ -338,6 +338,51 @@ final class HandwritingTests: XCTestCase {
         XCTAssertTrue(untouched.isEmpty)
     }
 
+    @MainActor func testFilesRestoresADraftOverTheFileLimitAsInkAndImages() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try await CoreClient.open(root)
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 60)).jpegData(withCompressionQuality: 0.8) { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
+        }
+        // A JPEG reader ignores what follows the image, so padding makes it large.
+        let bytes = photo + Data(count: 2_090_000)
+        let images = (0..<20).map { index in
+            DrawingImage(id: UUID(), frame: CGRect(x: index * 90, y: 30, width: 80, height: 60),
+                         bytes: bytes, pixelSize: CGSize(width: 80, height: 60))
+        }
+        // PencilKit packs repeated ink, so every point is different.
+        let drawing = PKDrawing(strokes: (0..<1_000).map { _ in
+            let points = (0..<2_000).map { index in
+                PKStrokePoint(location: CGPoint(x: .random(in: 4000...4600), y: .random(in: 4000...4600)), timeOffset: Double(index) / 240,
+                              size: CGSize(width: 3, height: 3), opacity: 1, force: .random(in: 0...1), azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date()))
+        })
+        let archive = HandwritingArchive(layout: .whiteboard, paper: .grid, origin: .zero, drawing: drawing, images: images)
+        XCTAssertThrowsError(try archive.encoded(includePreview: false)) {
+            XCTAssertEqual($0 as? HandwritingArchive.Failure, .tooLarge)
+        }
+        let draft = DrawingDraftStore(directory: root, moduleId: "handwriting:gone")
+        let recovery = HandwritingArchive.Recovery(base: "base", name: "Board.memink", moduleId: "gone")
+        try await draft.save(archive.recoveryBytes(ink: drawing.dataRepresentation(), recovery), images: images, revision: 1)
+
+        try await HandwritingRecovery.restore(in: root, client: client)
+        try await HandwritingRecovery.restore(in: root, client: client)
+        let restored: [LibraryDocument] = try await client.call("list_documents", Empty())
+        XCTAssertEqual(Set(restored.map(\.name)), ["Board.memink", "Images from Board.memink"])
+        XCTAssertEqual(restored.count, 2)
+        for document in restored {
+            let model = HandwritingModel(document: document, client: client, directory: root, preferences: .standard)
+            await model.load()
+            XCTAssertNil(model.error)
+            let isInk = document.name == "Board.memink"
+            XCTAssertEqual(model.canvas.drawing.strokes.count, isInk ? 1_000 : 0)
+            XCTAssertEqual(model.canvas.imageLayer?.images.count, isInk ? 0 : 20)
+        }
+    }
+
     @MainActor func testCloseAndBackgroundCaptureFinalStrokeAfterToolEnd() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
