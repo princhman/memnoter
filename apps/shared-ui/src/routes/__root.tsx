@@ -5,7 +5,7 @@ import { UpdateNotice } from "@/components/update-notice";
 import { isShowingModule } from "@/lib/open-module";
 import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
-import { FilesPanelButton, PdfHeaderActions } from "@/components/pdf-header-actions";
+import { PdfHeaderActions } from "@/components/pdf-header-actions";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { inReviewSession, REVIEW_SECTION_EVENT, type ReviewSearch } from "@/lib/review-resume";
 import { useBackToReview, useOpenStatistics, useStatisticsShortcut } from "@/hooks/use-statistics";
@@ -34,7 +34,8 @@ import { useSectionNavigationShortcuts } from "@/hooks/use-section-navigation-sh
 import { FileBreadcrumb } from "@/components/file-breadcrumb";
 import { useAnyWorksheetOpen, WORKSHEET_ACTIONS_SLOT } from "@/lib/pdf-pane";
 import { ModuleReviewButton } from "@/components/module-review-button";
-import { AgentButton, AgentDock } from "@/components/agent/dock";
+import { AgentDock } from "@/components/agent/dock";
+import { SidePanelButton } from "@/components/side-panel-tabs";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { UndoRedo } from "@/components/undo-redo";
 import { FindBar } from "@/components/find-bar";
@@ -311,19 +312,21 @@ const NormalRootLayout = () => {
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
                 <ModuleReviewAction />
                 {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
-                <FilesPanelButton />
-                <AgentButton />
+                <SidePanelButton />
               </div>
             </header>
 
             <UpdateNotice />
             <div className="relative h-0 shrink-0"><FindBar /></div>
 
-            <main className={ownScroll ? "min-h-0 flex-1 overflow-hidden" : "app-scroll-container min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8"}>
-              <Outlet />
-            </main>
+            {/* The panel sits under the header, so the header stays put when its tabs change. */}
+            <div className="flex min-h-0 flex-1">
+              <main className={ownScroll ? "min-h-0 min-w-0 flex-1 overflow-hidden" : "app-scroll-container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8"}>
+                <Outlet />
+              </main>
+              <AgentDock />
+            </div>
           </SidebarInset>
-          <AgentDock />
           <div data-tauri-drag-region="deep" className="absolute left-0 top-0 z-50 flex h-8 items-center">
             {/* Traffic lights cover this corner only in the Mac app window. */}
             {showTrafficLights && <div className="h-full w-(--app-traffic-lights-width)" />}

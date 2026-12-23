@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { ArrowLeft, ChevronDown, SquarePen, X } from "lucide-react";
+import { History, SquarePen } from "lucide-react";
 import { ResizablePdfPane } from "@/components/resizable-pdf-pane";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { chat, newChat, restore, send, showChat, showHistory } from "@/lib/agent/chat";
-import { agentPanel, closeChat, setAgentPanel } from "@/lib/agent/settings";
-import { cn } from "@/lib/utils";
+import { SidePanelTabs } from "@/components/side-panel-tabs";
+import { setPanelWidth, usePanelWidth } from "@/lib/side-panel";
 import { Composer } from "./composer";
 import { Conversation } from "./conversation";
 import { HistoryList } from "./history-list";
@@ -29,21 +29,12 @@ function Empty() {
   </div>;
 }
 
-/** The header button that opened the panel closes it; only an overlay, which covers it, needs its own. */
-function Header({ closable }: { closable: boolean }) {
-  const title = useSelector(chat, state => state.title);
+function Controls() {
   const view = useSelector(chat, state => state.view);
-  return <div className="flex h-8 shrink-0 items-center gap-1 px-2">
-    {view === "history"
-      ? <Button variant="ghost" size="sm" className="min-w-0 gap-1.5" onClick={showChat}><ArrowLeft /><span className="truncate">Chats</span></Button>
-      : <Button variant="ghost" size="sm" className="min-w-0 shrink gap-1" aria-label={`${title || "New chat"}, show past chats`} onClick={() => void showHistory()}>
-        <span className="truncate">{title || "New chat"}</span><ChevronDown className="text-muted-foreground" />
-      </Button>}
-    <div className="ml-auto flex shrink-0 gap-1">
-      <ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>
-      {closable && <ToolButton label="Close agent chat" onClick={closeChat}><X /></ToolButton>}
-    </div>
-  </div>;
+  return <>
+    <ToolButton label="Past chats" pressed={view === "history"} onClick={() => view === "history" ? showChat() : void showHistory()}><History /></ToolButton>
+    <ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>
+  </>;
 }
 
 // The page's floating outline sits at the window's edge and must clear the panel.
@@ -58,34 +49,24 @@ function clearOutline(pane: HTMLElement | null) {
   return () => { observer.disconnect(); root.style.removeProperty("--agent-pane-width"); };
 }
 
-// Narrower than this, the panel lies over the page instead of squeezing it.
-const NARROW = "(max-width: 1000px)";
-
-/** Stays mounted behind Files, so the reply, draft and scroll position stay. */
+/** Stays mounted behind the page's tabs, so the reply, draft and scroll position stay. */
 export default function AgentPanel({ visible }: { visible: boolean }) {
   useAgentHost();
-  const width = useSelector(agentPanel, state => state.width);
+  const width = usePanelWidth();
   const view = useSelector(chat, state => state.view);
   const empty = useSelector(chat, state => !state.messages.length && state.status === "idle");
   const saveError = useSelector(chat, state => state.saveError);
-  const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches);
   useEffect(() => { void restore(); }, []);
-  useEffect(() => {
-    const query = matchMedia(NARROW);
-    const update = () => setNarrow(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
   useEffect(() => { if (!visible) document.documentElement.style.removeProperty("--agent-pane-width"); }, [visible]);
 
-  const content = <div className="flex min-h-0 flex-1 flex-col text-sm">
-    <Header closable={narrow} />
-    {view === "history" ? <HistoryList /> : <>
-      {empty ? <Empty /> : <Conversation />}
-      {saveError && <p role="alert" className="px-4 text-destructive">{saveError}</p>}
-      <Composer visible={visible} />
-    </>}
-  </div>;
-  if (narrow) return <aside aria-label="Agent chat" className={cn("absolute inset-y-0 right-0 z-[60] flex w-[min(400px,100%)] flex-col bg-background pt-1 shadow-2xl", !visible && "pointer-events-none invisible")}>{content}</aside>;
-  return <ResizablePdfPane chat hidden={!visible} paneRef={visible ? clearOutline : undefined} width={width} onWidthChange={value => setAgentPanel({ width: value })} label="Agent chat" dividerLabel="Resize agent chat">{content}</ResizablePdfPane>;
+  return <ResizablePdfPane chat hidden={!visible} paneRef={visible ? clearOutline : undefined} width={width} onWidthChange={setPanelWidth} label="Agent chat" dividerLabel="Resize agent chat">
+    <div className="flex min-h-0 flex-1 flex-col text-sm">
+      <SidePanelTabs tab="chat" controls={<Controls />} />
+      {view === "history" ? <HistoryList /> : <>
+        {empty ? <Empty /> : <Conversation />}
+        {saveError && <p role="alert" className="px-4 text-destructive">{saveError}</p>}
+        <Composer visible={visible} />
+      </>}
+    </div>
+  </ResizablePdfPane>;
 }

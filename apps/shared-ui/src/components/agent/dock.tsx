@@ -3,31 +3,15 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { MessageSquare } from "lucide-react";
-import { ToolButton } from "@/components/ui/tool-button";
-import { agentPanel, agentSettings, closeChat, setAgentPanel, useChatShowing } from "@/lib/agent/settings";
-import { isTauri } from "@/lib/backend";
+import { useChatEnabled } from "@/components/side-panel-tabs";
+import { agentPanel } from "@/lib/agent/settings";
 import { useCommand } from "@/lib/commands";
-import { action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { action, matchesShortcut } from "@/lib/shortcuts";
+import { toggleTab } from "@/lib/side-panel";
 
 const AgentPanel = lazy(() => import("./panel"));
 
-const useEnabled = () => useSelector(agentSettings, state => state.enabled) && isTauri();
-const toggle = () => agentPanel.state.open ? closeChat() : setAgentPanel({ open: true });
-
-const ACTIVITY = { running: "replying", waiting: "waiting for approval" };
-
-export function AgentButton() {
-  const enabled = useEnabled();
-  const open = useChatShowing();
-  const activity = useSelector(agentPanel, state => state.activity);
-  if (!enabled) return null;
-  const hidden = !open && activity;
-  const label = open ? "Hide agent chat" : hidden ? `Agent chat, ${ACTIVITY[activity]}` : "Agent chat";
-  return <ToolButton label={label} hint={formatKeys(action("agent.toggle").keys)} pressed={open} onClick={toggle} className="relative">
-    <MessageSquare />
-    {hidden && <span aria-hidden="true" className={`absolute top-1 right-1 size-2 rounded-full bg-primary ${activity === "running" ? "animate-pulse motion-reduce:animate-none" : ""}`} />}
-  </ToolButton>;
-}
+const toggle = () => toggleTab("chat");
 
 function Enabled() {
   const open = useSelector(agentPanel, state => state.open);
@@ -48,5 +32,5 @@ function Enabled() {
 }
 
 export function AgentDock() {
-  return useEnabled() ? <Enabled /> : null;
+  return useChatEnabled() ? <Enabled /> : null;
 }

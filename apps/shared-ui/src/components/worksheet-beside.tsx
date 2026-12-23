@@ -1,4 +1,6 @@
-import { agentPanel, hideChat, useChatShowing } from "@/lib/agent/settings";
+import { hideChat } from "@/lib/agent/settings";
+import { toggleTab, useRegisterSide } from "@/lib/side-panel";
+import { SidePanelTabs } from "./side-panel-tabs";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { useQuery } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
@@ -13,7 +15,7 @@ import type { DocumentRecord } from "@/lib/documents";
 import { useModules } from "@/lib/modules";
 import { worksheetPdfRequest } from "@/lib/pdf-pane";
 import { documentName, parsePdfPane } from "@/lib/pdf-state";
-import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { acceptsPanelShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { useSyncedImageUrl } from "@/lib/synced-image";
 import { useDocuments } from "@/lib/use-documents";
 import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
@@ -174,36 +176,26 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
 
 function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: BesideProps) {
   const [open, setOpen] = useState(false);
-  // Chat takes this side while it shows; the reference stays mounted behind it.
-  const chat = useChatShowing();
-  const shown = open && !chat;
-  useEffect(() => {
-    let closed = agentPanel.state.closed;
-    const subscription = agentPanel.subscribe(() => {
-      if (agentPanel.state.closed === closed) return;
-      closed = agentPanel.state.closed;
-      setOpen(false);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
   const [width, setWidth] = useState(() => parsePdfPane(null).width);
   const [view, setView] = useState<ReferenceView>({ kind: "files" });
   const root = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const aside = useRef<HTMLElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   const scroll = useRef<number | null>(null);
   const outerScroll = useCallback(() => root.current?.parentElement?.closest<HTMLElement>(".app-scroll-container"), []);
   const pdfRequest = useSelector(worksheetPdfRequest, request =>
     request?.moduleId === moduleId && request.attemptId === attemptId ? request : null);
-  const toggle = useCallback(() => {
-    scroll.current = (open ? main.current : outerScroll())?.scrollTop ?? 0;
-    if (open && aside.current?.contains(document.activeElement)) {
-      trigger.current?.focus({ preventScroll: true });
-    }
+  const show = useCallback(() => {
+    if (!open) scroll.current = outerScroll()?.scrollTop ?? 0;
     hideChat();
-    setOpen(!shown);
-  }, [open, shown, outerScroll]);
+    setOpen(true);
+  }, [open, outerScroll]);
+  const close = useCallback(() => {
+    scroll.current = main.current?.scrollTop ?? 0;
+    setOpen(false);
+  }, []);
+  useRegisterSide({ page: `worksheet:${attemptId}`, tabs: ["files"], view: "files", open, width, show, close, setWidth });
+  const toggle = useCallback(() => toggleTab("files"), []);
   useLayoutEffect(() => {
     const scroller = open ? main.current : outerScroll();
     if (scroll.current !== null && scroller) scroller.scrollTop = scroll.current;
@@ -220,12 +212,12 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
 
   const shortcut = action("pdf.toggle-pane");
   useEffect(() => registerCommand({
-    id: "worksheet.open-beside", title: "Toggle files panel", shortcut: formatKeys(shortcut.keys),
+    id: "worksheet.open-beside", title: "Show or hide files", shortcut: formatKeys(shortcut.keys),
     keywords: ["open", "beside", "worksheet", "note", "file", "pdf", "image"], run: toggle,
   }), [shortcut.keys, toggle]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!matchesShortcut(event, shortcut.keys) || !acceptsPdfShortcut(event, [root.current, toolbar], true)) return;
+      if (!matchesShortcut(event, shortcut.keys) || !acceptsPanelShortcut(event, [root.current, toolbar], true)) return;
       event.preventDefault();
       event.stopPropagation();
       toggle();
@@ -234,15 +226,12 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [shortcut.keys, toggle, toolbar]);
 
-  const button = <ToolButton ref={trigger} label={shown ? "Hide files" : "Show files"}
-    hint={formatKeys(shortcut.keys)} pressed={shown} onClick={toggle} className="worksheet-beside-open shrink-0"><PanelRight /></ToolButton>;
   return <div ref={root} className="worksheet-beside" data-desktop-pane data-split={open || undefined}>
-    {toolbar && createPortal(button, toolbar)}
     <div ref={main} className={open ? "worksheet-beside-main app-scroll-container flex-1" : undefined}>
-      {!toolbar && <div className="worksheet-beside-fallback mx-auto flex max-w-3xl justify-end">{button}</div>}
       {children}
     </div>
-    {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside}>
+    {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside} panel>
+      <SidePanelTabs tab="page" />
       <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} />
     </ResizablePdfPane>}
   </div>;

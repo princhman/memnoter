@@ -31,7 +31,7 @@ export function setAgentSettings(patch: Partial<AgentSettings>) {
 // Another window changed them.
 if (typeof window !== "undefined") window.addEventListener?.("storage", event => { if (event.key === KEY) agentSettings.setState(load); });
 
-// The window's one side panel shows Files or the chat. `open` means the chat.
+// The chat's place in the window's side panel. `open` means its tab shows.
 const PANEL_KEY = "agent-panel";
 
 function panelStorage() {
@@ -44,8 +44,6 @@ function loadPanel() {
   return {
     open: saved.open === true,
     width: typeof saved.width === "number" && Number.isFinite(saved.width) ? saved.width : 400,
-    /** Counts the times the user closed the panel, which denies what is waiting. */
-    closed: 0,
     /** What a hidden chat is doing, for its button. */
     activity: undefined as "running" | "waiting" | undefined,
   };
@@ -58,13 +56,9 @@ export function setAgentPanel(patch: Partial<typeof agentPanel.state>) {
   try { panelStorage().setItem(PANEL_KEY, JSON.stringify({ open: agentPanel.state.open, width: agentPanel.state.width })); } catch { /* Lasts until restart. */ }
 }
 
-/** Switches the panel to Files; the chat carries on behind it. */
+/** Takes the chat off screen; it carries on behind. */
 export function hideChat() {
   if (agentPanel.state.open) setAgentPanel({ open: false });
-}
-
-export function closeChat() {
-  setAgentPanel({ open: false, closed: agentPanel.state.closed + 1 });
 }
 
 export const chatShowing = () => agentSettings.state.enabled && agentPanel.state.open;

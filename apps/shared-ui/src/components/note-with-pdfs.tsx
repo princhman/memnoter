@@ -3,7 +3,9 @@ import { receiveDocumentDrop } from "./add-pdf";
 import { useBankGate } from "@/lib/question-bank";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { agentPanel, useChatShowing } from "@/lib/agent/settings";
+import { useChatShowing } from "@/lib/agent/settings";
+import { toggleTab, useRegisterSide } from "@/lib/side-panel";
+import { SidePanelTabs } from "./side-panel-tabs";
 import { setModulePage, setOpenedModule, useModulePage } from "@/lib/store";
 import { QuestionBank } from "./question-bank";
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
@@ -11,7 +13,7 @@ import { ChevronLeft } from "lucide-react";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
-import { acceptsPdfShortcut, action, matchesShortcut } from "@/lib/shortcuts";
+import { acceptsPanelShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { registerCommand } from "@/lib/commands";
 import { PdfFileList } from "./pdf-file-list";
 import { ResizablePdfPane } from "./resizable-pdf-pane";
@@ -40,16 +42,10 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const open = pane.open;
   const chat = useChatShowing();
   const shown = open && !chat;
-  // Closing the side panel closes Files too, not only the chat over it.
-  useEffect(() => {
-    let closed = agentPanel.state.closed;
-    const subscription = agentPanel.subscribe(() => {
-      if (agentPanel.state.closed === closed) return;
-      closed = agentPanel.state.closed;
-      updatePdfPane(moduleId, { open: false });
-    });
-    return () => subscription.unsubscribe();
-  }, [moduleId]);
+  const showFiles = useCallback(() => updatePdfPane(moduleId, { open: true }), [moduleId]);
+  const closeFiles = useCallback(() => updatePdfPane(moduleId, { open: false }), [moduleId]);
+  useRegisterSide(worksheetOpen ? null : { page: `module:${moduleId}`, tabs: ["files"], view: "files",
+    open: pane.open, width: pane.width, show: showFiles, close: closeFiles, setWidth: setPaneWidth });
   // The pane's width depends on its container (paneWidth uses %), so publish
   // the measured width for page-level overlays positioned beside it.
   const aside = useRef<HTMLElement>(null);
@@ -66,19 +62,18 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   }, [shown, pane.width]);
   useEffect(() => {
     if (worksheetOpen) return;
-    return registerCommand({ id: "pdf.toggle-pane", title: "Toggle files panel", keywords: ["pdf"],
-      run: () => updatePdfPane(moduleId, { open: !shown }) });
-  }, [moduleId, shown, worksheetOpen]);
+    return registerCommand({ id: "pdf.toggle-pane", title: "Show or hide files", keywords: ["pdf"], run: () => toggleTab("files") });
+  }, [worksheetOpen]);
   useEffect(() => {
     if (worksheetOpen) return;
     const toggle = (event: KeyboardEvent) => {
-      if (!matchesShortcut(event, action("pdf.toggle-pane").keys) || !acceptsPdfShortcut(event, [root.current])) return;
+      if (!matchesShortcut(event, action("pdf.toggle-pane").keys) || !acceptsPanelShortcut(event, [root.current])) return;
       event.preventDefault(); event.stopPropagation();
-      updatePdfPane(moduleId, { open: !shown });
+      toggleTab("files");
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [moduleId, shown, worksheetOpen]);
+  }, [worksheetOpen]);
   return <div ref={root} onDragOverCapture={event => {
     if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
   }} onDropCapture={event => {
@@ -88,7 +83,8 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
     receiveDocumentDrop(event, moduleId);
   }} data-pdf-note={moduleId} className="relative flex h-full min-h-0 flex-col"><PdfQuoteNavigation moduleId={moduleId} /><PdfQuoteControls moduleId={moduleId} onOpenNote={showingQuestions ? openQuoteNote : undefined} /><div className="note-with-pdfs flex min-h-0 min-w-0 flex-1">
     <div key={showingQuestions ? "questions" : "note"} className="app-scroll-container min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8">{showModulePage && bankEnabled && modulePage === "questions" ? <QuestionBank moduleId={moduleId} headerToolbar onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} /> : children}</div>
-    {open && <ResizablePdfPane width={pane.width} onWidthChange={setPaneWidth} label="Files" paneRef={aside}>
+    {open && <ResizablePdfPane width={pane.width} onWidthChange={setPaneWidth} label="Files" paneRef={aside} panel>
+      <SidePanelTabs tab="page" />
       {active ? <div className="min-h-0 flex-1"><DocumentViewer key={active.id} doc={active} notePane={!showingQuestions} paneModuleId={moduleId}
         leading={<>
           <ToolButton label="All files" onClick={() => updatePdfPane(moduleId, { active: null })}><ChevronLeft /></ToolButton>

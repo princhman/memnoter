@@ -121,13 +121,6 @@ export function denyPending() {
   for (const id of [...answers.keys()]) answer(id, false);
 }
 
-let closed = agentPanel.state.closed;
-agentPanel.subscribe(() => {
-  if (agentPanel.state.closed === closed) return;
-  closed = agentPanel.state.closed;
-  denyPending();
-});
-
 const hooks = {
   host: () => host,
   level: () => agentSettings.state.approval,

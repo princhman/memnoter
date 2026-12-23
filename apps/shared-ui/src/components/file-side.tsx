@@ -1,15 +1,16 @@
 // The note or another file beside a full-page file.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useRouterState } from "@tanstack/react-router";
-import { ChevronDown, ChevronLeft, NotebookText, PanelRight } from "lucide-react";
-import { agentPanel, useChatShowing } from "@/lib/agent/settings";
+import { ChevronDown, ChevronLeft, NotebookText } from "lucide-react";
+import { useChatShowing } from "@/lib/agent/settings";
 import { registerCommand } from "@/lib/commands";
 import type { DocumentRecord } from "@/lib/documents";
-import { HAS_FILE_SIDE, readFileSide, updateFileSide, useFileSide, type FileSide, type FileSideView } from "@/lib/file-side";
+import { HAS_FILE_SIDE, updateFileSide, useFileSide, type FileSide, type FileSideView } from "@/lib/file-side";
 import { useModules } from "@/lib/modules";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { documentName } from "@/lib/pdf-state";
-import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { acceptsPanelShortcut, action, matchesShortcut } from "@/lib/shortcuts";
+import { toggleTab, useRegisterSide } from "@/lib/side-panel";
+import { SidePanelTabs } from "./side-panel-tabs";
 import { useDocuments } from "@/lib/use-documents";
 import { DocumentViewer } from "./document-viewer";
 import { FileBrowser } from "./file-browser";
@@ -96,53 +97,28 @@ export function FileWithSide({ doc, children }: { doc: DocumentRecord; children:
   const chat = useChatShowing();
   const root = useRef<HTMLDivElement>(null);
   const shown = side.open && !chat;
-  const toggleFiles = useCallback(() => updateFileSide(doc.id, shown && side.view === "files" ? { open: false } : { open: true, view: "files" }), [doc.id, shown, side.view]);
-  // Closing the side panel closes this too, not only the chat over it.
-  useEffect(() => {
-    let closed = agentPanel.state.closed;
-    const subscription = agentPanel.subscribe(() => {
-      if (agentPanel.state.closed === closed) return;
-      closed = agentPanel.state.closed;
-      if (readFileSide(doc.id).open) updateFileSide(doc.id, { open: false });
-    });
-    return () => subscription.unsubscribe();
-  }, [doc.id]);
+  const show = useCallback((view: FileSideView) => updateFileSide(doc.id, { open: true, view }), [doc.id]);
+  const close = useCallback(() => updateFileSide(doc.id, { open: false }), [doc.id]);
+  const setWidth = useCallback((width: number) => updateFileSide(doc.id, { width }), [doc.id]);
+  useRegisterSide(HAS_FILE_SIDE ? { page: `file:${doc.id}`, tabs: ["note", "files"], view: side.view,
+    open: side.open, width: side.width, show, close, setWidth } : null);
   useEffect(() => {
     if (!HAS_FILE_SIDE) return;
     const toggle = (event: KeyboardEvent) => {
-      if (!matchesShortcut(event, action("pdf.toggle-pane").keys) || !acceptsPdfShortcut(event, [root.current, document.getElementById("pdf-toolbar")])) return;
-      event.preventDefault(); event.stopPropagation(); toggleFiles();
+      if (!matchesShortcut(event, action("pdf.toggle-pane").keys) || !acceptsPanelShortcut(event, [root.current, document.getElementById("pdf-toolbar")])) return;
+      event.preventDefault(); event.stopPropagation(); toggleTab("files");
     };
     window.addEventListener("keydown", toggle, true);
-    const unregister = registerCommand({ id: "pdf.toggle-pane", title: "Toggle files panel", keywords: ["pdf"], run: toggleFiles });
+    const unregister = registerCommand({ id: "pdf.toggle-pane", title: "Show or hide files", keywords: ["pdf"], run: () => toggleTab("files") });
     return () => { window.removeEventListener("keydown", toggle, true); unregister(); };
-  }, [toggleFiles]);
+  }, []);
   if (!HAS_FILE_SIDE) return <>{children(undefined)}</>;
   const quoting = shown && side.view === "note" && (side.noteModuleId ?? doc.moduleId) === doc.moduleId && !!doc.moduleId;
   return <div ref={root} className="relative flex h-full min-h-0">
     <div className="min-w-0 flex-1">{children(quoting ? false : undefined)}</div>
-    {side.open && <ResizablePdfPane width={side.width} onWidthChange={width => updateFileSide(doc.id, { width })} label="Beside the file" dividerLabel="Resize side panel">
+    {side.open && <ResizablePdfPane width={side.width} onWidthChange={setWidth} label="Beside the file" dividerLabel="Resize side panel" panel>
+      <SidePanelTabs tab="page" />
       <Panel doc={doc} side={side} />
     </ResizablePdfPane>}
   </div>;
-}
-
-function Toggle({ documentId, view }: { documentId: string; view: FileSideView }) {
-  const side = useFileSide(documentId);
-  const chat = useChatShowing();
-  const pressed = side.open && !chat && side.view === view;
-  const name = view === "note" ? "note" : "files";
-  return <ToolButton label={pressed ? `Hide ${name}` : `Show ${name}`} pressed={pressed}
-    hint={view === "files" ? formatKeys(action("pdf.toggle-pane").keys) : undefined}
-    onClick={() => updateFileSide(documentId, pressed ? { open: false } : { open: true, view })}>
-    {view === "note" ? <NotebookText /> : <PanelRight />}
-  </ToolButton>;
-}
-
-/** The header's Note and Files buttons on the full-page reader. */
-export function FileSideButtons() {
-  const documentId = useRouterState({ select: state => (state.matches[state.matches.length - 1]?.params as { documentId?: string } | undefined)?.documentId });
-  const { data: documents } = useDocuments();
-  if (!HAS_FILE_SIDE || !documentId || !documents?.some(doc => doc.id === documentId)) return null;
-  return <><Toggle documentId={documentId} view="note" /><Toggle documentId={documentId} view="files" /></>;
 }
