@@ -1,4 +1,6 @@
-import { createContext, useContext, useState, type RefObject } from "react";
+import { createContext, useContext, useRef, useState, type RefObject } from "react";
+import { TextSelection } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import type { DocxEditorRef } from "@stll/folio-react";
 import { BookMarked, Quote } from "lucide-react";
 import { toast } from "sonner";
@@ -17,6 +19,16 @@ export function useWordReferenceActions(editor: RefObject<DocxEditorRef | null>)
   const context = useContext(WordReferencesContext);
   const enabled = useReferencesEnabled();
   const [picking, setPicking] = useState(false);
+  // The picker takes focus; the citation goes where the caret was when it opened.
+  const caret = useRef<{ view: EditorView; from: number; to: number } | null>(null);
+  const restoreCaret = () => {
+    const target = caret.current;
+    caret.current = null;
+    if (!target || target.view.isDestroyed) return;
+    const size = target.view.state.doc.content.size;
+    target.view.focus();
+    target.view.dispatch(target.view.state.tr.setSelection(TextSelection.create(target.view.state.doc, Math.min(target.from, size), Math.min(target.to, size))));
+  };
   if (!context?.moduleId || !enabled) return null;
   const moduleId = context.moduleId;
   const bibliography = async () => {
@@ -27,12 +39,17 @@ export function useWordReferenceActions(editor: RefObject<DocxEditorRef | null>)
   return {
     items: (disabled: boolean) => <>
       <DropdownMenuSeparator />
-      <MenuItem label="Citation…" icon={Quote} action={() => setPicking(true)} disabled={disabled} />
+      <MenuItem label="Citation…" icon={Quote} action={() => {
+        const view = editor.current?.getEditorRef()?.getActiveView();
+        caret.current = view ? { view, from: view.state.selection.from, to: view.state.selection.to } : null;
+        setPicking(true);
+      }} disabled={disabled} />
       <MenuItem label={hasWordBibliography(editor.current) ? "Update bibliography" : "Bibliography"} icon={BookMarked} action={() => { void bibliography(); }} disabled={disabled} />
     </>,
-    dialog: picking && <ReferencePicker moduleId={moduleId} onClose={() => { setPicking(false); editor.current?.focus(); }}
+    dialog: picking && <ReferencePicker moduleId={moduleId} onClose={() => { setPicking(false); restoreCaret(); }}
       onInsert={picked => {
         setPicking(false);
+        restoreCaret();
         if (insertWordCitation(editor.current, picked)) context.onCited();
         else toast.error("Could not insert the citation");
       }} />,
