@@ -171,21 +171,25 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
     return () => window.removeEventListener("keydown", keydown);
   }, [canStart, startToday]);
 
-  const showStatistics = <Button size="sm" variant="ghost" onClick={() => void openStatistics()}>
-    <ChartColumn />Statistics
-  </Button>;
-  const showCards = <Button variant="secondary" onClick={() => void navigateSection("cards", moduleId)}>
-    <PanelsTopLeft />Cards
-  </Button>;
+  const showCards = () => void navigateSection("cards", moduleId);
+  const browseActions = <div className="flex justify-end gap-2">
+    <Button size="sm" variant="ghost" className="px-2" onClick={showCards}>
+      <PanelsTopLeft />Cards
+    </Button>
+    <Button size="sm" variant="ghost" className="px-2" onClick={() => void openStatistics()}>
+      <ChartColumn />Statistics
+    </Button>
+  </div>;
   const hasError = index.isError || inventory.isError || due.isError;
 
   return <div ref={home} tabIndex={-1} className="mx-auto w-full max-w-[44rem] space-y-7 outline-hidden">
-    {ready && days.size > 0 && <ActivityCalendar days={days} today={today} names={names} action={showStatistics} />}
+    {ready && days.size > 0 && <ActivityCalendar days={days} today={today} names={names} action={browseActions} />}
+    {ready && days.size === 0 && (hasCards || resume) && browseActions}
     {ready && !hasCards && !resume && <div className="grid min-h-[min(60dvh,30rem)] content-center justify-items-center gap-3">
       <h1 className="text-base font-medium">No cards yet</h1>
       <div className="flex flex-wrap justify-center gap-2">
         {capabilities.folderImport && <Button onClick={() => requestApp(IMPORT_ANKI_EVENT)}>Import cards</Button>}
-        {showCards}
+        <Button variant="secondary" onClick={showCards}><PanelsTopLeft />Cards</Button>
       </div>
     </div>}
     {ready && (hasCards || resume) && <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
@@ -198,7 +202,6 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
         <p className="text-sm text-muted-foreground">{limited?.new || limited?.review ? "Daily limit reached" : "No cards due"}</p>
         <Button variant="secondary" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>
       </>}
-      <div className="ml-auto flex shrink-0 items-center gap-2">{days.size === 0 && showStatistics}{showCards}</div>
     </div>}
     {ready && hasCards && <section className="space-y-2" aria-labelledby="review-one-part">
       <h2 id="review-one-part" className="text-base font-semibold">Review one part</h2>
