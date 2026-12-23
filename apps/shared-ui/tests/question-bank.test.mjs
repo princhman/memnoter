@@ -234,5 +234,40 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await worksheets.getByTitle('Mixed practice', { exact: true }).waitFor();
     const remaining = Object.values((await call('question_bank_get', { moduleId: module })).attempts).filter(attempt => !attempt.deleted);
     assert.deepEqual(remaining.map(attempt => attempt.title), ['Mixed practice']);
+
+    await worksheets.getByRole('button', { name: 'Resume Mixed practice', exact: true }).click();
+    const mixedSheet = page.getByRole('region', { name: 'Mixed practice', exact: true });
+    await mixedSheet.locator('.worksheet-answer-input').first().waitFor();
+    assert.equal(await mixedSheet.getByRole('group', { name: /^(Total marks|Marks) for/ }).count(), 0, 'marking waits for Finish');
+    await page.getByRole('button', { name: 'Finish', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Finish worksheet?', exact: true }).getByRole('button', { name: 'Finish', exact: true }).click();
+    // Full marks everywhere except one part of the first question.
+    let marked = 0;
+    for (let question = 0; question < 3; question++) {
+      if (question) await page.getByRole('button', { name: 'Next question', exact: true }).click();
+      const asking = mixedSheet.getByRole('group', { name: /^Total marks for/ });
+      await asking.first().waitFor();
+      for (let left = await asking.count(); left > 0; left--, marked++) {
+        const label = (await asking.first().getAttribute('aria-label')).replace('Total marks for ', '');
+        if (marked === 0) {
+          await asking.first().getByRole('textbox', { name: 'Other total' }).fill('8');
+          await page.keyboard.press('Enter');
+        } else await asking.first().getByRole('button', { name: 'Out of 2', exact: true }).click();
+        const given = mixedSheet.getByRole('group', { name: `Marks for ${label}`, exact: true });
+        await given.getByRole('button', { name: marked === 0 ? '5 of 8 marks' : '2 of 2 marks', exact: true }).click();
+      }
+    }
+    const total = `${5 + 2 * (marked - 1)}/${8 + 2 * (marked - 1)}`;
+    await page.getByText(total, { exact: true }).waitFor();
+    await page.getByRole('navigation', { name: 'breadcrumb' })
+      .getByRole('button', { name: 'Questions', exact: true }).click();
+    await worksheets.getByText(total, { exact: true }).waitFor();
+    await worksheets.getByRole('button', { name: 'Review Mixed practice', exact: true }).waitFor();
+    await worksheets.getByRole('button', { name: 'Actions for Mixed practice', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Practise lost marks', exact: true }).click();
+    await page.getByRole('region', { name: 'Practice: Mixed practice', exact: true }).waitFor();
+    const practice = Object.values((await call('question_bank_get', { moduleId: module })).attempts).find(attempt => attempt.title === 'Practice: Mixed practice');
+    assert.deepEqual(practice.questions.map(pin => pin.questionId), [firstMotion]);
+    assert.equal(Object.keys((await call('worksheet_marks', { moduleId: module })).scores).length, marked);
   } finally {await browser?.close();await server?.close();child.stdin.end();await new Promise(resolve=>child.on('exit',resolve));}
 });

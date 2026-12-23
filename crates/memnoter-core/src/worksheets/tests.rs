@@ -1349,6 +1349,58 @@ fn a_deleted_worksheet_stays_deleted_when_another_device_answers_it_offline() {
     assert_eq!(bank::get(&peer, module).unwrap(), Some(merged));
 }
 
+#[test]
+fn marks_sync_beside_the_worksheet_and_leave_with_it() {
+    let (_dir, core, module) = core();
+    let (_peer_dir, peer, _) = self::core();
+    let value = fixture();
+    let bank: Bank = serde_json::from_value(value.clone()).unwrap();
+    let owner = bank.answers.values().next().unwrap().clone();
+    assets(&core, &module, &bank);
+    content::add_update(&core.db, module.clone(), bytes(&document(&value))).unwrap();
+    let mark = |device: &Core, out_of: u32, marks: Option<u32>| {
+        marks::set(
+            device,
+            module.clone(),
+            owner.attempt_id.clone(),
+            owner.revision_id.clone(),
+            owner.leaf_part_id.clone(),
+            out_of,
+            marks,
+        )
+    };
+    let get = |device: &Core| marks::get(device, module.clone()).unwrap();
+    let score = |device: &Core| get(device).scores.values().next().copied();
+    assert!(mark(&core, 4, Some(3)).is_err(), "unfinished");
+    attempts::finish(&core, module.clone(), owner.attempt_id.clone()).unwrap();
+    assert!(mark(&core, 4, Some(5)).is_err());
+    assert!(mark(&core, 0, None).is_err());
+    // Marked before sync is on: the seed carries it.
+    mark(&core, 4, Some(3)).unwrap();
+    sync::sync_enable(&core.db, "account".into()).unwrap();
+    sync::sync_enable(&peer.db, "account".into()).unwrap();
+    replicate(&core, &peer, &module, 1);
+    assert_eq!(score(&peer), Some([3, 4]));
+    assert_eq!(get(&peer), get(&core));
+
+    mark(&peer, 5, Some(2)).unwrap();
+    replicate(&peer, &core, &module, 3);
+    assert_eq!(score(&core), Some([2, 5]));
+    assert_eq!(get(&core).maximums[&owner.leaf_part_id], 5);
+    mark(&core, 5, None).unwrap();
+    replicate(&core, &peer, &module, 5);
+    assert_eq!(score(&peer), None);
+
+    // The worksheet document itself stays readable by released apps.
+    let after = bank::get(&core, module.clone()).unwrap().unwrap();
+    assert_eq!(after.answers, bank.answers);
+    mark(&core, 5, Some(5)).unwrap();
+    attempts::delete(&core, module.clone(), owner.attempt_id.clone()).unwrap();
+    replicate(&core, &peer, &module, 7);
+    assert_eq!(score(&peer), None);
+    assert_eq!(get(&peer).maximums[&owner.leaf_part_id], 5);
+}
+
 fn owner_question(bank: &Bank, owner: &Answer) -> String {
     bank.revisions[&owner.revision_id].question_id.clone()
 }

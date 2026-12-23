@@ -6,6 +6,7 @@ import { dueCountsKey } from "./card-sync";
 import { modulesCache } from "./modules";
 import { refreshPdfAnnotations } from "./pdf-annotation-store";
 import { queryClient } from "./query-client";
+import { refreshMarks } from "./worksheet-marks";
 import { bankKey } from "./question-bank";
 import { applyRemoteChanges, onFileStored, type ApplyResult } from "./sync/apply-remote";
 import { requestSyncedFile, setSyncedFileHandler } from "./sync/file-requests";
@@ -65,6 +66,7 @@ export async function startWindowEvents() {
     listen<string>("desktop-worksheet-changed", ({ payload }) => {
       void queryClient.invalidateQueries({ queryKey: contentKey(payload) });
       void queryClient.invalidateQueries({ queryKey: bankKey(payload) });
+      void refreshMarks(payload);
     }),
   ]);
   if (primary) await call("primary_window_ready");

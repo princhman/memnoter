@@ -5,7 +5,7 @@ import { ImageActionsMenu, ImagePreviewDialog } from "@/components/image-actions
 import { updatePdfPane, requestPdfPage, readOpenWorksheet, rememberWorksheet, setWorksheetOpen } from "@/lib/pdf-pane";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListChecks, ListOrdered, Pencil, Trash2, ListTodo } from "lucide-react";
+import { ChevronRight, ArrowDown, ArrowUp, ArrowUpDown, Crop, FilePlus2, Maximize2, Ellipsis, GripVertical, FileText, ListChecks, ListOrdered, Pencil, RotateCcw, Trash2, ListTodo } from "lucide-react";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { call, isNativeHost, postNativeEvent } from "@/lib/backend";
 import { QuestionCropImage, QuestionSheet } from "./question-crop-image";
@@ -18,6 +18,7 @@ import { Input } from "./ui/input";
 import { WorksheetAttempt } from "./worksheet-attempt";
 import { ownPartLabel as own, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { useCreateWorksheet, useDeleteWorksheet } from "@/lib/worksheet-session";
+import { useMarks, worksheetScore } from "@/lib/worksheet-marks";
 import { IS_IPAD } from "@/lib/platform";
 import { DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu";
@@ -258,6 +259,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   const edit = useBankEdit(moduleId);
   const createWorksheet = useCreateWorksheet(moduleId);
   const deleteWorksheet = useDeleteWorksheet(moduleId);
+  const marks = useMarks(moduleId);
   const [deletingWorksheet, setDeletingWorksheet] = useState<{ id: string; title: string } | null>(null);
   const [picking, setPicking] = useState(false);
   const [selectedQuestions, setSelectedQuestions] = useState<Set<string>>(new Set());
@@ -649,17 +651,25 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
       </DialogContent>
     </Dialog>
     {!picking && worksheets.length > 0 && <section aria-label="Worksheets" className="bank-worksheet-list @container/worksheets mb-3">
-      {(showAllWorksheets ? worksheets : worksheets.slice(0, 3)).map(([id, attempt]) => <div key={id} className="flex min-h-8 items-center gap-2 text-sm @max-[20rem]/worksheets:grid @max-[20rem]/worksheets:grid-cols-[minmax(0,1fr)_auto_auto] @max-[20rem]/worksheets:gap-y-0 @max-[20rem]/worksheets:py-1">
+      {(showAllWorksheets ? worksheets : worksheets.slice(0, 3)).map(([id, attempt]) => {
+        const score = attempt.finished && savedBank ? worksheetScore(savedBank, marks, id) : null;
+        const title = attempt.title || "Worksheet";
+        return <div key={id} className="flex min-h-8 items-center gap-2 text-sm @max-[20rem]/worksheets:grid @max-[20rem]/worksheets:grid-cols-[minmax(0,1fr)_auto_auto] @max-[20rem]/worksheets:gap-y-0 @max-[20rem]/worksheets:py-1">
         <p className="min-w-0 truncate font-medium" title={attempt.title || "Worksheet"}>{attempt.title || "Worksheet"}</p>
         <p className="shrink-0 text-xs tabular-nums text-muted-foreground @max-[20rem]/worksheets:col-start-1 @max-[20rem]/worksheets:row-start-2">{attempt.questions.length} {attempt.questions.length === 1 ? "question" : "questions"}</p>
-        <button type="button" className="ml-auto shrink-0 rounded-sm px-1 py-1 font-medium text-control-accent hover:underline @max-[20rem]/worksheets:col-start-2 @max-[20rem]/worksheets:row-start-1 @max-[20rem]/worksheets:row-span-2" onClick={() => setActiveAttempt({ moduleId, id })}>{attempt.finished ? "Review" : "Resume"}<span className="sr-only"> {attempt.title || "worksheet"}</span></button>
+        <span className="ml-auto flex shrink-0 items-center gap-1 @max-[20rem]/worksheets:col-start-2 @max-[20rem]/worksheets:row-start-1 @max-[20rem]/worksheets:row-span-2">
+          {score && !score.unmarked && <span className="font-medium tabular-nums">{score.label}</span>}
+          <button type="button" className="rounded-sm px-1 py-1 font-medium text-control-accent hover:underline" onClick={() => setActiveAttempt({ moduleId, id })}>{!score ? "Resume" : score.unmarked ? "Mark" : "Review"}<span className="sr-only"> {attempt.title || "worksheet"}</span></button>
+        </span>
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="shrink-0 text-muted-foreground @max-[20rem]/worksheets:col-start-3 @max-[20rem]/worksheets:row-start-1 @max-[20rem]/worksheets:row-span-2" aria-label={`Actions for ${attempt.title || "Worksheet"}`} />}><Ellipsis /></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => { setFailure(""); setDeletingWorksheet({ id, title: attempt.title || "Worksheet" }); }}><Trash2 />Delete worksheet</DropdownMenuItem>
+            {!!score?.lost.length && <DropdownMenuItem disabled={busy} onClick={() => void startWorksheet(`Practice: ${title}`.slice(0, 120), score.lost)}><RotateCcw />Practise lost marks</DropdownMenuItem>}
+            <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => { setFailure(""); setDeletingWorksheet({ id, title }); }}><Trash2 />Delete worksheet</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>)}
+      </div>;
+      })}
       {worksheets.length > 3 && <button type="button" className="min-h-7 rounded-sm text-xs text-muted-foreground hover:text-foreground hover:underline" aria-expanded={showAllWorksheets} onClick={() => setShowAllWorksheets(open => !open)}>{showAllWorksheets ? "Show fewer" : `Show all ${worksheets.length} worksheets`}</button>}
     </section>}
     {((failure && !deletingWorksheet) || error) && <p role="alert" className="mb-4 text-sm text-destructive">{failure || error?.message}</p>}

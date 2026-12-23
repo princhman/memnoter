@@ -969,6 +969,7 @@ struct RootView: View {
                                     .padding(.horizontal, 14).frame(height: 34)
                                     .background(DrawingStyle.accent, in: Capsule())
                             }
+                            worksheetScore(chrome)
                             worksheetOpenBesideButton()
                         }.fixedSize()
                     }
@@ -1073,6 +1074,7 @@ struct RootView: View {
                                     Button("Finish") { session.worksheetAction("worksheet-finish") }
                                         .font(.subheadline.weight(.semibold))
                                 }
+                                worksheetScore(chrome)
                                 worksheetOpenBesideButton()
                             }.fixedSize()
                         }
@@ -1090,6 +1092,13 @@ struct RootView: View {
             }
         }
         .rootViewBoundary()
+    }
+
+    @ViewBuilder private func worksheetScore(_ chrome: WorksheetChrome) -> some View {
+        if let score = chrome.score, !score.isEmpty {
+            Text(score).font(.subheadline.weight(.semibold)).monospacedDigit().padding(.leading, 10)
+                .accessibilityIdentifier("worksheet.score")
+        }
     }
 
     private func worksheetOpenBesideButton() -> some View {
@@ -1193,7 +1202,7 @@ struct RootView: View {
                     width + max(30, questionLabelWidth(worksheet, index: index) + 12) + 8
                 }
                 : 92 + questionMenuWidth(worksheet)
-            let finishAndOpenBeside: CGFloat = (worksheet.finished == true ? 60 : 140) + (worksheet.status == "Save failed" ? 40 : 0)
+            let finishAndOpenBeside: CGFloat = (worksheet.finished == true && worksheet.score?.isEmpty != false ? 60 : 140) + (worksheet.status == "Save failed" ? 40 : 0)
             TabletWorksheetTitle(title: worksheet.title ?? "Worksheet",
                                  maximumWidth: max(100, detailWidth - leading - history - navigation - finishAndOpenBeside))
         } else {

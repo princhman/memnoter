@@ -67,6 +67,8 @@ commands! { core;
     question_bank_index(module_id: String) => crate::worksheets::bank::index(core,module_id);
     question_bank_edit(module_id: String, edit: crate::worksheets::bank::Edit) => crate::worksheets::bank::edit(core,module_id,edit);
     worksheet_attempt_finish(module_id: String, attempt_id: String) => crate::worksheets::attempts::finish(core,module_id,attempt_id);
+    worksheet_marks(module_id: String) => crate::worksheets::marks::get(core,module_id);
+    worksheet_mark(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String, out_of: u32, marks: Option<u32>) => crate::worksheets::marks::set(core,module_id,attempt_id,revision_id,leaf_part_id,out_of,marks);
     worksheet_attempt_delete(module_id: String, attempt_id: String) => crate::worksheets::attempts::delete(core,module_id,attempt_id);
     worksheet_attempt_create(module_id: String, title: String, question_ids: Vec<String>) => crate::worksheets::attempts::create(core,module_id,title,question_ids);
     worksheet_canvas_save(module_id: String, attempt_id: String, revision_id: String, leaf_part_id: String, canvas_id: String, source_id: String, preview_id: String, expected_source_id: Option<String>, width: f64, height: f64, as_copy: bool) => crate::worksheets::attempts::save_canvas(core,module_id,attempt_id,revision_id,leaf_part_id,canvas_id,source_id,preview_id,expected_source_id,width,height,as_copy);

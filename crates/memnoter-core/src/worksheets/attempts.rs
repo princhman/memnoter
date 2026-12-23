@@ -183,6 +183,7 @@ pub fn delete(core: &Core, module: String, attempt_id: String) -> Result<SaveRec
         }
         Ok(())
     })?;
+    marks::clear(core, &module, &attempt_id)?;
     Ok(SaveReceipt { bank })
 }
 
