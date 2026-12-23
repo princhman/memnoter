@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Pause, Play } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
 import { call, fileUrl } from "@/lib/backend";
 import { documentDisplayName } from "@/lib/document-kinds";
 import { useDocuments } from "@/lib/use-documents";
-import { clock, partId, useLectureStatus } from "@/lib/lecture";
+import { clock, useLectureStatus } from "@/lib/lecture";
 import type { DocumentRecord } from "@/lib/documents";
 import { cn } from "@/lib/utils";
 
@@ -73,7 +73,8 @@ export function Recording({ doc, open: initiallyOpen = false }: { doc: DocumentR
             }}>{playing ? <Pause /> : <Play />}</ToolButton>
             <input type="range" aria-label="Position" min={0} max={length} step="any" value={at} disabled={!length}
               onChange={event => { audio.current!.currentTime = Number(event.target.value); }}
-              className="min-w-0 flex-1 cursor-pointer accent-primary" />
+              className="recording-position min-w-0 flex-1 cursor-pointer"
+              style={{ "--played": `${length ? (at / length) * 100 : 0}%` } as CSSProperties} />
             <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{clock(at)} / {clock(length)}</span>
           </div>}
       <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}
@@ -101,19 +102,8 @@ export function Recording({ doc, open: initiallyOpen = false }: { doc: DocumentR
 /** A note's audio node is a lecture when its file is a recording document. */
 export function NoteRecording({ fileId, clip }: { fileId: string; clip: ReactNode }) {
   const { data: docs } = useDocuments();
-  const status = useLectureStatus();
-  const parts: DocumentRecord[] = [];
-  for (let part = 1; ; part++) {
-    const doc = docs?.find(doc => doc.kind === "recording" && doc.id === partId(fileId, part));
-    if (!doc) break;
-    parts.push(doc);
-  }
-  const active = status?.active && [1, 2, 3, 4].some(part => partId(fileId, part) === status.active!.id);
-  const saving = !parts.length && status?.pending.includes(fileId);
-  if (!parts.length && !active && !saving) return clip;
+  const doc = docs?.find(doc => doc.kind === "recording" && doc.id === fileId);
+  if (!doc) return clip;
   // Full width but inline, so the node's invisible text adds no line below.
-  return <span className="inline-flex w-full flex-col align-bottom">
-    {parts.map(doc => <Recording key={doc.id} doc={doc} />)}
-    {(active || saving) && <span className="block py-1 text-sm text-muted-foreground">{active ? "Recording lecture…" : "Saving recording…"}</span>}
-  </span>;
+  return <span className="inline-flex w-full flex-col align-bottom"><Recording doc={doc} /></span>;
 }

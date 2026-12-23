@@ -1,7 +1,6 @@
 //! The speech models, downloaded on request into app data. They are never
 //! synced or backed up.
-use super::store::Transcriber;
-use memnoter_core::TranscriptLine;
+use super::store::{Transcriber, Word};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -85,42 +84,30 @@ impl Transcriber for Loaded {
         self.id.into()
     }
 
-    fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<TranscriptLine>, String> {
+    fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Word>, String> {
         let result = self.session.run(pcm, &self.options).map_err(|e| e.to_string())?;
-        let words: Vec<_> = result.words.iter().map(|w| (w.t0_ms, w.t1_ms, w.text.as_str())).collect();
-        if !words.is_empty() {
-            return Ok(lines(&words));
-        }
-        let segments: Vec<_> = result.segments.iter().map(|s| (s.t0_ms, s.t1_ms, s.text.as_str())).collect();
-        if !segments.is_empty() {
-            return Ok(lines(&segments));
-        }
-        let text = result.text.trim();
-        Ok(if text.is_empty() { Vec::new() } else { vec![TranscriptLine { t: 0, text: text.into() }] })
+        let timed: Vec<_> = if !result.words.is_empty() {
+            result.words.iter().map(|w| (w.t0_ms, w.t1_ms, w.text.as_str())).collect()
+        } else if !result.segments.is_empty() {
+            result.segments.iter().map(|s| (s.t0_ms, s.t1_ms, s.text.as_str())).collect()
+        } else {
+            vec![(0, 0, result.text.as_str())]
+        };
+        Ok(timed.into_iter().flat_map(|(t, end, text)| spread(t, end, text)).collect())
     }
 }
 
-/// One line per sentence, also breaking at pauses and very long sentences.
-fn lines(parts: &[(i64, i64, &str)]) -> Vec<TranscriptLine> {
-    let mut lines: Vec<TranscriptLine> = Vec::new();
-    let mut end = 0;
-    let mut open = false;
-    for &(start, stop, text) in parts {
-        let text = text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        match lines.last_mut() {
-            Some(line) if open && start - end < 1500 && line.text.len() < 160 => {
-                line.text.push(' ');
-                line.text.push_str(text);
-            }
-            _ => lines.push(TranscriptLine { t: start, text: text.into() }),
-        }
-        end = stop;
-        open = !text.ends_with(['.', '?', '!']);
-    }
-    lines
+/// Whisper only times whole segments, so a word inside one is placed by how far
+/// along the text it is.
+fn spread(t: i64, end: i64, text: &str) -> Vec<Word> {
+    let total: usize = text.split_whitespace().map(|w| w.chars().count()).sum();
+    let mut before = 0;
+    text.split_whitespace().map(|word| {
+        let at = |letters: usize| t + (end - t) * letters as i64 / total as i64;
+        let start = at(before);
+        before += word.chars().count();
+        Word { t: start, end: at(before), text: word.into() }
+    }).collect()
 }
 
 #[cfg(test)]
@@ -128,8 +115,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lines_break_at_sentences_and_pauses() {
-        let got = lines(&[(0, 200, "One"), (200, 400, "idea."), (400, 600, "Then"), (3000, 3200, "another")]);
-        assert_eq!(got.iter().map(|l| (l.t, l.text.as_str())).collect::<Vec<_>>(), [(0, "One idea."), (400, "Then"), (3000, "another")]);
+    fn a_segment_is_split_into_words_across_its_time() {
+        let got = spread(1000, 2000, " ab cd. fghij ");
+        assert_eq!(got.iter().map(|w| (w.t, w.end, w.text.as_str())).collect::<Vec<_>>(), [(1000, 1200, "ab"), (1200, 1500, "cd."), (1500, 2000, "fghij")]);
+        assert!(spread(0, 0, "  ").is_empty());
     }
 }

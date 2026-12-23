@@ -227,6 +227,8 @@ pub fn run() {
             recording::recording_start,
             #[cfg(target_os = "macos")]
             recording::recording_stop,
+            #[cfg(target_os = "macos")]
+            recording::recording_take_saved,
             windows::open_window,
             windows::show_main_settings,
             windows::request_desktop_file,

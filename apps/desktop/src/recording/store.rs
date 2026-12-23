@@ -24,16 +24,63 @@ pub struct Meta {
     pub added: bool,
 }
 
+/// A word or phrase from the model, with its place in the audio in milliseconds.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Word {
+    pub t: i64,
+    pub end: i64,
+    pub text: String,
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Progress {
     offset: usize,
-    lines: Vec<TranscriptLine>,
+    words: Vec<Word>,
+}
+
+const LINE_LIMIT: usize = 220;
+/// A silence this long starts a new line even without punctuation.
+const PAUSE_MS: i64 = 5000;
+/// Full stops that do not end a sentence.
+const ABBREVIATIONS: [&str; 9] = ["mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "vs.", "e.g.", "i.e."];
+
+/// One line per sentence, built from the whole recording so that a chunk
+/// boundary never breaks a line. Very long sentences break at a comma.
+fn lines(words: &[Word]) -> Vec<TranscriptLine> {
+    fn join(words: &[Word]) -> TranscriptLine {
+        let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        TranscriptLine { t: words[0].t, text: text.join(" ") }
+    }
+    let length = |words: &[Word]| words.iter().map(|w| w.text.chars().count() + 1).sum::<usize>();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (i, word) in words.iter().enumerate() {
+        if i > start && word.t - words[i - 1].end >= PAUSE_MS {
+            lines.push(join(&words[start..i]));
+            start = i;
+        }
+        while i > start && length(&words[start..=i]) > LINE_LIMIT {
+            let comma = (start..i).rev().find(|&at| words[at].text.ends_with([',', ';', ':']) && length(&words[start..=at]) > LINE_LIMIT / 2);
+            let next = comma.map_or(i, |at| at + 1);
+            lines.push(join(&words[start..next]));
+            start = next;
+        }
+        let bare = word.text.trim_end_matches(['"', '\'', ')', '\u{201d}', '\u{2019}']);
+        if bare.ends_with(['.', '?', '!', '\u{2026}']) && !ABBREVIATIONS.contains(&bare.to_lowercase().as_str()) {
+            lines.push(join(&words[start..=i]));
+            start = i + 1;
+        }
+    }
+    if start < words.len() {
+        lines.push(join(&words[start..]));
+    }
+    lines
 }
 
 pub trait Transcriber {
     fn name(&self) -> String;
-    /// Line times are relative to the start of `pcm`.
-    fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<TranscriptLine>, String>;
+    /// Times are relative to the start of `pcm`.
+    fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Word>, String>;
 }
 
 fn text(error: impl std::fmt::Display) -> String {
@@ -46,18 +93,9 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), String> 
     fs::rename(partial, path).map_err(text)
 }
 
-/// The id of a later part of a long recording. The note stores only the first
-/// id; the interface derives the others the same way.
-pub fn part_id(first: &str, part: u16) -> String {
-    let (head, tail) = first.split_at(first.len() - 4);
-    let tail = u16::from_str_radix(tail, 16).unwrap_or(0).wrapping_add(part - 1);
-    format!("{head}{tail:04x}")
-}
-
 pub struct Writer {
     root: PathBuf,
     live: Live,
-    first: String,
     module_id: Option<String>,
     name: String,
     part: u16,
@@ -70,7 +108,7 @@ pub struct Writer {
 impl Writer {
     pub fn create(root: &Path, live: Live, first: String, module_id: Option<String>, name: String, part_samples: u64) -> Result<Self, String> {
         let file = Self::open(root, &live, &first, &Meta { module_id: module_id.clone(), name: name.clone(), added: false })?;
-        Ok(Self { root: root.into(), live, first, module_id, name, part: 1, part_samples, written: 0, unsynced: 0, file })
+        Ok(Self { root: root.into(), live, module_id, name, part: 1, part_samples, written: 0, unsynced: 0, file })
     }
 
     fn open(root: &Path, live: &Live, id: &str, meta: &Meta) -> Result<File, String> {
@@ -88,7 +126,7 @@ impl Writer {
                 self.file.sync_data().map_err(text)?;
                 self.part += 1;
                 let meta = Meta { module_id: self.module_id.clone(), name: format!("{} (part {})", self.name, self.part), added: false };
-                self.file = Self::open(&self.root, &self.live, &part_id(&self.first, self.part), &meta)?;
+                self.file = Self::open(&self.root, &self.live, &uuid::Uuid::new_v4().to_string(), &meta)?;
                 self.written = 0;
             }
             let take = samples.len().min((self.part_samples - self.written) as usize);
@@ -192,14 +230,14 @@ fn advance(core: &Core, dir: &Path, id: &str, live: bool, model: &mut dyn Transc
         // Models invent words for silence.
         if energy(&pcm[..end]) > 1e-7 {
             let start = (progress.offset * 1000 / RATE) as i64;
-            let lines = model.transcribe(&pcm[..end])?;
-            progress.lines.extend(lines.into_iter().map(|line| TranscriptLine { t: line.t + start, ..line }));
+            let words = model.transcribe(&pcm[..end])?;
+            progress.words.extend(words.into_iter().map(|word| Word { t: word.t + start, end: word.end + start, ..word }));
         }
         progress.offset += end;
         write_json(&state, &progress)?;
     }
     if !live && progress.offset >= total {
-        let transcript = memnoter_core::Transcript { lines: progress.lines, model: model.name() };
+        let transcript = memnoter_core::Transcript { lines: lines(&progress.words), model: model.name() };
         memnoter_core::save_recording_transcript(&core.db, id, &transcript)?;
         fs::remove_dir_all(dir).map_err(text)?;
     }
@@ -211,6 +249,14 @@ pub struct Step {
     pub worked: bool,
     /// Documents or transcripts changed, so open windows should reload them.
     pub changed: bool,
+    /// Recordings that have just appeared in Files.
+    pub saved: Vec<Saved>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Saved {
+    pub id: String,
+    pub name: String,
 }
 
 /// One unit of background work. Failures are remembered in `failed` for this
@@ -236,6 +282,7 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
                 write_json(&dir.join("meta.json"), &meta)?;
                 fs::remove_file(dir.join("audio.m4a")).map_err(text)?;
                 done.changed = true;
+                done.saved.push(Saved { id: id.clone(), name: meta.name.clone() });
             }
             let finished = !memnoter_core::recording_exists(&core.db, &id)?
                 || memnoter_core::recording_transcript(&core.db, id.clone())?.is_some();
@@ -314,12 +361,62 @@ pub fn discard_partial_decodes(root: &Path) {
 mod tests {
     use super::*;
 
+    fn word(t: i64, end: i64, text: &str) -> Word {
+        Word { t, end, text: text.into() }
+    }
+
+    /// Says one scripted batch of words for each chunk.
+    struct Script(Vec<Vec<Word>>);
+    impl Transcriber for Script {
+        fn name(&self) -> String { "script".into() }
+        fn transcribe(&mut self, _: &[f32]) -> Result<Vec<Word>, String> {
+            Ok(self.0.remove(0))
+        }
+    }
+
+    #[test]
+    fn a_sentence_cut_between_chunks_is_one_line_with_its_own_start_time() {
+        let (core, root, id) = setup();
+        let mut writer = Writer::create(&root, Live::default(), id.clone(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        writer.write(&tone(40)).unwrap();
+        drop(writer);
+        let mut model = Script(vec![
+            vec![word(1000, 1400, "Hello."), word(19_000, 19_400, "We're"), word(19_500, 19_900, "mindful")],
+            vec![word(100, 500, "of"), word(600, 900, "Dr."), word(900, 1200, "Who.")],
+        ]);
+        let mut failed = HashSet::new();
+        let mut saved = Vec::new();
+        loop {
+            let done = step(&core, &root, &Live::default(), Some(&mut model), &mut failed).unwrap();
+            saved.extend(done.saved);
+            if !done.worked {
+                break;
+            }
+        }
+        assert_eq!(saved, [Saved { id: id.clone(), name: "Lecture".into() }]);
+        let lines = memnoter_core::recording_transcript(&core.db, id).unwrap().unwrap().lines;
+        let got: Vec<_> = lines.iter().map(|line| (line.t, line.text.as_str())).collect();
+        assert_eq!(got, [(1000, "Hello."), (19_000, "We're mindful of Dr. Who.")]);
+    }
+
+    #[test]
+    fn lines_break_at_long_pauses_and_very_long_sentences_at_a_comma() {
+        let paused = lines(&[word(0, 200, "One"), word(2000, 2200, "idea"), word(9000, 9200, "later")]);
+        assert_eq!(paused.iter().map(|l| (l.t, l.text.as_str())).collect::<Vec<_>>(), [(0, "One idea"), (9000, "later")]);
+        let words: Vec<Word> = (0..60).map(|i| word(i * 300, i * 300 + 200, if i == 25 { "again," } else { "again" })).collect();
+        let long = lines(&words);
+        assert!(long.iter().all(|line| line.text.len() <= LINE_LIMIT));
+        assert!(long[0].text.ends_with("again,"));
+        assert_eq!(long[1].t, 26 * 300);
+        assert_eq!(long.iter().map(|line| line.text.split(' ').count()).sum::<usize>(), 60);
+    }
+
     struct Fake(Vec<usize>);
     impl Transcriber for Fake {
         fn name(&self) -> String { "fake".into() }
-        fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<TranscriptLine>, String> {
+        fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Word>, String> {
             self.0.push(pcm.len());
-            Ok(vec![TranscriptLine { t: 0, text: "words".into() }])
+            Ok(vec![word(0, 200, "words.")])
         }
     }
 
@@ -352,8 +449,8 @@ mod tests {
         for block in input.chunks(7000) {
             writer.write(block).unwrap();
         }
-        let second = part_id(&first, 2);
-        assert_eq!(live.lock().unwrap().clone(), Some(second.clone()));
+        let second = live.lock().unwrap().clone().unwrap();
+        assert_ne!(second, first);
         drop(writer);
         assert_eq!(live.lock().unwrap().clone(), None);
         let mut stored = fs::read(root.join(&first).join("audio.pcm")).unwrap();

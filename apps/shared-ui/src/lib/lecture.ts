@@ -1,5 +1,8 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { audioInline } from "./card-audio";
+import { documentDisplayName } from "./document-kinds";
 import { call, isTauri, listen } from "./backend";
 import { IS_MAC } from "./platform";
 import { queryClient } from "./query-client";
@@ -51,10 +54,48 @@ export async function lectureCommand<T>(command: string, args?: object) {
   return result;
 }
 
-/** Long recordings continue in further files; this matches the desktop's ids. */
-export function partId(first: string, part: number) {
-  const tail = (parseInt(first.slice(-4), 16) + part - 1) & 0xffff;
-  return first.slice(0, -4) + tail.toString(16).padStart(4, "0");
+/** Puts a player for this recording on the clipboard, to paste into a note.
+ *  Anywhere else it pastes as the recording's name. */
+export function copyRecording(doc: { id: string; name: string }) {
+  const name = documentDisplayName(doc.name);
+  const [player, fallback] = audioInline(doc.id, name, "audio/mp4");
+  const span = document.createElement("span");
+  span.setAttribute("data-memnoter-recording", "");
+  span.setAttribute("data-file-id", doc.id);
+  span.setAttribute("alt", player.attrs!.alt);
+  span.textContent = name;
+  let copied = false;
+  const write = (event: ClipboardEvent) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    event.clipboardData!.setData("text/plain", name);
+    event.clipboardData!.setData("text/html", span.outerHTML + fallback.text);
+    copied = true;
+  };
+  document.addEventListener("copy", write, { capture: true, once: true });
+  const ran = document.execCommand("copy");
+  document.removeEventListener("copy", write, { capture: true });
+  if (!ran || !copied) toast.error("The recording could not be copied");
+}
+
+/** Says where a finished or recovered recording went. */
+export function useSavedRecordingToasts(open: (documentId: string) => void) {
+  useEffect(() => {
+    if (!canRecordLectures()) return;
+    const take = () => void call<{ id: string; name: string }[]>("recording_take_saved").then(saved => {
+      if (!Array.isArray(saved)) return;
+      for (const { id, name } of saved) {
+        toast(`${documentDisplayName(name)} saved to Files`, { id: `recording-${id}`, duration: 8000, action: { label: "Open", onClick: () => open(id) } });
+      }
+    }).catch(() => {});
+    const unlisten = listen("recording-changed", take);
+    void unlisten.then(take);
+    window.addEventListener("focus", take);
+    return () => {
+      window.removeEventListener("focus", take);
+      void unlisten.then(stop => stop());
+    };
+  }, [open]);
 }
 
 export function clock(seconds: number) {

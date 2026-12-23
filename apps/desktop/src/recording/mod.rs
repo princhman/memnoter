@@ -43,6 +43,9 @@ pub struct Recorder {
     recording: Mutex<Option<Recording>>,
     live: store::Live,
     download: Mutex<Download>,
+    /// Saved recordings a window has yet to announce, including any filed at
+    /// launch before one was listening.
+    saved: Mutex<Vec<store::Saved>>,
 }
 
 #[derive(serde::Serialize)]
@@ -72,12 +75,6 @@ pub struct Status {
     models: Vec<ModelStatus>,
     active: Option<Active>,
     pending: Vec<String>,
-}
-
-#[derive(serde::Serialize)]
-pub struct Started {
-    id: String,
-    name: String,
 }
 
 impl Recorder {
@@ -171,7 +168,7 @@ impl Recorder {
         download.model = None;
     }
 
-    fn start(&self, module_id: String) -> Result<Started, String> {
+    fn start(&self, module_id: String) -> Result<(), String> {
         if !self.settings.lock().unwrap().enabled {
             return Err("Lecture recording is off".into());
         }
@@ -180,8 +177,8 @@ impl Recorder {
             return Err("A lecture is already being recorded".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let name = self.next_name(chrono::Local::now().format("Lecture %-d %b").to_string())?;
-        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id), name.clone(), store::PART_SAMPLES)?;
+        let name = self.next_name(chrono::Local::now().format("Lecture %-d %b, %H:%M").to_string())?;
+        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id), name, store::PART_SAMPLES)?;
         let meter = Arc::new(capture::Meter::default());
         let (started, result) = std::sync::mpsc::channel();
         let thread = {
@@ -194,11 +191,11 @@ impl Recorder {
             let _ = std::fs::remove_dir_all(self.root().join(&id));
             return Err(error);
         }
-        *recording = Some(Recording { id: id.clone(), meter, thread });
-        Ok(Started { id, name })
+        *recording = Some(Recording { id, meter, thread });
+        Ok(())
     }
 
-    /// Two lectures on one day stay tellable apart in Files.
+    /// Two lectures started in the same minute stay tellable apart in Files.
     fn next_name(&self, base: String) -> Result<String, String> {
         let taken: HashSet<String> = memnoter_core::list_documents(self.core.data_dir(), &self.core.db, None)?
             .into_iter()
@@ -249,6 +246,7 @@ impl Recorder {
                 eprintln!("Recording worker: {error}");
                 store::Step::default()
             });
+            self.saved.lock().unwrap().extend(step.saved);
             if step.changed {
                 let _ = app.emit("desktop-documents-changed", ());
                 let _ = app.emit("recording-changed", ());
@@ -280,6 +278,7 @@ pub fn start(app: &tauri::AppHandle, core: Arc<Core>) {
         recording: Mutex::default(),
         live: Default::default(),
         download: Mutex::default(),
+        saved: Mutex::default(),
         core,
     });
     if let Some(settings) = std::fs::read(recorder.settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
@@ -341,10 +340,18 @@ pub fn recording_delete_model(recorder: tauri::State<'_, Arc<Recorder>>, model: 
 }
 
 #[tauri::command]
-pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String) -> Result<Started, String> {
-    let started = recorder.start(module_id)?;
+pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String) -> Result<(), String> {
+    recorder.start(module_id)?;
     let _ = app.emit("recording-changed", ());
-    Ok(started)
+    Ok(())
+}
+
+/// Hands each saved recording to one window: the one in use, if any is.
+#[tauri::command]
+pub fn recording_take_saved(window: tauri::WebviewWindow, recorder: tauri::State<'_, Arc<Recorder>>) -> Vec<store::Saved> {
+    let elsewhere = window.app_handle().webview_windows().values()
+        .any(|other| other.label() != window.label() && other.is_focused().unwrap_or(false));
+    if elsewhere { Vec::new() } else { std::mem::take(&mut *recorder.saved.lock().unwrap()) }
 }
 
 #[tauri::command]
