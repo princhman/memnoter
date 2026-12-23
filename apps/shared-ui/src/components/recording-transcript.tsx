@@ -137,7 +137,7 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
             <DialogDescription>
               The audio and words are removed from this recording here, and on your other devices when they next sync. This cannot be undone.
               {asking.lecturer && <strong className="mt-2 block text-foreground">The lecturer is speaking in this part.</strong>}
-              <span className="mt-2 block">Earlier backups, copies you exported, and the sync server’s encrypted history of the words can still hold it.</span>
+              <span className="mt-2 block">Earlier backups, copies you exported, and the sync server’s encrypted history of the words can still hold this part.</span>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
