@@ -1,0 +1,127 @@
+// The ACP client. Tauri only runs the adapter and relays its JSON lines.
+import { client, methods } from "@agentclientprotocol/sdk";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { handleMcp, INSTRUCTIONS, type ToolHooks } from "./mcp.ts";
+import type { AgentId } from "./settings.ts";
+
+export type TransportEvent = { type: "line"; line: string } | { type: "exit"; code: number | null; stderr: string };
+export type Probe = { state: "ready" | "cli-missing" | "cli-old" | "node-missing" | "not-installed"; version?: string; minimum?: string };
+export type Runtime = {
+  probe: (agent: AgentId) => Promise<Probe>;
+  install: (agent: AgentId) => Promise<void>;
+  connect: (agent: AgentId, onEvent: (event: TransportEvent) => void) => Promise<{ cwd: string; send: (line: string) => Promise<void>; stop: () => Promise<void> }>;
+};
+
+export const tauriRuntime: Runtime = {
+  probe: agent => invoke<Probe>("agent_probe", { agent }),
+  install: agent => invoke("agent_install", { agent }),
+  async connect(agent, onEvent) {
+    const events = new Channel<TransportEvent>();
+    events.onmessage = onEvent;
+    const [id, cwd] = await invoke<[number, string]>("agent_start", { agent, events });
+    return { cwd, send: line => invoke("agent_send", { id, line }), stop: () => invoke("agent_stop", { id }) };
+  },
+};
+
+export type ModelChoice = { id: string; current: string; options: { value: string; name: string }[] };
+
+export class AgentExit extends Error {
+  stderr: string;
+  constructor(stderr: string) { super("The agent stopped."); this.stderr = stderr; }
+}
+
+// Claude's built-in tools, settings, hooks, plugins and other servers stay off.
+export const CLAUDE_OPTIONS = {
+  tools: [], settingSources: [], strictMcpConfig: true, allowedTools: ["mcp__memnoter"],
+  allowDangerouslySkipPermissions: false, skills: [], plugins: [],
+};
+
+function modelChoice(configOptions: any[] | null | undefined): ModelChoice | undefined {
+  const option = configOptions?.find(option => option.id === "model" || option.category === "model");
+  if (!option?.options) return;
+  const options = option.options.flatMap((entry: any) => entry.options ?? [entry]);
+  return { id: option.id, current: option.currentValue, options: options.map(({ value, name }: any) => ({ value, name })) };
+}
+
+export type SessionHandlers = { text: (chunk: string) => void; closed: () => void };
+
+export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolHooks, handlers: SessionHandlers) {
+  let exit: AgentExit | undefined;
+  let input!: ReadableStreamDefaultController<any>;
+  let ended = false;
+  const readable = new ReadableStream<any>({ start: controller => { input = controller; } });
+  const end = () => { if (!ended) { ended = true; input.close(); } };
+  const transport = await runtime.connect(agent, event => {
+    if (event.type === "line") {
+      if (ended) return;
+      try { input.enqueue(JSON.parse(event.line)); } catch { /* Not a protocol line. */ }
+      return;
+    }
+    exit = new AgentExit(event.stderr);
+    end();
+    handlers.closed();
+  });
+  // Tool calls seen so far, to tell ours apart when Codex asks to run one.
+  const calls = new Map<string, unknown>();
+  const connection = client({ name: "memnoter" })
+    .onNotification(methods.client.session.update, ({ params }) => {
+      const update = params.update as any;
+      if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") handlers.text(update.content.text);
+      if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && update.rawInput) calls.set(update.toolCallId, update.rawInput.server);
+    })
+    .onRequest(methods.client.session.requestPermission, ({ params }) => {
+      // Claude's Memnoter tools are allowed up front, so anything it asks for is not ours.
+      const ours = agent === "codex" && (params as any)._meta?.is_mcp_tool_approval === true && calls.get(params.toolCall.toolCallId) === "memnoter";
+      const option = params.options.find(option => option.kind === (ours ? "allow_once" : "reject_once"));
+      return { outcome: option ? { outcome: "selected" as const, optionId: option.optionId } : { outcome: "cancelled" as const } };
+    })
+    .onRequest("mcp/message", (params: unknown) => params as { method: string; params?: unknown }, ({ params }) => handleMcp(hooks, params.method, params.params))
+    .connect({ readable, writable: new WritableStream<any>({ write: message => transport.send(JSON.stringify(message)) }) });
+
+  const request = async <T = any>(method: string, params: unknown): Promise<T> => {
+    try { return await connection.agent.request(method as never, params as never) as T; }
+    catch (error) { throw exit ?? error; }
+  };
+  const close = async () => {
+    end();
+    await transport.stop().catch(() => {});
+  };
+  try {
+    const initialized = await request("initialize", {
+      protocolVersion: 1, clientInfo: { name: "memnoter", version: "1" },
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+    if (!initialized.agentCapabilities?.mcpCapabilities?.acp) throw new Error("This agent version cannot use Memnoter's tools. Update it and try again.");
+    const created = await request("session/new", {
+      cwd: transport.cwd,
+      mcpServers: [{ type: "acp", name: "memnoter", serverId: "memnoter-1" }],
+      ...agent === "claude" && { _meta: { systemPrompt: INSTRUCTIONS, claudeCode: { options: CLAUDE_OPTIONS } } },
+    });
+    const sessionId: string = created.sessionId;
+    // Never start in an automatic mode, whatever the user's own settings say.
+    await request("session/set_mode", { sessionId, modeId: agent === "claude" ? "default" : "read-only" });
+    let model = modelChoice(created.configOptions);
+    let first = true;
+    return {
+      model: () => model,
+      async setModel(value: string) {
+        const response = await request("session/set_config_option", { sessionId, configId: model!.id, value });
+        model = modelChoice(response.configOptions) ?? { ...model!, current: value };
+      },
+      async prompt(context: string, message: string) {
+        // Codex takes no system prompt, so the first message carries it.
+        const lead = agent === "codex" && first ? `${INSTRUCTIONS}\n\n${context}` : context;
+        first = false;
+        const response = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: lead }, { type: "text", text: message }] });
+        return response.stopReason as string;
+      },
+      cancel: () => connection.agent.notify("session/cancel" as never, { sessionId } as never),
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+export type Session = Awaited<ReturnType<typeof openSession>>;

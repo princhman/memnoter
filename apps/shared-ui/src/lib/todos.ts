@@ -78,19 +78,23 @@ export const todosKey = ["todos"] as const;
 const empty: Todo[] = [];
 const visibleTodos = (todos: Todo[]) => todos.filter(todo => !todo.deleted);
 
+export const todosQuery = {
+  queryKey: todosKey,
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    // An external invalidation may arrive while optimistic changes are saving.
+    while (saving) await saving;
+    signal.throwIfAborted();
+    const records = await call<WireTodo[]>("todos");
+    return records.map(({ id, title, module_id, source, due_on, created_at, completed_at, deleted }) => ({
+      id, title, moduleId: module_id, source: toSource(source), dueOn: due_on,
+      createdAt: created_at, completedAt: completed_at, deleted,
+    }));
+  },
+};
+
 export function useTodos(): { todos: Todo[]; isPending: boolean; error: Error | null } {
   const query = useQuery({
-    queryKey: todosKey,
-    queryFn: async ({ signal }) => {
-      // An external invalidation may arrive while optimistic changes are saving.
-      while (saving) await saving;
-      signal.throwIfAborted();
-      const records = await call<WireTodo[]>("todos");
-      return records.map(({ id, title, module_id, source, due_on, created_at, completed_at, deleted }) => ({
-        id, title, moduleId: module_id, source: toSource(source), dueOn: due_on,
-        createdAt: created_at, completedAt: completed_at, deleted,
-      }));
-    },
+    ...todosQuery,
     select: visibleTodos,
   });
   return { todos: query.data ?? empty, isPending: query.isPending, error: query.error };

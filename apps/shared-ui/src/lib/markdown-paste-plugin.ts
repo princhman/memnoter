@@ -7,7 +7,7 @@ import { consumePlainClozeCut } from "./cloze-clipboard.ts";
 import { looksLikeMarkdown, markdownToJSON } from "./markdown-paste.ts";
 
 // Older schemas retain readable content, including table cells and formulas.
-function compatible(node: JSONContent, schema: Schema): JSONContent[] {
+export function compatible(node: JSONContent, schema: Schema): JSONContent[] {
   const content = node.content?.flatMap(child => compatible(child, schema));
   const tableTypes = ["table", "tableRow", "tableHeader", "tableCell"];
   if (!schema.nodes[node.type ?? ""] || (tableTypes.includes(node.type ?? "") && tableTypes.some(type => !schema.nodes[type]))) {
