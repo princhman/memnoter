@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
-import { textPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
+import { formulaPage, inlineMathPdfBytes, mathPdfBytes, textPdfBytes, twoColumnPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
 
-test('native PDF text selections quote only on demand, with per-page sources and reader lifecycle guards', async () => {
+test('PDF text selections quote only on demand, with per-page sources and reader lifecycle guards', async () => {
   const { createServer } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
@@ -33,9 +33,9 @@ test('native PDF text selections quote only on demand, with per-page sources and
     await select();
     assert.equal(await draft(), null, 'selection alone must not stage');
     const nativeText = await page.evaluate(() => window.getSelection().toString());
-    await page.evaluate(() => { window.copyCount = 0; document.addEventListener('copy', () => window.copyCount++); });
+    await page.evaluate(() => { window.copied = []; window.addEventListener('copy', event => window.copied.push(event), true); });
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+c' : 'Control+c');
-    assert.equal(await page.evaluate(() => window.copyCount), 1);
+    assert.deepEqual(await page.evaluate(() => window.copied.map(event => event.defaultPrevented)), [true]);
     assert.equal(await page.evaluate(() => window.getSelection().toString()), nativeText);
     assert.equal(await draft(), null);
     // Normalize drag direction before asking the keyboard to shrink its end.
@@ -237,5 +237,118 @@ test('PDF text menu stays anchored during selection and scrolling', async () => 
     await assertScroll();
     if (process.env.PROOF_DIR) await page.waitForTimeout(900);
     await page.close();
+  } finally { await browser?.close(); await server.close(); }
+});
+
+for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) test(`a PDF drag stays in its column and quotes, highlights and copies it as a paragraph (${name})`, async () => {
+  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await engine.launch();
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    await page.addInitScript(() => localStorage.setItem('pdf-view:text-pdf', JSON.stringify({ zoom: 2 })));
+    await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      if (command === 'document_path') return '/columns.pdf';
+      throw new Error(command);
+    } } });`);
+    await page.route('**/columns.pdf', route => route.fulfill({ contentType: 'application/pdf', body: twoColumnPdfBytes() }));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-selection.html`);
+    const viewer = page.locator('#viewer');
+    const line = text => viewer.locator('.textLayer span').filter({ hasText: text });
+    await line('The left column').waitFor();
+    const start = await line('The left column').boundingBox(), end = await line('line and closes').boundingBox();
+    await page.mouse.move(start.x + 1, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width + 4, end.y + end.height / 2, { steps: 20 });
+    await page.mouse.up();
+    const quote = viewer.getByRole('button', { name: 'Quote text', exact: true });
+    await quote.waitFor();
+    const expected = 'The left column opens with a sentence that wraps and hyphenates before it ends here. It then goes on for one more line and closes the paragraph.';
+    const copied = await page.evaluate(() => {
+      const event = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+      document.activeElement.dispatchEvent(event);
+      return event.clipboardData.getData('text/plain');
+    });
+    assert.equal(copied, expected);
+    const outline = await viewer.locator('.textglide-fill path').evaluate(path => path.getBoundingClientRect().toJSON());
+    const right = await line('The right column').boundingBox();
+    assert.ok(outline.right < right.x, 'the outline must not reach the right column');
+    const regions = await page.evaluate(async () => {
+      const { readPdfTextSelection } = await import('/src/lib/pdf-text-selection.ts');
+      return readPdfTextSelection(document.querySelector('.pdf-viewer'), { id: 'text-pdf', name: 'Columns' }).anchors[0].regions;
+    });
+    assert.ok(regions.every(region => region.x + region.width < .55), 'a highlight must cover only the left column');
+    await quote.click();
+    const draft = JSON.parse(await page.locator('#text-draft').textContent());
+    assert.deepEqual(draft.parts.map(part => part.text), [expected]);
+    const { region } = draft.parts[0].source;
+    assert.ok(region.x > .09 && region.x + region.width < .55);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('quoted lines with inline maths keep their words in order', async () => {
+  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    await page.addInitScript(() => localStorage.setItem('pdf-view:text-pdf', JSON.stringify({ zoom: 2 })));
+    await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      if (command === 'document_path') return '/maths.pdf';
+      throw new Error(command);
+    } } });`);
+    await page.route('**/maths.pdf', route => route.fulfill({ contentType: 'application/pdf', body: inlineMathPdfBytes() }));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-selection.html`);
+    const first = page.locator('#viewer .textLayer span').filter({ hasText: 'A candidate' });
+    await first.waitFor();
+    await first.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.getByRole('button', { name: 'Quote text', exact: true }).click();
+    const draft = JSON.parse(await page.locator('#text-draft').textContent());
+    assert.equal(draft.parts[0].text, 'A candidate vertical gutter between [m] splits a region whenever its width exceeds max and both parts are wide.');
+  } finally { await browser?.close(); await server.close(); }
+});
+
+for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) test(`selected formulas are quoted and copied as TeX (${name})`, async () => {
+  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await engine.launch();
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    await page.addInitScript(() => localStorage.setItem('pdf-view:text-pdf', JSON.stringify({ zoom: 2 })));
+    await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      if (command === 'document_path') return '/formula.pdf';
+      throw new Error(command);
+    } } });`);
+    await page.route('**/formula.pdf', route => route.fulfill({ contentType: 'application/pdf', body: mathPdfBytes(formulaPage) }));
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-selection.html`);
+    const first = page.locator('#viewer .textLayer span').filter({ hasText: 'We divide' });
+    await first.waitFor();
+    await first.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    const quote = page.getByRole('button', { name: 'Quote text', exact: true });
+    await quote.waitFor();
+    const copy = () => page.evaluate(() => {
+      const event = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+      document.activeElement.dispatchEvent(event);
+      return event.clipboardData.getData('text/plain');
+    });
+    let copied = '';
+    for (let tries = 0; tries < 50 && !copied.includes('$'); tries++) { copied = await copy(); await page.waitForTimeout(50); }
+    assert.equal(copied, 'We divide every score in the table by the root of $d_{k}$ as follows:\n\n$$\ns=\\frac{QK^{T}}{\\sqrt{d_{k}}}\n$$\n\nThe rest of this paragraph is set in ordinary words again.');
+    await quote.click();
+    await page.waitForFunction(() => document.querySelector('#text-draft').textContent !== 'null');
+    const draft = JSON.parse(await page.locator('#text-draft').textContent());
+    assert.deepEqual(draft.parts[0].content, [
+      ['We divide every score in the table by the root of ', { tex: 'd_{k}', display: false }, ' as follows:'],
+      [{ tex: 's=\\frac{QK^{T}}{\\sqrt{d_{k}}}', display: true }],
+      ['The rest of this paragraph is set in ordinary words again.'],
+    ]);
   } finally { await browser?.close(); await server.close(); }
 });

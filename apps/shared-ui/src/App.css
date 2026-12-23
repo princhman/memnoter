@@ -2364,6 +2364,7 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
     content-visibility: auto;
 }
 .pdf-page .textLayer { user-select: text; }
+.pdf-viewer { --textglide-color: var(--primary); --textglide-opacity: 0.25; }
 
 
 /* The reader owns pinch scaling; one-finger PDF scrolling remains native. */
