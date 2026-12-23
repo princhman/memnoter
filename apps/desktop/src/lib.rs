@@ -1,6 +1,7 @@
 use memnoter_core::{Core, CoreError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+mod agent_chats;
 mod agents;
 mod latex;
 mod import_folder;
@@ -258,6 +259,10 @@ pub fn run() {
             agents::agent_send,
             agents::agent_stop,
             agents::agent_stop_all,
+            agent_chats::agent_chat_list,
+            agent_chats::agent_chat_read,
+            agent_chats::agent_chat_write,
+            agent_chats::agent_chat_delete,
             spelling::check_spelling,
             spelling::add_to_dictionary,
             spelling::spelling_languages,

@@ -9,12 +9,25 @@ export type Probe = { state: "ready" | "cli-missing" | "cli-old" | "node-missing
 export type Runtime = {
   probe: (agent: AgentId) => Promise<Probe>;
   install: (agent: AgentId) => Promise<void>;
+  /** Past chats on this device: a line of metadata each, and the transcript. */
+  chats: {
+    list: () => Promise<string[]>;
+    read: (id: string) => Promise<string | null>;
+    write: (id: string, meta: string, body: string) => Promise<void>;
+    delete: (id: string) => Promise<void>;
+  };
   connect: (agent: AgentId, onEvent: (event: TransportEvent) => void) => Promise<{ cwd: string; send: (line: string) => Promise<void>; stop: () => Promise<void> }>;
 };
 
 export const tauriRuntime: Runtime = {
   probe: agent => invoke<Probe>("agent_probe", { agent }),
   install: agent => invoke("agent_install", { agent }),
+  chats: {
+    list: () => invoke<string[]>("agent_chat_list"),
+    read: id => invoke<string | null>("agent_chat_read", { id }),
+    write: (id, meta, body) => invoke("agent_chat_write", { id, meta, body }),
+    delete: id => invoke("agent_chat_delete", { id }),
+  },
   async connect(agent, onEvent) {
     const events = new Channel<TransportEvent>();
     events.onmessage = onEvent;
@@ -45,7 +58,8 @@ function modelChoice(configOptions: any[] | null | undefined): ModelChoice | und
 
 export type SessionHandlers = { text: (chunk: string) => void; closed: () => void };
 
-export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolHooks, handlers: SessionHandlers) {
+// The adapter process and the protocol over it, without any conversation.
+async function openConnection(agent: AgentId, runtime: Runtime, onUpdate: (update: any) => void, onClosed: () => void, hooks?: ToolHooks) {
   let exit: AgentExit | undefined;
   let input!: ReadableStreamDefaultController<any>;
   let ended = false;
@@ -59,15 +73,15 @@ export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolH
     }
     exit = new AgentExit(event.stderr);
     end();
-    handlers.closed();
+    onClosed();
   });
   // Tool calls seen so far, to tell ours apart when Codex asks to run one.
   const calls = new Map<string, unknown>();
   const connection = client({ name: "memnoter" })
     .onNotification(methods.client.session.update, ({ params }) => {
       const update = params.update as any;
-      if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") handlers.text(update.content.text);
       if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && update.rawInput) calls.set(update.toolCallId, update.rawInput.server);
+      onUpdate(update);
     })
     .onRequest(methods.client.session.requestPermission, ({ params }) => {
       // Claude's Memnoter tools are allowed up front, so anything it asks for is not ours.
@@ -75,7 +89,8 @@ export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolH
       const option = params.options.find(option => option.kind === (ours ? "allow_once" : "reject_once"));
       return { outcome: option ? { outcome: "selected" as const, optionId: option.optionId } : { outcome: "cancelled" as const } };
     })
-    .onRequest("mcp/message", (params: unknown) => params as { method: string; params?: unknown }, ({ params }) => handleMcp(hooks, params.method, params.params))
+    .onRequest("mcp/message", (params: unknown) => params as { method: string; params?: unknown }, ({ params }) =>
+      hooks ? handleMcp(hooks, params.method, params.params) : { error: { code: -32601, message: "No tools here" } })
     .connect({ readable, writable: new WritableStream<any>({ write: message => transport.send(JSON.stringify(message)) }) });
 
   const request = async <T = any>(method: string, params: unknown): Promise<T> => {
@@ -91,37 +106,87 @@ export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolH
       protocolVersion: 1, clientInfo: { name: "memnoter", version: "1" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     });
-    if (!initialized.agentCapabilities?.mcpCapabilities?.acp) throw new Error("This agent version cannot use Memnoter's tools. Update it and try again.");
-    const created = await request("session/new", {
-      cwd: transport.cwd,
+    return {
+      request, close, cwd: transport.cwd,
+      notify: (method: string, params: unknown) => connection.agent.notify(method as never, params as never),
+      capabilities: initialized.agentCapabilities as { mcpCapabilities?: { acp?: boolean }; loadSession?: boolean; sessionCapabilities?: { resume?: object; delete?: object } } | undefined,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+const isSignedOut = (error: unknown) => (error as { code?: number }).code === -32000;
+
+/** `resume` is the agent's session of an earlier chat; `resumed` is false when it no longer has it. */
+export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolHooks, handlers: SessionHandlers, resume?: string) {
+  // Loading a session replays it, and the chat already shows it.
+  let live = false;
+  const connection = await openConnection(agent, runtime, update => {
+    if (live && update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") handlers.text(update.content.text);
+  }, handlers.closed, hooks);
+  const { request, close, capabilities } = connection;
+  try {
+    if (!capabilities?.mcpCapabilities?.acp) throw new Error("This agent version cannot use Memnoter's tools. Update it and try again.");
+    const setup = {
+      cwd: connection.cwd,
       mcpServers: [{ type: "acp", name: "memnoter", serverId: "memnoter-1" }],
       ...agent === "claude" && { _meta: { systemPrompt: INSTRUCTIONS, claudeCode: { options: CLAUDE_OPTIONS } } },
-    });
-    const sessionId: string = created.sessionId;
+    };
+    let sessionId = "", configOptions: any[] | undefined, resumed = false;
+    const method = capabilities.sessionCapabilities?.resume ? "session/resume" : capabilities.loadSession ? "session/load" : undefined;
+    if (resume && method) {
+      try {
+        configOptions = (await request(method, { ...setup, sessionId: resume }))?.configOptions;
+        sessionId = resume;
+        resumed = true;
+      } catch (error) {
+        if (error instanceof AgentExit || isSignedOut(error)) throw error;
+      }
+    }
+    if (!resumed) {
+      const created = await request("session/new", setup);
+      sessionId = created.sessionId;
+      configOptions = created.configOptions;
+    }
     // Never start in an automatic mode, whatever the user's own settings say.
     await request("session/set_mode", { sessionId, modeId: agent === "claude" ? "default" : "read-only" });
-    let model = modelChoice(created.configOptions);
-    let first = true;
+    live = true;
+    let model = modelChoice(configOptions);
+    // Codex takes no system prompt, so the first message of a new session carries it.
+    let first = !resumed;
     return {
+      sessionId, resumed,
       model: () => model,
       async setModel(value: string) {
         const response = await request("session/set_config_option", { sessionId, configId: model!.id, value });
         model = modelChoice(response.configOptions) ?? { ...model!, current: value };
       },
       async prompt(context: string, message: string) {
-        // Codex takes no system prompt, so the first message carries it.
         const lead = agent === "codex" && first ? `${INSTRUCTIONS}\n\n${context}` : context;
         first = false;
         const response = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: lead }, { type: "text", text: message }] });
         return response.stopReason as string;
       },
-      cancel: () => connection.agent.notify("session/cancel" as never, { sessionId } as never),
+      cancel: () => connection.notify("session/cancel", { sessionId }),
       close,
     };
   } catch (error) {
     await close();
     throw error;
   }
+}
+
+/** Removes the agent's own copy of a chat. False when it cannot. */
+export async function deleteSession(agent: AgentId, runtime: Runtime, sessionId: string) {
+  if ((await runtime.probe(agent)).state !== "ready") return false;
+  const connection = await openConnection(agent, runtime, () => {}, () => {});
+  try {
+    if (!connection.capabilities?.sessionCapabilities?.delete) return false;
+    await connection.request("session/delete", { sessionId });
+    return true;
+  } finally { await connection.close(); }
 }
 
 export type Session = Awaited<ReturnType<typeof openSession>>;

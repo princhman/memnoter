@@ -4,6 +4,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const commands = [];
+const storage = () => {
+  const items = new Map();
+  return { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)), removeItem: key => items.delete(key) };
+};
+globalThis.localStorage = storage();
+globalThis.sessionStorage = storage();
 globalThis.window = {
   addEventListener() {}, removeEventListener() {},
   __TAURI_INTERNALS__: {
@@ -16,12 +22,28 @@ globalThis.window = {
 };
 
 const { answer, chat, newChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
-const { setAgentSettings } = await import("../src/lib/agent/settings.ts");
+const { agentPanel, closeChat, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
 
-/** An agent that answers each prompt by making the given calls in order. */
-function fakeAgent(calls) {
-  const fake = { results: [], stopped: 0, started: 0 };
+/** The app data folder's chat files, which outlive the app. */
+function chatFiles() {
+  const files = new Map();
+  return {
+    files,
+    list: async () => [...files.values()].map(file => file.meta),
+    read: async id => files.get(id)?.body ?? null,
+    write: async (id, meta, body) => { files.set(id, { meta, body }); },
+    delete: async id => { files.delete(id); },
+  };
+}
+
+/**
+ * An agent that answers each prompt by making the given calls in order.
+ * `kept` is its own session store, which also outlives the app.
+ */
+function fakeAgent(calls, { kept = new Set(), chats = chatFiles() } = {}) {
+  const fake = { results: [], stopped: 0, started: 0, requests: [], prompts: [], kept, chats };
   fake.runtime = {
+    chats,
     probe: async () => ({ state: "ready" }),
     install: async () => {},
     async connect(_agent, onEvent) {
@@ -37,10 +59,18 @@ function fakeAgent(calls) {
         async send(line) {
           const message = JSON.parse(line);
           if (!message.method) return waiting.get(message.id)?.(message.result);
-          if (message.method === "initialize") respond(message.id, { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { acp: true } } });
-          else if (message.method === "session/new") { fake.session = message.params; respond(message.id, { sessionId: "s1" }); }
+          fake.requests.push(message.method);
+          if (message.method === "initialize") respond(message.id, { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { acp: true }, sessionCapabilities: { resume: {}, delete: {} } } });
+          else if (message.method === "session/new") { fake.session = message.params; kept.add("s1"); respond(message.id, { sessionId: "s1" }); }
+          else if (message.method === "session/resume") {
+            fake.resume = message.params;
+            if (kept.has(message.params.sessionId)) respond(message.id, {});
+            else write({ id: message.id, error: { code: -32002, message: "Resource not found" } });
+          }
+          else if (message.method === "session/delete") { kept.delete(message.params.sessionId); respond(message.id, {}); }
           else if (message.method === "session/set_mode") { fake.mode = message.params.modeId; respond(message.id, {}); }
           else if (message.method === "session/prompt") void (async () => {
+            fake.prompts.push(message.params.prompt.at(-1).text);
             for (const [name, args] of calls) {
               if (name === "permission") {
                 fake.results.push(await ask("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "x", title: "Bash" }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] }));
@@ -118,4 +148,107 @@ test("a new chat and turning the feature off end the agent process", async () =>
   setAgentSettings({ enabled: false });
   await until(() => fake.stopped === 1);
   assert.equal(chat.state.messages.length, 0);
+});
+
+test("switching to Files keeps a reply and its approval waiting; closing denies it", async () => {
+  newChat();
+  commands.length = 0;
+  setAgentSettings({ enabled: true, approval: "all" });
+  setAgentRuntime(fakeAgent([rename, create]).runtime);
+  setAgentPanel({ open: true });
+  const turn = send("go");
+  await until(() => pending());
+  hideChat();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(chat.state.status, "running");
+  assert.ok(pending(), "still waiting behind Files");
+  assert.equal(agentPanel.state.activity, "waiting");
+  setAgentPanel({ open: true });
+  answer(pending().id, true);
+  await until(() => pending());
+  assert.equal(agentPanel.state.activity, "waiting");
+  closeChat();
+  await turn;
+  assert.deepEqual(commands.filter(command => command === "create_module" || command === "rename_module"), ["rename_module"]);
+  assert.equal(agentPanel.state.activity, undefined);
+});
+
+// A new copy of the chat module is what the next launch of the app has.
+let launches = 0;
+async function launch(fake) {
+  const next = await import(`../src/lib/agent/chat.ts?launch=${++launches}`);
+  next.setAgentHost({ liveNote: () => null, context: () => ({ page: "/" }), open: async () => {} });
+  next.setAgentRuntime(fake.runtime);
+  return next;
+}
+
+test("history survives a restart and continuing resumes the agent's session", async () => {
+  setAgentSettings({ enabled: true, approval: "never" });
+  const first = fakeAgent([create]);
+  const before = await launch(first);
+  await before.send("Make a module\nfor me");
+  before.newChat();
+  await before.showHistory();
+  await before.openChat(before.chat.state.history[0].id);
+  await before.flush();
+
+  const second = fakeAgent([], { kept: first.kept, chats: first.chats });
+  const after = await launch(second);
+  await after.restore();
+  assert.equal(second.started, 0, "reopening must not start the agent");
+  assert.equal(after.chat.state.title, "Make a module");
+  assert.deepEqual(after.chat.state.messages.map(message => message.type), ["user", "step"]);
+  assert.equal(after.chat.state.messages[1].state, "done");
+
+  await after.send("again");
+  assert.equal(second.resume.sessionId, "s1");
+  assert.equal(second.resume.mcpServers[0].name, "memnoter");
+  assert.equal(second.requests.includes("session/new"), false);
+  assert.equal(after.chat.state.messages.some(message => message.type === "notice"), false);
+});
+
+test("a session the agent no longer has keeps the transcript and says so", async () => {
+  setAgentSettings({ enabled: true, approval: "never" });
+  const first = fakeAgent([]);
+  const before = await launch(first);
+  await before.send("hello");
+  first.kept.clear();
+
+  const second = fakeAgent([], { kept: first.kept, chats: first.chats });
+  const after = await launch(second);
+  await after.openChat(before.chat.state.id);
+  await after.send("still there?");
+  assert.ok(second.requests.includes("session/new"));
+  const texts = after.chat.state.messages.map(message => message.text);
+  assert.equal(texts[0], "hello");
+  const notice = texts.findIndex(text => /without earlier memory/.test(text));
+  assert.equal(texts[notice + 1], "still there?");
+});
+
+test("deleting removes our copy and the agent's", async () => {
+  setAgentSettings({ enabled: true, approval: "never" });
+  const fake = fakeAgent([]);
+  const app = await launch(fake);
+  await app.send("delete me");
+  const { id } = app.chat.state;
+  assert.equal(await app.deleteChat(id), undefined);
+  assert.equal(fake.chats.files.size, 0);
+  assert.equal(fake.kept.size, 0);
+  assert.equal(app.chat.state.messages.length, 0);
+  await app.flush();
+  assert.equal(fake.chats.files.size, 0, "it must not be written back");
+});
+
+test("a chat saved while asking reloads with the change denied", async () => {
+  setAgentSettings({ enabled: true, approval: "all" });
+  const first = fakeAgent([rename]);
+  const before = await launch(first);
+  const turn = before.send("rename it");
+  await until(() => before.chat.state.messages.some(message => message.type === "approval"));
+  await before.flush();
+  const after = await launch(fakeAgent([], { chats: first.chats }));
+  await after.openChat(before.chat.state.id);
+  assert.equal(after.chat.state.messages.at(-1).state, "denied");
+  before.stop();
+  await turn;
 });

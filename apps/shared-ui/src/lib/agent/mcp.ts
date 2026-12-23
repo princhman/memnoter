@@ -1,6 +1,6 @@
 // Memnoter's MCP server, answered inside the webview over the ACP connection.
 // Approval is decided here, whatever the agent or its prompt says.
-import { checkArguments, TOOLS, type AgentHost, type ToolKind } from "./tools.ts";
+import { checkArguments, TOOLS, type AgentHost, type OpenTarget, type ToolKind } from "./tools.ts";
 import type { ApprovalLevel } from "./settings.ts";
 
 export const PROTOCOL = "2026-07-28";
@@ -10,14 +10,19 @@ export function needsApproval(level: ApprovalLevel, kind: ToolKind) {
   return level === "all" || (level === "delete" && kind === "delete");
 }
 
+export type Approval = { text: string; removes?: string; adds?: string; destructive: boolean };
+export type Step = { label: string; kind: ToolKind };
+export type StepEnd = { failed?: string; target?: OpenTarget };
+
 export type ToolHooks = {
   host: () => AgentHost;
   level: () => ApprovalLevel;
   /** The running turn; aborted when the user stops it. Undefined between turns. */
   turn: () => AbortSignal | undefined;
   /** Resolves false when denied, stopped or closed. */
-  approve: (ask: string, turn: AbortSignal) => Promise<boolean>;
-  activity: (label: string, failed?: string) => void;
+  approve: (approval: Approval, turn: AbortSignal) => Promise<boolean>;
+  /** Shows a tool at work; call what it returns when it is done. */
+  step: (step: Step) => (end: StepEnd) => void;
 };
 
 export const INSTRUCTIONS = [
@@ -45,22 +50,23 @@ export async function handleMcp(hooks: ToolHooks, method: string, params: any): 
   const turn = hooks.turn();
   const stopped = () => !turn || turn.aborted;
   if (stopped()) return toolResult("The user stopped this turn. Nothing was changed.", true);
-  let activity = `Tried to use ${tool.name.replace(/_/g, " ")}`;
+  let finish: ((end: StepEnd) => void) | undefined;
   try {
     const args = params.arguments ?? {};
     checkArguments(tool, args);
     const plan = await tool.plan(args, hooks.host());
-    activity = plan.activity;
-    if (needsApproval(hooks.level(), plan.kind) && !await hooks.approve(plan.ask!, turn!)) {
+    if (needsApproval(hooks.level(), plan.kind) && !await hooks.approve({ text: plan.ask!, removes: plan.removes, adds: plan.adds, destructive: plan.kind === "delete" }, turn!)) {
       return toolResult("The user denied this change. Nothing was changed.", true);
     }
     if (stopped()) return toolResult("The user stopped this turn. Nothing was changed.", true);
+    finish = hooks.step({ label: plan.activity, kind: plan.kind });
     const value = await plan.run();
-    hooks.activity(activity);
+    finish({ target: typeof plan.target === "function" ? plan.target(value) : plan.target });
     return toolResult(typeof value === "string" ? value : JSON.stringify(value));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    hooks.activity(activity, message);
+    finish ??= hooks.step({ label: tool.name.replace(/_/g, " ").replace(/^./, first => first.toUpperCase()), kind: "read" });
+    finish({ failed: message });
     return toolResult(message, true);
   }
 }

@@ -24,7 +24,14 @@ export type AgentContext = {
   questionId?: string;
 };
 
-export type OpenTarget = { moduleId?: string; headingRef?: string; documentId?: string; page?: number; questionId?: string };
+export type OpenTarget = {
+  moduleId?: string; headingRef?: string; documentId?: string; page?: number; questionId?: string;
+  /** The module's question bank rather than its note. */
+  questions?: boolean;
+  todos?: boolean;
+  /** Words of the block to scroll to. */
+  find?: string;
+};
 
 export type AgentHost = NoteHost & {
   context(): AgentContext;
@@ -39,6 +46,11 @@ export type Plan = {
   activity: string;
   /** For changes: what will change and where, shown beside Allow and Deny. */
   ask?: string;
+  /** The exact text that goes, and the text that arrives. */
+  removes?: string;
+  adds?: string;
+  /** Where the change can be seen afterwards. */
+  target?: OpenTarget | ((result: any) => OpenTarget);
   run: () => Promise<unknown>;
 };
 
@@ -76,7 +88,10 @@ export function checkArguments(definition: Tool, args: Args) {
 }
 
 const read = (activity: string, run: Plan["run"]): Plan => ({ kind: "read", activity, run });
-const change = (kind: "write" | "delete", activity: string, ask: string, run: Plan["run"]): Plan => ({ kind, activity, ask, run });
+const change = (kind: "write" | "delete", activity: string, ask: string, run: Plan["run"], extra?: Pick<Plan, "removes" | "adds" | "target">): Plan => ({ kind, activity, ask, run, ...extra });
+
+// Enough of the first line to find the block again.
+const findable = (markdown: string) => markdown.split("\n").map(line => line.replace(/^[#>\-*\d.\s]+|[*_`$].*$|::.*$/g, "").trim()).find(line => line.length > 2)?.slice(0, 40);
 
 const count = (total: number, word: string) => `${total} ${word}${total === 1 ? "" : "s"}`;
 const quote = (value: string) => `“${value.length > 60 ? `${value.slice(0, 60)}…` : value}”`;
@@ -129,7 +144,7 @@ async function targets(host: AgentHost, moduleId: string, refs: string[]) {
     return refs.map(ref => {
       const found = blocks.find(block => block.ref === ref);
       if (!found) throw new Error("That block changed since it was read. Read the note again.");
-      return { words: preview(found.node), cards: blockCards(found.node) };
+      return { words: preview(found.node), cards: blockCards(found.node), text: blockMarkdown(found.node).trim() };
     });
   });
 }
@@ -292,8 +307,9 @@ export const TOOLS: Tool[] = [
       const module = await moduleOf(args, host);
       const where = args.where ?? (args.ref ? "after" : "end");
       const [near] = args.ref ? await targets(host, module.id, [args.ref]) : [];
-      return change("write", `Added to ${module.name}`, `Add ${quote(args.markdown.trim())} ${near ? `${where} ${near.words}` : "at the end"} in ${module.name}.`,
-        () => editNote(host, module.id, { type: "insert", markdown: args.markdown, ref: args.ref, where }));
+      return change("write", `Added to ${module.name}`, `Add to ${module.name}, ${near ? `${where} ${near.words}` : "at the end"}`,
+        () => editNote(host, module.id, { type: "insert", markdown: args.markdown, ref: args.ref, where }),
+        { adds: args.markdown.trim(), target: { moduleId: module.id, find: findable(args.markdown) } });
     }),
   tool("replace_block", "Rewrite one block of a note. To edit a card's text, rewrite its block.",
     { moduleId: text(), ref: text(), markdown: text() }, ["ref", "markdown"], async (args, host) => {
@@ -301,8 +317,9 @@ export const TOOLS: Tool[] = [
       const [target] = await targets(host, module.id, [args.ref]);
       // Only the open note has Undo, so elsewhere the old text is gone for good.
       return change(openEditor(host, module.id) ? "write" : "delete", `Edited ${module.name}`,
-        `Replace ${target.words} with ${quote(args.markdown.trim())} in ${module.name}.`,
-        () => editNote(host, module.id, { type: "replace", ref: args.ref, markdown: args.markdown }));
+        `Replace text in ${module.name}`,
+        () => editNote(host, module.id, { type: "replace", ref: args.ref, markdown: args.markdown }),
+        { removes: target.text, adds: args.markdown.trim(), target: { moduleId: module.id, find: findable(args.markdown) } });
     }),
   tool("delete_blocks", "Delete blocks from a note, with any cards in them.",
     { moduleId: text(), refs: list() }, ["refs"], async (args, host) => {
@@ -310,22 +327,23 @@ export const TOOLS: Tool[] = [
       const found = await targets(host, module.id, args.refs);
       const cards = found.reduce((total, block) => total + block.cards, 0);
       return change("delete", `Deleted from ${module.name}`,
-        `Delete ${found.map(block => block.words).join(", ")} from ${module.name}${cards ? `, including ${count(cards, "card")}` : ""}.`,
-        () => editNote(host, module.id, { type: "delete", refs: args.refs }));
+        `Delete from ${module.name}${cards ? `, including ${count(cards, "card")}` : ""}`,
+        () => editNote(host, module.id, { type: "delete", refs: args.refs }),
+        { removes: found.map(block => block.text).join("\n"), target: { moduleId: module.id } });
     }),
   tool("create_module", "Create a module.", { name: text() }, ["name"], async args =>
     change("write", `Created ${args.name}`, `Create a module named ${quote(args.name)}.`, async () => {
       const id = await call<string>("create_module", { name: args.name });
       await modulesCache.invalidate();
       return { id };
-    })),
+    }, { adds: args.name, target: result => ({ moduleId: result.id }) })),
   tool("rename_module", "Rename a module.", { moduleId: text(), name: text() }, ["name"], async (args, host) => {
     const module = await moduleOf(args, host);
-    return change("delete", `Renamed ${module.name}`, `Rename the module ${quote(module.name)} to ${quote(args.name)}.`, async () => {
+    return change("delete", `Renamed ${module.name}`, "Rename a module", async () => {
       await call("rename_module", { moduleId: module.id, name: args.name });
       modulesCache.rename(module.id, args.name);
       return "Renamed.";
-    });
+    }, { removes: module.name, adds: args.name, target: { moduleId: module.id } });
   }),
 
   tool("review_summary", "Cards due now, per module.", {}, [], async () =>
@@ -390,7 +408,7 @@ export const TOOLS: Tool[] = [
       return change(replaces ? "delete" : "write", `Updated ${count(found.cards.length, "card")}`, sentence[0].toUpperCase() + sentence.slice(1), async () => {
         await setCardState(args.cardIds, edits);
         return "Updated.";
-      });
+      }, { target: { moduleId: found.cards[0].moduleId } });
     }),
   tool("statistics", "Study statistics: streak, retention, workload and card maturity.", { moduleId: text() }, [], async args =>
     read("Read statistics", async () => trim(await call("statistics", { moduleId: args.moduleId, now: Date.now() })))),
@@ -450,19 +468,20 @@ export const TOOLS: Tool[] = [
       const bank = await bankOf(module.id);
       if (args.action === "add_question") {
         return change("write", `Added a question to ${module.name}`, `Add the question ${quote(args.text ?? "Untitled")} to ${module.name}.`,
-          () => bankEdit(module.id, { kind: "newQuestion", title: args.text }));
+          () => bankEdit(module.id, { kind: "newQuestion", title: args.text }), { adds: args.text, target: { moduleId: module.id, questions: true } });
       }
       const found = questionName(bank, args.questionId);
       const base = { questionId: found.id, expectedRevisionId: found.question.revisionId, partId: args.partId };
       const place = `${found.name} in ${module.name}`;
       const run = (edit: BankEdit) => () => bankEdit(module.id, edit);
-      if (args.action === "add_part") return change("write", `Added a part to ${place}`, `Add part ${quote(args.text ?? "")} to ${place}.`, run({ ...base, kind: "newPart", label: args.text ?? "" }));
-      if (args.action === "rename_question") return change("delete", `Renamed ${place}`, `Rename ${place} to ${quote(args.text ?? "")}.`, run({ ...base, kind: "renameQuestion", title: args.text ?? "" }));
-      if (args.action === "delete_question") return change("delete", `Deleted ${place}`, `Delete ${place}.`, run({ ...base, kind: "deleteQuestion" }));
+      const target = { moduleId: module.id, questions: true, questionId: args.action === "delete_question" ? undefined : found.id };
+      if (args.action === "add_part") return change("write", `Added a part to ${place}`, `Add a part to ${place}`, run({ ...base, kind: "newPart", label: args.text ?? "" }), { adds: args.text, target });
+      if (args.action === "rename_question") return change("delete", `Renamed ${place}`, `Rename a question in ${module.name}`, run({ ...base, kind: "renameQuestion", title: args.text ?? "" }), { removes: found.name, adds: args.text, target });
+      if (args.action === "delete_question") return change("delete", `Deleted ${place}`, `Delete a question from ${module.name}`, run({ ...base, kind: "deleteQuestion" }), { removes: found.name, target });
       if (!args.partId) throw new Error("Give partId from read_question.");
       const label = bank!.revisions[found.question.revisionId]?.parts[args.partId]?.label ?? "";
-      if (args.action === "rename_part") return change("delete", `Renamed a part of ${place}`, `Rename part ${label} of ${place} to ${quote(args.text ?? "")}.`, run({ ...base, kind: "renamePart", label: args.text ?? "" }));
-      return change("delete", `Deleted a part of ${place}`, `Delete part ${label} of ${place}.`, run({ ...base, kind: "deletePart" }));
+      if (args.action === "rename_part") return change("delete", `Renamed a part of ${place}`, `Rename a part of ${place}`, run({ ...base, kind: "renamePart", label: args.text ?? "" }), { removes: label, adds: args.text, target });
+      return change("delete", `Deleted a part of ${place}`, `Delete a part of ${place}`, run({ ...base, kind: "deletePart" }), { removes: `Part ${label}`, target });
     }),
   tool("create_worksheet", "Start a worksheet from questions.", { moduleId: text(), title: text(), questionIds: list() }, ["title", "questionIds"], async (args, host) => {
     const module = await moduleOf(args, host);
@@ -472,19 +491,19 @@ export const TOOLS: Tool[] = [
         const receipt = await call<{ attemptId: string }>("worksheet_attempt_create", { moduleId: module.id, title: args.title, questionIds: args.questionIds });
         await refreshBank(module.id);
         return { worksheetId: receipt.attemptId };
-      }));
+      }), { target: { moduleId: module.id, questions: true } });
   }),
   tool("delete_worksheet", "Delete a worksheet and its answers.", { moduleId: text(), worksheetId: text() }, ["worksheetId"], async (args, host) => {
     const module = await moduleOf(args, host);
     const attempt = (await bankOf(module.id))?.attempts[args.worksheetId];
     if (!attempt || attempt.deleted) throw new Error("There is no worksheet with that id.");
-    return change("delete", `Deleted a worksheet in ${module.name}`, `Delete the worksheet ${quote(attempt.title)} and its answers from ${module.name}.`,
+    return change("delete", `Deleted a worksheet in ${module.name}`, `Delete a worksheet and its answers from ${module.name}`,
       () => writeOperation(async permit => {
         assertWritable(permit);
         await call("worksheet_attempt_delete", { moduleId: module.id, attemptId: args.worksheetId });
         await refreshBank(module.id);
         return "Deleted.";
-      }));
+      }), { removes: attempt.title, target: { moduleId: module.id, questions: true } });
   }),
   tool("set_mark", "Give a mark to an answered part of a worksheet. Ids come from read_question.",
     { moduleId: text(), worksheetId: text(), revisionId: text(), partId: text(), marks: number(), outOf: number() }, ["worksheetId", "revisionId", "partId", "marks", "outOf"], async (args, host) => {
@@ -498,7 +517,7 @@ export const TOOLS: Tool[] = [
           await call("worksheet_mark", { moduleId: module.id, attemptId: args.worksheetId, revisionId: args.revisionId, leafPartId: args.partId, outOf: args.outOf, marks: args.marks });
           await refreshMarks(module.id);
           return "Marked.";
-        }));
+        }), { target: { moduleId: module.id, questions: true } });
     }),
 
   tool("list_files", "Imported files: PDF, Word, slides, LaTeX.", { moduleId: text(), offset: number() }, [], async args =>
@@ -511,11 +530,11 @@ export const TOOLS: Tool[] = [
     }),
   tool("rename_file", "Rename a file.", { documentId: text(), name: text() }, ["documentId", "name"], async args => {
     const document = await documentOf(args.documentId);
-    return change("delete", `Renamed ${document.name}`, `Rename the file ${quote(document.name)} to ${quote(args.name)}.`, async () => {
+    return change("delete", `Renamed ${document.name}`, "Rename a file", async () => {
       await renameDocument({ id: document.id, name: args.name });
       await queryClient.invalidateQueries({ queryKey: documentsKey });
       return "Renamed.";
-    });
+    }, { removes: document.name, adds: args.name, target: { documentId: document.id } });
   }),
   tool("move_file", "Move a file next to another file, which also moves it to that file's module.",
     { documentId: text(), targetId: text(), after: flag() }, ["documentId", "targetId"], async args => {
@@ -524,15 +543,15 @@ export const TOOLS: Tool[] = [
         await moveDocument({ id: document.id, targetId: target.id, after: !!args.after });
         await queryClient.invalidateQueries({ queryKey: documentsKey });
         return "Moved.";
-      });
+      }, { target: { documentId: document.id } });
     }),
   tool("delete_file", "Delete a file.", { documentId: text() }, ["documentId"], async args => {
     const document = await documentOf(args.documentId);
-    return change("delete", `Deleted ${document.name}`, `Delete the file ${quote(document.name)}${document.moduleName ? ` from ${document.moduleName}` : ""}.`, async () => {
+    return change("delete", `Deleted ${document.name}`, `Delete a file${document.moduleName ? ` from ${document.moduleName}` : ""}`, async () => {
       await deleteDocument({ id: document.id });
       await queryClient.invalidateQueries({ queryKey: documentsKey });
       return "Deleted.";
-    });
+    }, { removes: document.name });
   }),
 
   tool("list_todos", "The user's todos.", { done: flag("include finished"), offset: number() }, [], async args =>
@@ -543,20 +562,20 @@ export const TOOLS: Tool[] = [
     })),
   tool("add_todo", "Add a todo.", { title: text(), moduleId: text(), dueOn: text("YYYY-MM-DD") }, ["title"], async args =>
     change("write", "Added a todo", `Add the todo ${quote(args.title)}${args.dueOn ? ` due ${args.dueOn}` : ""}.`, async () =>
-      ({ id: addTodo({ title: args.title, moduleId: args.moduleId, dueOn: args.dueOn }).id }))),
+      ({ id: addTodo({ title: args.title, moduleId: args.moduleId, dueOn: args.dueOn }).id }), { adds: args.title, target: { todos: true } })),
   tool("edit_todo", "Change, finish or delete a todo.", { id: text(), title: text(), dueOn: text("YYYY-MM-DD"), done: flag(), delete: flag() }, ["id"], async args => {
     await queryClient.ensureQueryData(todosQuery);
     const todo = latestTodo(args.id);
     if (!todo) throw new Error("There is no todo with that id.");
     return change(args.delete ? "delete" : "write", args.delete ? "Deleted a todo" : "Updated a todo",
-      `${args.delete ? "Delete" : "Change"} the todo ${quote(todo.title)}.`, async () => {
+      `${args.delete ? "Delete" : "Change"} a todo`, async () => {
         if (args.delete) deleteTodo(todo.id);
         else {
           if (args.title !== undefined || args.dueOn !== undefined) updateTodo(todo.id, { ...args.title !== undefined && { title: args.title }, ...args.dueOn !== undefined && { dueOn: args.dueOn } });
           if (args.done !== undefined) completeTodo(todo.id, args.done);
         }
         return "Done.";
-      });
+      }, { removes: args.delete || args.title !== undefined ? todo.title : undefined, adds: args.delete ? undefined : args.title, target: { todos: true } });
   }),
 
   tool("open", "Show the user something: a module's note (headingRef jumps to a section), a file (page) or a question.",
