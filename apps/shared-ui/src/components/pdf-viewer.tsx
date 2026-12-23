@@ -348,6 +348,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const [pinching, setPinching] = useState(false);
   const zoomValue = useRef(zoom);
   zoomValue.current = zoom;
+  // Set while a narrower pane shows the page smaller than the saved zoom. That
+  // zoom stays saved for its own pane, until another one is picked here.
+  const fitting = useRef(false);
   const content = useRef<HTMLDivElement>(null);
   const previewPages = useRef<{ element: HTMLElement; gapOffset: number }[]>([]);
   const pinchActive = useRef(false);
@@ -464,8 +467,15 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     // Older iPad views stored scrollLeft with 600 points of padding on each side.
     const horizontal = viewport.scrollLeft + (IS_IOS && !IS_IPAD ? 0 : PDF_CANVAS_MARGIN * zoomValue.current)
       - (IS_IPAD ? (content.current?.firstElementChild as HTMLElement | null)?.offsetLeft ?? 0 : 0);
-    writePdfView(doc.id, { page, zoom: zoomValue.current, horizontal, ...((!IS_IOS || IS_IPAD) && height > 0 ? { vertical: Math.min(1, Math.max(0, (viewport.scrollTop - top) / height)) } : {}) });
+    const kept = fitting.current && zoomValue.current !== saved.zoom;
+    writePdfView(doc.id, {
+      page, ...(kept ? { zoom: saved.zoom, horizontal: saved.horizontal, width: saved.width }
+        : { zoom: zoomValue.current, horizontal, width: fitting.current ? saved.width : viewport.clientWidth }),
+      ...((!IS_IOS || IS_IPAD) && height > 0 ? { vertical: Math.min(1, Math.max(0, (viewport.scrollTop - top) / height)) } : {}),
+    });
   }, [doc.id]);
+  const zoomFor = (width: number) => width >= (saved.width ?? 0) - 1 ? saved.zoom
+    : Math.min(saved.zoom, clampZoom(width / base.width, zoomFloor.current));
   function scheduleMeasure() {
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => { frame.current = 0; measure(); saveView(); });
@@ -495,6 +505,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       if (!saved.hasZoom) {
         const fit = clampZoom(element.clientWidth / base.width, minimumZoom);
         if (zoom !== fit) { setZoom(fit); return; }
+      } else if (!IS_IOS && saved.width && element.clientWidth < saved.width - 1 && base.width * saved.zoom > element.clientWidth + 1) {
+        fitting.current = true;
+        const fit = zoomFor(element.clientWidth);
+        if (zoom !== fit) { setZoom(fit); return; }
       }
       restored.current = true;
       if (container.current && (!IS_IOS || IS_IPAD)) {
@@ -502,7 +516,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         const paperLeft = (content.current?.firstElementChild as HTMLElement | null)?.offsetLeft ?? 0;
         element.scrollLeft = IS_IPAD
           ? paperLeft + (saved.horizontal ?? margin) - margin
-          : !saved.hasZoom ? writingMargin(base.width * zoom) : (saved.horizontal ?? margin) - margin;
+          : !saved.hasZoom || fitting.current ? writingMargin(base.width * zoom) : (saved.horizontal ?? margin) - margin;
       }
       if (initialPage !== undefined) jumpToReference(initialPage);
       else jump(Math.min(saved.page, pages.length), !IS_IOS || IS_IPAD ? saved.vertical ?? 0 : 0);
@@ -518,11 +532,11 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       // side panel opens or closes. A zoom of the user's own stays.
       const wasFit = fullscreen && !IS_IOS && !!lastWidth.current && element.clientWidth !== lastWidth.current &&
         Math.abs(zoomValue.current - clampZoom(lastWidth.current / base.width, zoomFloor.current)) < .005;
-      if ((followPane.current || wasFit) && pages.length && element.clientWidth && !pinchActive.current) {
-        const fit = clampZoom(element.clientWidth / base.width, zoomFloor.current);
+      if ((followPane.current || wasFit || fitting.current) && pages.length && element.clientWidth && !pinchActive.current) {
+        const fit = fitting.current ? zoomFor(element.clientWidth) : clampZoom(element.clientWidth / base.width, zoomFloor.current);
         if (fit !== zoomValue.current) {
           // A refit to the panel keeps the line being read at the top in place.
-          const anchor = anchorAt(undefined, wasFit ? element.getBoundingClientRect().top + 24 : undefined);
+          const anchor = anchorAt(undefined, wasFit || fitting.current ? element.getBoundingClientRect().top + 24 : undefined);
           zoomAnchor.current = anchor && { ...anchor, x: .5 };
           lastWidth.current = element.clientWidth;
           setZoom(fit);
@@ -599,7 +613,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   function changeZoom(next: number) {
     const value = clampZoom(next, zoomFloor.current);
     if (value === zoomValue.current) return;
-    followPane.current = false;
+    followPane.current = fitting.current = false;
     clearPreview();
     zoomAnchor.current = anchorAt();
     setZoom(value);
@@ -639,7 +653,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       }
       preview = Math.max(preview, zoomFloor.current);
       if (preview !== zoomValue.current) {
-        followPane.current = false;
+        followPane.current = fitting.current = false;
         zoomAnchor.current = anchor;
         setZoom(preview);
       } else { clearPreview(); restoreZoomAnchor(anchor); }
