@@ -165,6 +165,38 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_pasted_into_another_module_can_still_be_deleted() {
+        use yrs::{Doc, Map, ReadTxn, Transact, WriteTxn};
+        let core = core();
+        let module = |name: &str| crate::create_module(&core.db, name.into()).unwrap();
+        let (home, other) = (module("Analysis"), module("Algebra"));
+        let add = |kind: &str| {
+            let id = uuid::Uuid::new_v4().to_string();
+            crate::documents::insert_document(core.data_dir(), &core.db, id.clone(), kind, Some(home.clone()), "Lecture", b"audio".to_vec()).unwrap();
+            id
+        };
+        let (recording, pdf) = (add("recording"), add("pdf"));
+        // The other module holds both in content that leases what it mentions.
+        let doc = Doc::new();
+        {
+            let mut txn = doc.transact_mut();
+            let questions = txn.get_or_insert_map("question-bank-questions");
+            questions.insert(&mut txn, "kept", format!("{recording} {pdf}"));
+        }
+        let state = doc.transact().encode_state_as_update_v1(&Default::default());
+        core.db.lock().unwrap().execute(
+            "insert or replace into contents(module_id,state) values (?1,?2)",
+            params![other, state],
+        ).unwrap();
+
+        let delete = |id: &str| crate::delete_document(core.data_dir(), &core.db, id.into());
+        assert!(delete(&pdf).unwrap_err().contains("retained"));
+        delete(&recording).unwrap();
+        assert!(!recording_exists(&core.db, &recording).unwrap());
+        assert!(!crate::files::assets::path(core.data_dir(), &recording).unwrap().exists());
+    }
+
+    #[test]
     fn a_recording_from_a_deleted_module_is_kept_without_one() {
         let core = core();
         let id = uuid::Uuid::new_v4().to_string();
