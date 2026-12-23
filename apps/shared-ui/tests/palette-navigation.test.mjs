@@ -140,3 +140,36 @@ test("palette drills into a closed module and opens a heading with its caret", a
     await page.close();
   } finally { await browser?.close(); await server.close(); }
 });
+
+// WebKitGTK and Safari have no CSS scroll anchoring, so ProseMirror keeps the
+// empty placeholder line in place as the note fills, pushing the heading away.
+test("a note with no saved position first opens at its top", async () => {
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen(); browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 300 } });
+    await page.addInitScript(() => {
+      // Playwright's WebKit is newer and has it; take it away.
+      delete window.CSSStyleProperties?.prototype.overflowAnchor;
+      document.addEventListener("DOMContentLoaded", () => document.head.insertAdjacentHTML("beforeend", "<style>* { overflow-anchor: none !important }</style>"));
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Algebra" }];
+        // The note arrives after its empty editor is already on screen.
+        if (command === "get_content") return new Promise(resolve => { window.deliver = state => resolve({ state, updates: [], files: [] }); });
+        if (command === "add_update") return { id: 1, bytes: args.bytes };
+        return [];
+      } } });
+    });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
+    await page.locator(".tiptap").waitFor();
+    await page.waitForFunction(() => window.deliver);
+    await page.evaluate(async () => {
+      const { paletteContent } = await import("/tests/browser/palette-content.js");
+      window.deliver(await paletteContent());
+    });
+    await page.locator(".tiptap h1").first().waitFor();
+    assert.equal(await page.locator(".tiptap").evaluate(element => element.closest(".app-scroll-container").scrollTop), 0);
+  } finally { await browser?.close(); await server.close(); }
+});
