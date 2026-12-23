@@ -8,6 +8,7 @@ import { ReviewStatus, StudyFinished, UnindexedNotes } from "@/components/review
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { reserveToastBottomBar } from "@/components/ui/sonner";
+import { CardCounts } from "@/components/card-counts";
 import { CardFace } from "@/components/card-face";
 import { CardInfoSheet } from "@/components/card-info-sheet";
 import { ReviewControls } from "@/components/review-controls";
@@ -204,16 +205,13 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
 
   useEffect(() => {
     reviewActionsStore.setState(() => ({
-      counts,
-      selectionRemaining,
       sectionTitle: section && (card?.section[section.length - 1] ?? section[section.length - 1]),
-      current: currentKind,
       canUndo,
       canRedo,
       undo: () => void undo(),
       redo: () => void redo(),
     }));
-  }, [counts, selectionRemaining, section, card, currentKind, canUndo, canRedo, undo, redo]);
+  }, [section, card, canUndo, canRedo, undo, redo]);
   useEffect(() => () => reviewActionsStore.setState(() => null), []);
 
   // The app menu's Undo and Redo, and ⌘Z and ⌘⇧Z, act on grades here.
@@ -308,18 +306,20 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
     keys: REVIEW_CARD_KEYS,
     onInfo: () => { toast.dismiss(REVIEW_TOAST); setInfo(true); },
   };
-  const cardActions = menu && (
-    <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Current card">
-      <span className="flex w-4 shrink-0 items-center justify-center">
-        {flag > 0 && <IconTooltip label={flagLabel} hint={formatKeys(REVIEW_CARD_KEYS.flag(flag))} side="bottom">
-          <span role="img" aria-label={flagLabel} className="flex [&_svg]:size-3.5"><CardFlagIcon flag={flag} /></span>
-        </IconTooltip>}
-      </span>
-      <ToolButton size="sm" label="Edit in note" hint={formatKeys(action("review.edit").keys)} side="bottom" onClick={edit}>
-        <PencilLine />
-        Edit in note
-      </ToolButton>
-      <CardActionsMenu {...menu} finalFocus={menuFocus} size="icon-sm" tooltip="Card actions" />
+  const cardActions = (
+    <div className="flex shrink-0 items-center gap-2">
+      {flag > 0 && <IconTooltip label={flagLabel} hint={formatKeys(REVIEW_CARD_KEYS.flag(flag))} side="bottom">
+        <span role="img" aria-label={flagLabel} className="flex [&_svg]:size-3.5"><CardFlagIcon flag={flag} /></span>
+      </IconTooltip>}
+      {selectionRemaining ? <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
+        {selectionRemaining.toLocaleString()} left
+      </span> : counts && <CardCounts className="shrink-0 text-sm" counts={counts} current={currentKind} />}
+      {menu && <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Current card">
+        <ToolButton label="Edit in note" hint={formatKeys(action("review.edit").keys)} side="bottom" onClick={edit}>
+          <PencilLine />
+        </ToolButton>
+        <CardActionsMenu {...menu} finalFocus={menuFocus} size="icon-sm" tooltip="Card actions" />
+      </div>}
     </div>
   );
 
@@ -330,7 +330,7 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
-      {headerActions && cardActions && createPortal(<div className="mr-2">{cardActions}</div>, headerActions)}
+      {headerActions && createPortal(cardActions, headerActions)}
       <div className="flex flex-col gap-5">
         {!selection && unindexed.length > 0 && (
           <UnindexedNotes notes={unindexed} onOpen={moduleId => {

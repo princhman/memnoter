@@ -333,9 +333,11 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
     const trigger = page.getByRole("button", { name: "Select module section" });
     const menu = page.getByRole("menu");
     const menuRows = menu.locator('[role="menuitem"], [role="menuitemradio"], [role="separator"]');
-    const sectionLabels = ["Notes", "Files", "Questions", "Review", "Todo"];
+    const sectionLabels = ["Notes", "Review", "Questions", "Files", "Todo"];
     const sidebar = page.locator('[data-sidebar="sidebar"]');
     await sidebar.getByRole("button", { name: /^Todo/ }).waitFor();
+    const sectionButtons = sidebar.getByRole("button", { name: /^(Review|Questions|Files|Todo)(?: |$)/ });
+    assert.deepEqual((await sectionButtons.allTextContents()).map(text => text.match(/^[A-Za-z]+/)?.[0]), sectionLabels.slice(1));
     assert.equal(await sidebar.getByRole("button", { name: "Cards", exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole("button", { name: "Statistics", exact: true }).count(), 0);
     assert.equal(await sidebar.getByText("Home", { exact: true }).count(), 0);
