@@ -16,6 +16,7 @@ import type { Command } from "@tiptap/pm/state";
 import * as commands from "@stll/folio-core/prosemirror";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Menu, MenuItem, useWordModel, SubMenu, type WordControlsProps } from "./shared";
+import { useWordReferenceActions } from "../references-menu";
 export function insertWordNote(editor: WordControlsProps["editor"], run: (command: Command) => void, kind: "footnote" | "endnote") {
   const pkg = editor.current?.getEditor()?.getDocument()?.package;
   const notes = kind === "footnote" ? pkg?.footnotes : pkg?.endnotes;
@@ -52,6 +53,7 @@ export function InsertLayoutMenus({
   const item = (label: string, icon: LucideIcon, action: () => void, hint?: string) => (
     <MenuItem key={label} label={label} icon={icon} action={action} hint={hint} disabled={disabled} />
   );
+  const references = useWordReferenceActions(editor);
   const engine = editor.current?.getEditor();
   const sectionIndex = caretSectionIndex(editor);
   const apply = (patch: Parameters<NonNullable<typeof engine>["applyCanonicalSectionProperties"]>[0]) => {
@@ -148,6 +150,7 @@ export function InsertLayoutMenus({
         <MenuItem label="Caption" icon={Subtitles} action={() => onCaption()} hint={wordKeys.caption} disabled={disabled || !captionAction(editor.current)} />
         {item("Table of contents", ListTree, () => run(commands.generateTableOfContents({title:"Contents"})))}
         {hasContents && item("Update table of contents", RefreshCw, () => updateTableOfContents(editor.current))}
+        {references?.items(disabled)}
         <DropdownMenuSeparator />
         {item("Comment", MessageSquare, onComment, wordKeys.comment)}
         {item("Date", CalendarDays, () => {
@@ -157,6 +160,7 @@ export function InsertLayoutMenus({
         {item("Symbol", Omega, () => openDialog("symbol"))}
       </Menu>
       {!narrow && <Menu label="Page" disabled={disabled}>{pageItems}</Menu>}
+      {references?.dialog}
     </>
   );
 }

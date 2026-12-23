@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import { CANONICAL_DOCX_PARSE_OPTIONS, openOwnedCanonicalDocx } from '@stll/folio-core/docx/canonicalSessionInput';
+import { createCanonicalSessionTaking } from '@stll/folio-core/canonical/canonicalSession';
+import { serializeCanonicalSave } from '@stll/folio-core/docx/canonicalSave';
+import { citationDocx } from './support/citation-docx.mjs';
+import { citationInstruction, citationTags, parseWordSources, readWordSources, withWordSources, wordSource } from '../src/lib/word-bibliography.ts';
+import { formatBibliography, formatCitation } from '../src/lib/reference-adapter.ts';
+
+const lee = { id: 'r2', citationKey: 'lee2019', csl: { type: 'article-journal', title: 'Spacing effects', author: [{ family: 'Lee', given: 'Min' }, { family: 'Park', given: 'Ji-woo' }], issued: { 'date-parts': [[2019]] }, 'container-title': 'Memory', volume: 12, issue: 3, page: '1-9', DOI: '10.1/xyz' } };
+
+async function repack(bytes) {
+  const parsed = await openOwnedCanonicalDocx(bytes.buffer, { ...CANONICAL_DOCX_PARSE_OPTIONS });
+  if (parsed.isErr()) throw parsed.error;
+  const session = createCanonicalSessionTaking(parsed.value.document, parsed.value.document.package.styles);
+  if (session.isErr()) throw session.error;
+  const saved = await serializeCanonicalSave({ snapshot: session.value.captureSaveSnapshot(), featureFlags: { selectiveSave: false } });
+  return JSZip.loadAsync(saved.buffer);
+}
+
+test('Word citations, bibliography and sources survive a full repack', async () => {
+  const zip = await repack(await citationDocx());
+  const xml = await zip.file('word/document.xml').async('string');
+  assert.match(xml, /<w:sdtPr><w:id w:val="-1001"\/><w:citation\/><\/w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"\/><\/w:r><w:r><w:instrText xml:space="preserve"> CITATION Smi20 \\l 1033 <\/w:instrText>/);
+  assert.match(xml, /<w:docPartGallery w:val="Bibliographies"\/>[\s\S]*<w:bibliography\/>[\s\S]*BIBLIOGRAPHY [\s\S]*Oxford University Press\.[\s\S]*w:fldCharType="end"/);
+  const sources = parseWordSources(await zip.file('customXml/item1.xml').async('string'));
+  assert.equal(sources.get('Smi20').author[0].family, 'Smith');
+  assert.ok(zip.file('customXml/itemProps1.xml'));
+});
+
+test('saving adds the sources our citations name and keeps Word\'s own', async () => {
+  const zip = await JSZip.loadAsync(await citationDocx());
+  const xml = await zip.file('word/document.xml').async('string');
+  zip.file('word/document.xml', xml.replace('Tail paragraph</w:t></w:r>', `Tail paragraph</w:t></w:r><w:fldSimple w:instr="${citationInstruction(['lee2019'])}"><w:r><w:t>(Lee &amp; Park, 2019)</w:t></w:r></w:fldSimple>`));
+  const bytes = await zip.generateAsync({ type: 'arraybuffer' });
+  const once = await withWordSources(bytes, [lee]);
+  const sources = await readWordSources(once);
+  assert.deepEqual([...sources.keys()], ['Smi20', 'lee2019']);
+  assert.equal(sources.get('lee2019')['container-title'], 'Memory');
+  assert.equal(await withWordSources(once, [lee]), once, 'a second save adds nothing');
+});
+
+test('a package without sources gets a bibliography part Word can find', async () => {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>');
+  zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:fldSimple w:instr="${citationInstruction(['lee2019', 'Other'])}"/></w:p></w:body></w:document>`);
+  const out = await JSZip.loadAsync(await withWordSources(await zip.generateAsync({ type: 'arraybuffer' }), [lee]));
+  assert.match(await out.file('customXml/itemProps1.xml').async('string'), /schemaRef ds:uri="http:\/\/schemas.openxmlformats.org\/officeDocument\/2006\/bibliography"/);
+  assert.match(await out.file('word/_rels/document.xml.rels').async('string'), /relationships\/customXml" Target="..\/customXml\/item1.xml"/);
+  assert.match(await out.file('[Content_Types].xml').async('string'), /\/customXml\/itemProps1.xml/);
+  assert.deepEqual([...parseWordSources(await out.file('customXml/item1.xml').async('string')).keys()], ['lee2019']);
+});
+
+test('citation instructions and APA text', () => {
+  assert.deepEqual(citationTags(citationInstruction(['a', 'b'])), ['a', 'b']);
+  assert.equal(formatCitation([lee.csl]), '(Lee & Park, 2019)');
+  assert.equal(formatBibliography([lee.csl])[0], 'Lee, M., & Park, J.-W. (2019). Spacing effects. Memory, 12(3), 1-9. https://doi.org/10.1/xyz');
+  assert.match(wordSource('lee2019', lee.csl), /<b:SourceType>JournalArticle<\/b:SourceType>[\s\S]*<b:JournalName>Memory<\/b:JournalName>/);
+});

@@ -24,6 +24,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { wordCaptionFields } from "@/lib/word-caption-fields";
 import { updateTableOfContents } from "./table-of-contents";
+import { WordReferencesContext, type WordReferences } from "./references-menu";
+import { listReferences } from "@/lib/reference-adapter";
+import { withWordSources } from "@/lib/word-bibliography";
 import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
 import { folioComponents } from "./folio-components";
@@ -132,16 +135,24 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   const backgroundSave = useRef<ReturnType<typeof backgroundWordSave>>(null);
   const initialLayoutReadyOff = useRef<(() => void) | null>(null);
   const backgroundView = useRef<Parameters<NonNullable<DocxEditorProps["onEditorViewReady"]>>[0]>(null);
+  // Folio copies the sources part through saves untouched; once this session
+  // cites a module reference, each save adds the sources Word needs for it.
+  const cited = useRef(false);
+  const withSources = useCallback(async (bytes: ArrayBuffer | null) => {
+    if (!bytes || !cited.current) return bytes;
+    try { return await withWordSources(bytes, await listReferences(doc.moduleId)); }
+    catch { return bytes; }
+  }, [doc.moduleId]);
   const serializer = useCallback(async (mode: "background" | "immediate") => {
     const view = editor.current?.getEditorRef()?.getActiveView();
     // Blur lets Folio commit the native composition before a closing capture.
     if (view?.composing) view.dom.blur();
     if (mode === "background" && backgroundSave.current) {
-      try { return await backgroundSave.current.save(); }
+      try { return await withSources(await backgroundSave.current.save()); }
       catch { /* The canonical editor remains the lossless fallback. */ }
     }
-    return editor.current?.save() ?? null;
-  }, []);
+    return withSources(await editor.current?.save() ?? null);
+  }, [withSources]);
   const isComposing = useCallback(() => !!editor.current?.getEditorRef()?.getActiveView()?.composing, []);
   const hasPendingChanges = useCallback(() => isComposing() || (editor.current?.hasPendingChanges() ?? false), [isComposing]);
   const [comments, setComments] = useState(false);
@@ -308,10 +319,11 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     onPrint: () => { void printPages(editor.current); },
   };
   const needsPassword = !!loadError && /password|encrypt/i.test(loadError);
+  const references = useMemo<WordReferences>(() => ({ moduleId: doc.moduleId, sourceBytes: () => session.getSnapshot().bytes ?? null, onCited: () => { cited.current = true; } }), [doc.moduleId, session]);
   const readError = !state.bytes && !state.downloading ? state.error : null;
   const waiting = !state.bytes && !doc.available && !readError;
   const placeholder = <div className="word-loading" role="status" aria-label="Opening document"><div className="word-loading-page" /></div>;
-  return <IntlProvider locale="en" messages={messages}><div data-word-ios={IS_IOS || undefined} className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
+  return <IntlProvider locale="en" messages={messages}><WordReferencesContext.Provider value={references}><div data-word-ios={IS_IOS || undefined} className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
     <Chrome store={store} controls={controls} tools={leading} beside={trailing} header={header} fullscreen={fullscreen} title={leading || nativeTools || (fullscreen && IS_IOS && isNativeHost()) ? "" : doc.name} />
     {ready && !owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="relative flex min-h-0 min-w-0 flex-1">
@@ -351,7 +363,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
       {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready && !firstPage ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
     </div>
-  </div></IntlProvider>;
+  </div></WordReferencesContext.Provider></IntlProvider>;
 }
 export default WordEditor;
 
