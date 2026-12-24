@@ -4,6 +4,8 @@ import SwiftUI
 struct LectureControl: View {
     let recorder: LectureRecorder
     var moduleId: String?
+    /// Sized like its neighbours in the iPad's note tools.
+    var inGroup = false
 
     private var elapsed: String {
         let hours = recorder.seconds / 3600, minutes = recorder.seconds / 60 % 60, seconds = recorder.seconds % 60
@@ -17,12 +19,14 @@ struct LectureControl: View {
                     Image(systemName: "stop.fill").foregroundStyle(.red)
                     Text(elapsed).font(.subheadline).monospacedDigit()
                         .foregroundStyle(recorder.interrupted ? .secondary : .primary)
-                }.fixedSize()
+                }.fixedSize().frame(height: inGroup ? 44 : nil).contentShape(Rectangle())
             }
             .accessibilityLabel("Stop recording")
             .accessibilityValue(recorder.interrupted ? "Paused at \(elapsed)" : elapsed)
         } else {
-            Button { Task { await recorder.start(moduleId: moduleId) } } label: { Image(systemName: "waveform") }
+            Button { Task { await recorder.start(moduleId: moduleId) } } label: {
+                Image(systemName: "waveform").frame(width: inGroup ? 28 : nil, height: inGroup ? 44 : nil).contentShape(Rectangle())
+            }
                 .accessibilityLabel("Record lecture")
         }
     }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Pause, Play } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
@@ -159,11 +159,18 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
   );
 }
 
+/** Using the player must not put the caret in the note, which on touch brings
+ *  up the keyboard. A pointer still has to drag the slider and select lines. */
+function keepEditorBlurred(event: MouseEvent) {
+  const target = event.target as Element;
+  if (!target.closest("input") && (isNativeHost() || target.closest("button, label"))) event.preventDefault();
+}
+
 /** A recording pasted into a note, played with its transcript and filters. */
 export function NoteRecording({ documentId, name }: { documentId: string; name: string }) {
   const { data: docs } = useDocuments();
   const doc = docs?.find(doc => doc.kind === "recording" && doc.id === documentId);
   if (!doc) return <span className="text-sm text-muted-foreground">{name}</span>;
   // Full width but inline, so the node's invisible text adds no line below.
-  return <span className="inline-flex w-full flex-col align-bottom"><Recording doc={doc} /></span>;
+  return <span className="inline-flex w-full flex-col align-bottom" onMouseDown={keepEditorBlurred}><Recording doc={doc} /></span>;
 }

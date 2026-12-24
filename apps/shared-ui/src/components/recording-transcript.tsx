@@ -62,7 +62,7 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
   const actions = (row: string, index: number, chat?: number, whole?: number[]) => {
     const line = lines[index];
     const hide = !whole && isOther(line);
-    if (!hide && !canDelete) return <span className="w-6 shrink-0" />;
+    if (!hide && !canDelete) return <span className="w-6 shrink-0 any-pointer-coarse:w-8" />;
     const shown = menu?.row === row;
     const several = !!shown && menu.last > menu.first;
     // Known whether or not chats are folded.
@@ -71,7 +71,9 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
       <DropdownMenu open={shown} onOpenChange={next => { if (!next) setMenu(null); }}>
         <DropdownMenuTrigger aria-label={whole ? "Chat options" : "Line options"}
           onClick={event => show(event, row, index, chat, whole)}
-          className={cn("flex size-6 shrink-0 cursor-pointer select-none items-center justify-center rounded text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 any-pointer-coarse:size-8 any-pointer-coarse:opacity-100", shown && "opacity-100")}>
+          // One line of text tall, so every row keeps the same height. On touch the
+          // 44 point target reaches past the row without taking room in it.
+          className={cn("relative flex h-5 w-6 shrink-0 cursor-pointer select-none items-center justify-center rounded text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 any-pointer-coarse:w-8 any-pointer-coarse:opacity-100 any-pointer-coarse:after:absolute any-pointer-coarse:after:-inset-x-1.5 any-pointer-coarse:after:-inset-y-3", shown && "opacity-100")}>
           <Ellipsis className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-auto whitespace-nowrap">

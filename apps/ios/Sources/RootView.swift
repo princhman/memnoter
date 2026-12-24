@@ -929,7 +929,7 @@ struct RootView: View {
                 ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
             }
             // While recording, the stop button follows you around the app.
-            if let recorder = store.lecture, showsLectureControl, !lectureJoinsNoteMenu {
+            if let recorder = store.lecture, showsLectureControl, !lectureJoinsNoteMenu, !lectureJoinsNoteTools {
                 ToolbarItem(placement: .topBarTrailing) { LectureControl(recorder: recorder, moduleId: module?.id) }
                 if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
             }
@@ -1159,7 +1159,11 @@ struct RootView: View {
                         showingContents: $showingContents,
                         actions: AnyView(noteActions(session)),
                         contents: AnyView(ContentsPopover(session: session, moduleName: module?.name ?? "Note", showBlocks: module.flatMap { moduleNavigation.blocks[$0.id] } ?? defaultBlocks) { showingContents = false }),
-                        hasPdf: session.pdfReader != nil)
+                        hasPdf: session.pdfReader != nil,
+                        lecture: store.lecture.flatMap { recorder in
+                            showsLectureControl && lectureJoinsNoteTools
+                                ? AnyView(LectureControl(recorder: recorder, moduleId: module?.id, inGroup: true)) : nil
+                        })
     }
 
     /// UIKit moves the sidebar column without SwiftUI geometry always noticing, so trust either signal that says hidden.
@@ -1247,6 +1251,12 @@ struct RootView: View {
     private var lectureJoinsNoteMenu: Bool {
         isPhone && session.map { $0.pdfReader == nil } == true && selected != "questions" && module != nil
             && session?.worksheetDrawing.request == nil
+    }
+    /// The same for iPad, whose note bar is one group of note tools.
+    private var lectureJoinsNoteTools: Bool {
+        !isPhone && module != nil && !libraryPdf && !primaryFileContent && session.map {
+            !$0.questionsOpen && $0.worksheetChrome == nil && $0.worksheetDrawing.request == nil
+        } == true
     }
     private var showWholeNoteFromBreadcrumb: (() -> Void)? {
         guard currentSection == "notes", let session, session.state.focusedSectionId != nil else { return nil }
