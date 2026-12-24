@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { detectQuestionLabels } from '../src/lib/question-detect.ts';
+import { draftQuestions } from '../src/lib/question-detect-draft.ts';
+import { pageWords } from '../src/lib/question-detect-words.ts';
+
+// A page from [x, y, text] lines; every word is 0.008 wide per character.
+function page(...lines) {
+  const words = lines.flatMap(([x, y, text]) => {
+    let at = x;
+    return text.split(' ').map(part => {
+      const word = [at, y, at + part.length * 0.008, y + 0.014, part];
+      at = word[2] + 0.008;
+      return word;
+    });
+  });
+  return { words, bold: [] };
+}
+const filler = 'Explain your reasoning carefully and state every assumption.';
+const paths = pages => detectQuestionLabels(pages).map(p => p.parts.map(part => part.path));
+const tree = nodes => nodes.map(node => node.children.length ? [node.label, tree(node.children)] : node.label);
+const draft = pages => draftQuestions(detectQuestionLabels(pages));
+
+test('reads the common label styles', () => {
+  const numbered = labels => paths([page(...labels.flatMap((label, i) => [[0.08, 0.1 + i * 0.2, `${label} ${filler}`]]))])[0];
+  assert.deepEqual(numbered(['1', '2', '3']), ['1', '2', '3']);
+  assert.deepEqual(numbered(['1.', '2.', '3.']), ['1', '2', '3']);
+  assert.deepEqual(numbered(['Q1.', 'Q2.', 'Q3.']), ['1', '2', '3']);
+  assert.deepEqual(numbered(['0 1', '0 2', '0 3']), ['1', '2', '3']);
+  assert.deepEqual(numbered(['0 7 . 1', '0 7 . 2', '0 8 . 1']), ['7.1', '7.2', '8.1']);
+  assert.deepEqual(numbered(['A1.', 'A2.', 'B1.', 'B2.']), ['a.1', 'a.2', 'b.1', 'b.2']);
+  assert.deepEqual(numbered(['Exercise 1', 'Exercise 2', 'Exercise 3']), ['1', '2', '3']);
+  assert.deepEqual(numbered(['7.1', '7.2', '8.1']), ['7.1', '7.2', '8.1']);
+  assert.deepEqual(draft([page([0.08, 0.1, `A1. ${filler}`], [0.08, 0.4, `A2. ${filler}`])]).questions.map(q => q.label), ['A1', 'A2']);
+});
+
+test('nests lettered and roman parts', () => {
+  const pages = [page(
+    [0.08, 0.1, `1. ${filler}`],
+    [0.12, 0.2, `(a) ${filler}`],
+    [0.16, 0.3, `(i) ${filler}`],
+    [0.16, 0.4, `(ii) ${filler}`],
+    [0.12, 0.5, `(b) ${filler}`],
+    [0.08, 0.6, `2. (a) ${filler}`],
+  )];
+  assert.deepEqual(paths(pages)[0], ['1', '1.a', '1.a.i', '1.a.ii', '1.b', '2', '2.a']);
+  const { questions } = draft(pages);
+  assert.deepEqual(tree(questions), [['1', [['a', ['i', 'ii']], 'b']], ['2', ['a']]]);
+  // A question keeps its stem only, and none when its first part shares the row.
+  const stem = questions[0].boxes[0].rect;
+  assert.ok(stem.y < 0.1 && stem.y + stem.height <= 0.2);
+  assert.deepEqual(questions[1].boxes, []);
+  assert.equal(questions[1].children[0].boxes.length, 1);
+});
+
+test('a part running over pages gets a region on each, without running heads', () => {
+  const head = [0.3, 0.06, 'Paper COMP0000 sample sitting'];
+  const pages = [
+    page(head, [0.08, 0.1, `1. ${filler}`], [0.12, 0.5, `(a) ${filler}`]),
+    page(head, [0.12, 0.1, filler], [0.12, 0.2, filler], [0.08, 0.5, `2. ${filler}`]),
+    page(head, [0.12, 0.1, 'Additional page, if required. Write the question numbers in the margin.'], [0.12, 0.2, filler]),
+  ];
+  const { questions } = draft(pages);
+  const part = questions[0].children[0];
+  assert.deepEqual(part.boxes.map(box => box.pageIndex), [0, 1]);
+  assert.ok(part.boxes[1].rect.y > 0.074 && part.boxes[1].rect.y + part.boxes[1].rect.height <= 0.5);
+  // Extra answer space after the last question belongs to none.
+  assert.deepEqual(questions[1].boxes.map(box => box.pageIndex), [1]);
+});
+
+test('two columns read left then right', () => {
+  const lines = [];
+  for (let i = 0; i < 3; i++) {
+    lines.push([0.07, 0.1 + i * 0.27, `${i + 1}. Find the value of x`], [0.53, 0.1 + i * 0.27, `${i + 4}. Find the value of y`]);
+    for (let j = 1; j < 7; j++) lines.push([0.09, 0.1 + i * 0.27 + j * 0.03, 'and explain the answer'], [0.55, 0.1 + i * 0.27 + j * 0.03, 'and explain the answer']);
+  }
+  const pages = [page(...lines)];
+  assert.deepEqual(paths(pages)[0], ['1', '2', '3', '4', '5', '6']);
+  const [first, , , fourth] = draft(pages).questions;
+  assert.ok(first.boxes[0].rect.x + first.boxes[0].rect.width < 0.53);
+  assert.ok(fourth.boxes[0].rect.x > 0.45);
+});
+
+test('skips cover pages and pages without text', () => {
+  const pages = [
+    page([0.1, 0.1, 'Instructions to candidates'], [0.1, 0.2, '1. Write your name in the box.'], [0.1, 0.3, '2. Answer all questions in black ink.']),
+    { words: [], bold: [] },
+    page([0.08, 0.1, `1. ${filler}`], [0.08, 0.4, `2. ${filler}`]),
+  ];
+  assert.deepEqual(paths(pages), [[], [], ['1', '2']]);
+  assert.equal(draft(pages).skipped, 1);
+});
+
+test('numbered proof lines and answer options are not questions', () => {
+  const pages = [page(
+    [0.08, 0.1, `1. ${filler}`],
+    [0.12, 0.15, '(a) Show that the argument is valid. [4 marks]'],
+    [0.18, 0.2, '1) P implies Q (premise)'],
+    [0.18, 0.25, '2) P (assumption)'],
+    [0.18, 0.3, '3) Q (MP 1, 2)'],
+    [0.12, 0.35, '(b) Which of these is true? [1 marks]'],
+    [0.18, 0.4, 'A the first one'],
+    [0.18, 0.45, 'B the second one'],
+    [0.08, 0.6, `2. ${filler} [3 marks]`],
+  )];
+  assert.deepEqual(paths(pages)[0], ['1', '1.a', '1.b', '2']);
+});
+
+test('splits pdf.js items into words and joins touching pieces', () => {
+  const viewport = { width: 600, height: 800, transform: [1, 0, 0, -1, 0, 800] };
+  const item = (str, x, width, fontName = 'f') => ({ str, transform: [10, 0, 0, 10, x, 400], width, fontName });
+  const { words, bold } = pageWords([item('Ques', 10, 20, 'b'), item('tion 1', 30, 28)], viewport, name => name === 'b');
+  assert.deepEqual(words.map(word => word[4]), ['Question', '1']);
+  assert.equal(bold.length, 1);
+  assert.ok(Math.abs(words[0][1] - 0.49) < 1e-9);
+});
