@@ -12,6 +12,9 @@ import { registerCommand } from "@/lib/commands";
 import { noteInsertCommands } from "./note-shortcuts";
 import type { InsertCommandOptions } from "./insert-menu";
 import { SlashCommand } from "./slash-menu";
+import { CitationSuggest, NoteCitations } from "./citations";
+import { Citations } from "@/lib/citations";
+import type { ReferenceLibrary } from "@/lib/references/library";
 import { LatexSuggest } from "./latex-menu";
 
 import { useModules } from "@/lib/modules";
@@ -72,7 +75,12 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     catch (error) { setDrawingError(error instanceof Error ? error.message : String(error)); }
   }, [moduleId]);
 
+  // Read when a menu opens, so the editor's extensions never go stale.
+  const references = useRef<ReferenceLibrary>(undefined);
+  const setReferenceLibrary = useCallback((library: ReferenceLibrary | undefined) => { references.current = library; }, []);
+
   const insertOptions = useMemo<InsertCommandOptions>(() => ({
+    references: () => references.current?.references ?? null,
     insertImages,
     insertAudio: (editor, files, position) => { void insertImages(editor, files, position, undefined, true); },
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
@@ -102,7 +110,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
           inlineMath: InlineMathView,
           mathBlock: MathBlockView,
           mermaidView: MermaidView,
-          menus: [...(mentionsEnabled ? [MentionSuggest.configure({ moduleId })] : []), SlashCommand.configure(insertOptions), LatexSuggest],
+          menus: [...(mentionsEnabled ? [MentionSuggest.configure({ moduleId })] : []), SlashCommand.configure(insertOptions), LatexSuggest, ...(host.isNative ? [] : [Citations, CitationSuggest.configure({ library: () => references.current })])],
         },
         insertImages: (currentEditor, files, position, transfer) => {
           void insertImages(currentEditor, files, position, transfer);
@@ -257,7 +265,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
       <Dialog open={drawingError !== null} onOpenChange={open => { if (!open) setDrawingError(null); }}>
         <DialogContent><DialogTitle>Drawing</DialogTitle><p>{drawingError}</p></DialogContent>
       </Dialog>
-      {!host.isNative && <><CardNavigationGuard editor={editor} ready={isSuccess} /><MentionNavigation editor={editor} moduleId={moduleId} ready={isSuccess} /></>}
+      {!host.isNative && <><CardNavigationGuard editor={editor} ready={isSuccess} /><MentionNavigation editor={editor} moduleId={moduleId} ready={isSuccess} /><NoteCitations editor={editor} moduleId={moduleId} ready={isSuccess && !newerVersion} onLibrary={setReferenceLibrary} /></>}
       {newerVersion && <div role="status" className="sticky top-0 z-10 bg-background p-3 text-sm">{NEWER_VERSION_MESSAGE}</div>}
       <div hidden={newerVersion}>
       {host.isNative ? <>

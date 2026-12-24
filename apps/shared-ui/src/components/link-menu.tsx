@@ -12,6 +12,7 @@ import {
   normalizeHref,
   openLink,
 } from "@/lib/link-editor";
+import { CITE_PREFIX } from "@/lib/citations";
 
 // The URL field opened with ⌘L or the bubble menu, and, with the caret in a
 // link, a strip to open, edit or remove it.
@@ -21,9 +22,11 @@ export function LinkMenu({ editor }: { editor: Editor | null }) {
     selector: ({ editor }) => {
       if (!editor || editor.isDestroyed) return null;
       const { from, to } = editor.state.selection;
+      const href = (editor.getAttributes("link").href as string | undefined) ?? null;
       return {
         editing: isLinkEditorOpen(editor.state),
-        href: (editor.getAttributes("link").href as string | undefined) ?? null,
+        // A citation is not a web link to open or edit.
+        href: href?.startsWith(CITE_PREFIX) ? null : href,
         // Remounts the field for each opening, so it starts from the link.
         key: `${from}:${to}`,
       };
