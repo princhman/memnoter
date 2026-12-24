@@ -7,6 +7,7 @@ import type { Approval, Step, StepEnd } from "./mcp.ts";
 import { partsText, type Part } from "./mention-parts.ts";
 import { referenceBlock } from "./references.ts";
 import { newTurn } from "./tools.ts";
+import { forgetSignInFailure, startSignIn, type SignInMethod } from "./sign-in.ts";
 import type { JSONContent } from "@tiptap/core";
 import type { AgentHost, OpenTarget, ToolKind } from "./tools.ts";
 import { windowViewStorage } from "../backend.ts";
@@ -16,7 +17,7 @@ export type Message =
   | { id: number; type: "user"; text: string; parts?: Part[] }
   | { id: number; type: "assistant"; text: string }
   /** `retry`: the turn it ended changed nothing, so it can be sent again. */
-  | { id: number; type: "error"; text: string; retry?: boolean }
+  | { id: number; type: "error"; text: string; retry?: boolean; signedOut?: boolean }
   | { id: number; type: "notice"; text: string }
   | { id: number; type: "step"; label: string; kind: ToolKind; state: "running" | "done" | "failed"; failed?: string; target?: OpenTarget }
   | ({ id: number; type: "approval"; state: "pending" | "allowed" | "denied" } & Approval);
@@ -152,11 +153,9 @@ function appendText(chunk: string) {
   });
 }
 
-const signInCommand: Record<AgentId, string> = { claude: "claude", codex: "codex login" };
-
 function probeProblem(agent: AgentId, probe: Probe) {
   const name = AGENT_NAMES[agent];
-  if (probe.state === "cli-missing") return `${name} is not installed. Install it, sign in from a terminal, then try again.`;
+  if (probe.state === "cli-missing") return `${name} is not installed. Install it and try again.`;
   if (probe.state === "cli-old") return `${name} ${probe.version} is too old. Update to ${probe.minimum} or newer.`;
   if (probe.state === "node-missing") return "Node.js 22 or newer with npm is needed. Install it and try again.";
 }
@@ -209,7 +208,7 @@ export function errorMessage(agent: AgentId, error: unknown) {
   if (typeof error === "string") return error;
   const failure = error as Failure;
   switch (classify(failure)) {
-    case "signed-out": return `${name} is signed out. Run \`${signInCommand[agent]}\` in a terminal and sign in, then try again.`;
+    case "signed-out": return `${name} is signed out.`;
     case "limit": return `${name} has reached its usage limit.${resets(failure)}`;
     case "busy": return `${name} is busy, try again in a moment.`;
     case "offline": return `Could not reach ${agent === "claude" ? "Anthropic" : "OpenAI"}. Check your connection and try again.`;
@@ -229,6 +228,8 @@ export function installMessage(agent: AgentId, error: unknown) {
   const npm = lines.filter(line => /^npm (error|ERR!) /.test(line)).map(line => line.replace(/^npm (error|ERR!) /, ""));
   return `Could not install ${adapter}. ${(npm[0] ?? lines[0] ?? "").slice(0, 160)}`.trim();
 }
+
+const signedOut = (error: unknown) => !(error instanceof AgentExit) && typeof error === "object" && classify(error as Failure) === "signed-out";
 
 const FORGOTTEN = (agent: AgentId) => `${AGENT_NAMES[agent]} no longer has this conversation. A new message starts without earlier memory.`;
 
@@ -333,10 +334,27 @@ const changedSomething = () => chat.state.messages
   .slice(lastAsked(chat.state.messages))
   .some(message => message.type === "step" && message.kind !== "read");
 
-const fail = (text: string) => push({ type: "error", text, ...!changedSomething() && { retry: true } });
+const fail = (text: string, out?: boolean) => push({ type: "error", text, ...!changedSomething() && { retry: true }, ...out && { signedOut: true } });
+
+const report = (agent: AgentId, error: unknown) =>
+  push({ type: "error", text: errorMessage(agent, error), ...signedOut(error) && { signedOut: true } });
+
+/** Signs in from a signed-out error, then does what Try again does. */
+export async function signInAgain(method?: SignInMethod) {
+  const agent = shownAgent(), current = generation, last = chat.state.messages[chat.state.messages.length - 1];
+  if (chat.state.status !== "idle" || last?.type !== "error" || !last.signedOut) return;
+  if (!await startSignIn(agent, method)) return;
+  // The chat moved on while the browser was open.
+  if (current !== generation || chat.state.status !== "idle" || chat.state.messages[chat.state.messages.length - 1]?.id !== last.id) return;
+  // Only a new process sees the sign-in.
+  await closeSession();
+  if (last.retry) await retry();
+  else push({ type: "notice", text: `Signed in to ${AGENT_NAMES[agent]}.` });
+}
 
 async function answerTurn(agent: AgentId, text: string, parts?: Part[]) {
   const current = generation;
+  forgetSignInFailure();
   patch({ status: "starting", view: "chat" });
   try {
     await ensureSession();
@@ -353,9 +371,9 @@ async function answerTurn(agent: AgentId, text: string, parts?: Part[]) {
     else if (reason !== "cancelled" && chat.state.messages.length === replies) fail(`${AGENT_NAMES[agent]} returned no answer. Try again.`);
   } catch (error) {
     if (current === generation && !turn?.signal.aborted) {
-      fail(errorMessage(agent, error));
+      fail(errorMessage(agent, error), signedOut(error));
       // A sign-in since then is only seen by a new process, which resumes the chat.
-      if (!(error instanceof AgentExit) && typeof error === "object" && classify(error as Failure) === "signed-out") void closeSession();
+      if (signedOut(error)) void closeSession();
     }
   } finally {
     if (current === generation) {
@@ -425,14 +443,14 @@ export async function chooseModel(value: string) {
   try {
     if (session && sessionAgent === agent) await session.setModel(value);
     else await ensureSession();
-  } catch (error) { push({ type: "error", text: errorMessage(agent, error) }); }
+  } catch (error) { report(agent, error); }
 }
 
 /** Starts the agent to learn its models, when none were seen yet. */
 export async function loadModels() {
   const agent = shownAgent();
   try { await ensureSession(); }
-  catch (error) { if (chat.state.status === "idle") push({ type: "error", text: errorMessage(agent, error) }); }
+  catch (error) { if (chat.state.status === "idle") report(agent, error); }
 }
 
 export async function openChat(id: string) {

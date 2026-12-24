@@ -30,9 +30,10 @@ globalThis.window = {
   },
 };
 
-const { answer, chat, chooseAgent, errorMessage, installMessage, newChat, retry, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
+const { answer, chat, chooseAgent, errorMessage, installMessage, newChat, retry, openChat, send, setAgentHost, setAgentRuntime, signInAgain, stop } = await import("../src/lib/agent/chat.ts");
 const { deleteSession } = await import("../src/lib/agent/session.ts");
 const { agentPanel, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
+const { cancelSignIn, checkAccount, sendSignInCode, setSignInRuntime, signIn, startSignIn } = await import("../src/lib/agent/sign-in.ts");
 const { closePanel } = await import("../src/lib/side-panel.ts");
 
 /** The app data folder's chat files, which outlive the app. */
@@ -364,8 +365,8 @@ const lost = text => ({ code: -32603, message: "Internal error", data: { message
 
 test("an agent's failure says what happened and what to do", () => {
   const time = resetsAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  assert.equal(errorMessage("claude", signedOut), "Claude Code is signed out. Run `claude` in a terminal and sign in, then try again.");
-  assert.equal(errorMessage("codex", { code: -32000, message: "Authentication required" }), "Codex is signed out. Run `codex login` in a terminal and sign in, then try again.");
+  assert.equal(errorMessage("claude", signedOut), "Claude Code is signed out.");
+  assert.equal(errorMessage("codex", { code: -32000, message: "Authentication required" }), "Codex is signed out.");
   const limit = errorMessage("claude", usedUp);
   assert.ok(limit.startsWith("Claude Code has reached its usage limit. It resets on ") && limit.endsWith(` at ${time}.`), limit);
   assert.ok(!limit.includes("\u00b7"));
@@ -383,7 +384,7 @@ test("an agent's failure says what happened and what to do", () => {
 
 test("a missing or old CLI is named as it is", async () => {
   for (const [probe, expected] of [
-    [{ state: "cli-missing" }, "Claude Code is not installed. Install it, sign in from a terminal, then try again."],
+    [{ state: "cli-missing" }, "Claude Code is not installed. Install it and try again."],
     [{ state: "cli-old", version: "2.0.0", minimum: "2.1.327" }, "Claude Code 2.0.0 is too old. Update to 2.1.327 or newer."],
   ]) {
     newChat();
@@ -453,4 +454,123 @@ test("deleting a chat from an agent that never answers gives up and stops it", a
   };
   await assert.rejects(deleteSession("claude", { ...fake.runtime, connect }, "s1", 50), /did not answer/);
   assert.ok(stopped);
+});
+
+/** A CLI's sign-in. `exit` is how its browser flow ends. */
+function fakeSignIn({ account = "signed-in" } = {}) {
+  const fake = { started: [], stopped: 0, checks: 0, codes: [], account };
+  fake.runtime = {
+    account: async () => { fake.checks++; return fake.account; },
+    start: async (agent, method, onEvent) => {
+      fake.started.push([agent, method]);
+      fake.link = url => onEvent({ type: "link", url });
+      fake.exit = ok => onEvent({ type: "exit", ok });
+      return { send: async code => { fake.codes.push(code); }, stop: async () => { fake.stopped++; onEvent({ type: "exit", ok: false }); } };
+    },
+  };
+  return fake;
+}
+
+async function signedOutChat(calls = [["list_modules", {}]]) {
+  cancelSignIn();
+  newChat();
+  setAgentSettings({ enabled: true, approval: "never", agent: "claude" });
+  const state = { out: true };
+  const agent = fakeAgent([...calls, ["fail", { error: signedOut, while: () => state.out }]]);
+  setAgentRuntime(agent.runtime);
+  const cli = fakeSignIn();
+  setSignInRuntime(cli.runtime);
+  await send("hello");
+  assert.equal(chat.state.messages.at(-1).signedOut, true);
+  return { agent, cli, state };
+}
+
+test("signing in resends the message once", async () => {
+  const { agent, cli, state } = await signedOutChat();
+  const done = signInAgain();
+  await until(() => cli.exit);
+  cli.link("https://claude.ai/oauth/authorize?x");
+  assert.equal(signIn.state.waiting, "claude");
+  assert.equal(signIn.state.link, "https://claude.ai/oauth/authorize?x");
+  await sendSignInCode(" abc#def ");
+  assert.deepEqual(cli.codes, ["abc#def"]);
+  state.out = false;
+  cli.exit(true);
+  await done;
+  assert.deepEqual(cli.started, [["claude", "subscription"]]);
+  assert.deepEqual(agent.prompts, ["hello", "hello"]);
+  assert.equal(agent.started, 2, "a new process, which sees the sign-in");
+  assert.deepEqual(chat.state.messages.map(message => message.type), ["user", "step"]);
+  assert.deepEqual(signIn.state, {});
+});
+
+test("signing in after a turn that changed something does not send it again", async () => {
+  const { agent, cli } = await signedOutChat([create]);
+  const done = signInAgain("console");
+  await until(() => cli.exit);
+  cli.exit(true);
+  await done;
+  assert.deepEqual(cli.started, [["claude", "console"]]);
+  assert.equal(agent.prompts.length, 1);
+  assert.equal(chat.state.messages.at(-1).text, "Signed in to Claude Code.");
+});
+
+test("a sign-in that fails, is cancelled or times out goes back to Sign in", async () => {
+  const ends = [
+    // Refused in the browser, a bad code, or ended by the app's time limit.
+    [cli => cli.exit(false), "Sign-in did not finish. Try again."],
+    // Finished, yet the status command disagrees.
+    [cli => { cli.account = "signed-out"; cli.exit(true); }, "Sign-in did not finish. Try again."],
+    [() => cancelSignIn(), "Sign-in cancelled."],
+  ];
+  for (const [end, text] of ends) {
+    const { agent, cli } = await signedOutChat();
+    const done = signInAgain();
+    await until(() => cli.exit);
+    end(cli);
+    await done;
+    assert.deepEqual(signIn.state, { failed: { agent: "claude", text } });
+    assert.equal(agent.prompts.length, 1);
+    assert.equal(chat.state.messages.at(-1).signedOut, true);
+  }
+});
+
+test("there is one sign-in at a time, and cancel stops it even while it starts", async () => {
+  cancelSignIn();
+  const cli = fakeSignIn();
+  setSignInRuntime(cli.runtime);
+  setAgentSettings({ enabled: true });
+  const first = startSignIn("claude");
+  assert.equal(await startSignIn("claude"), false);
+  assert.equal(await startSignIn("codex"), false);
+  cancelSignIn();
+  assert.equal(await first, false);
+  assert.equal(cli.started.length, 1);
+  assert.equal(cli.stopped, 1);
+  assert.equal(cli.checks, 0);
+});
+
+test("a chat that moved on is not sent again", async () => {
+  const { agent, cli } = await signedOutChat();
+  const done = signInAgain();
+  await until(() => cli.exit);
+  newChat();
+  cli.exit(true);
+  await done;
+  assert.equal(agent.prompts.length, 1);
+  assert.equal(chat.state.messages.length, 0);
+});
+
+test("turning the feature off stops the sign-in, and off starts nothing", async () => {
+  const { cli } = await signedOutChat();
+  const done = signInAgain();
+  await until(() => cli.exit);
+  setAgentSettings({ enabled: false });
+  await done;
+  assert.equal(cli.stopped, 1);
+  assert.deepEqual(signIn.state, {});
+  assert.equal(await startSignIn("claude"), false);
+  assert.equal(await checkAccount("claude"), undefined);
+  assert.equal(cli.started.length, 1);
+  assert.equal(cli.checks, 0);
 });

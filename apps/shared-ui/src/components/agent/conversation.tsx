@@ -6,10 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { answer, chat, retry, type Message as Entry } from "@/lib/agent/chat";
+import { answer, chat, retry, shownAgent, signInAgain, type Message as Entry } from "@/lib/agent/chat";
+import { signIn } from "@/lib/agent/sign-in";
 import { MentionLink } from "@/components/mentions";
 import { openTarget } from "./host";
 import { ReplyMarkdown } from "./markdown";
+import { SignInControls } from "./sign-in";
 
 type StepEntry = Extract<Entry, { type: "step" }>;
 type ApprovalEntry = Extract<Entry, { type: "approval" }>;
@@ -20,10 +22,6 @@ const DOING: Record<string, string> = {
   Edited: "Editing", Deleted: "Deleting", Created: "Creating", Renamed: "Renaming", Updated: "Updating", Marked: "Marking", Moved: "Moving",
 };
 export const doing = (label: string) => label.replace(/^\w+/, word => DOING[word] ?? word);
-
-// Our error messages mark commands with backticks.
-const withCode = (text: string) => text.split(/`([^`\n]+)`/).map((part, index) =>
-  index % 2 ? <code key={index} className="rounded bg-muted px-1 font-mono text-[0.9em]">{part}</code> : part);
 
 /** What the agent is doing this instant. */
 function Live({ label }: { label: string }) {
@@ -102,11 +100,16 @@ function Confirmation({ entry }: { entry: ApprovalEntry }) {
 }
 
 function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; again: boolean }) {
+  const agent = shownAgent();
+  const waiting = useSelector(signIn, state => state.waiting);
+  const tryAgain = entry.retry && <Button size="sm" variant="outline" onClick={() => void retry()}><RotateCcw />Try again</Button>;
   return <div className="flex flex-col items-start gap-2">
     <p role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
-      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{withCode(entry.text)}</span>
+      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{entry.text}</span>
     </p>
-    {again && entry.retry && <Button size="sm" variant="outline" onClick={() => void retry()}><RotateCcw />Try again</Button>}
+    {again && (entry.signedOut
+      ? <SignInControls agent={agent} onSignIn={method => void signInAgain(method)}>{!waiting && tryAgain}</SignInControls>
+      : tryAgain)}
   </div>;
 }
 
