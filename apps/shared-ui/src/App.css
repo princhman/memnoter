@@ -2835,6 +2835,8 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .agent-reply > :is(h1, h2, h3, h4) + * { margin-top: 0.4em; }
 .agent-reply :is(ul, ol) { padding-left: 1.25rem; }
 .agent-reply ul { list-style: disc; }
+/* Room for two digits, which the narrow panel would otherwise cut. */
+.agent-reply ol { padding-left: 1.75rem; }
 .agent-reply ol { list-style: decimal; }
 .agent-reply li + li, .agent-reply li > :is(ul, ol) { margin-top: 0.25em; }
 .agent-reply li::marker { color: var(--muted-foreground); }
