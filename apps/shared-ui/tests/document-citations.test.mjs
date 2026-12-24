@@ -96,4 +96,11 @@ test("a document's own citation style is a custom property Word and PowerPoint k
   assert.equal(await readDocumentStyle(ieee), 'ieee');
   assert.equal((await (await JSZip.loadAsync(ieee)).file('docProps/custom.xml').async('string')).match(/MemnoterCitationStyle/g).length, 1);
   assert.equal(await readDocumentStyle(await withDocumentStyle(ieee, null)), null, 'back to the Settings default');
+
+  // A deck also records which references each citation names, beside its style.
+  const { readDocumentReferences, withDocumentReferences } = await import('../src/lib/document-style.ts');
+  const cited = await withDocumentReferences(ieee, { style: 'ieee', citations: [['r1'], ['r2', 'r&1']] });
+  assert.deepEqual(await readDocumentReferences(cited), { style: 'ieee', citations: [['r1'], ['r2', 'r&1']] });
+  assert.equal(await withDocumentReferences(cited, { style: 'ieee', citations: [['r1'], ['r2', 'r&1']] }), cited);
+  assert.deepEqual(await readDocumentReferences(await withDocumentReferences(cited, { style: null, citations: [] })), { style: null, citations: [] });
 });

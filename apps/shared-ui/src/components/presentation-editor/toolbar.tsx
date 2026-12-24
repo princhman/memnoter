@@ -1,4 +1,4 @@
-import { PresentationCitationTools, usePresentationCitations } from "./citations";
+import { PresentationCitationTools, restyleSlideCitations, usePresentationCitations } from "./citations";
 import { DocumentZoom } from "../document-zoom";
 import { toast } from "sonner";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -131,7 +131,10 @@ export function PresentationToolbar({ editor, moduleId = null, documentStyle, on
   const ownStyle = useSyncExternalStore(documentStyle?.subscribe ?? noSubscribe, () => documentStyle?.get() ?? null);
   const defaultStyle = useCitationStyle();
   const styleLabel = (style: CitationStyle) => CITATION_STYLES.find(entry => entry.id === style)?.label ?? style;
-  const chooseStyle = (style: CitationStyle | null) => { documentStyle?.set(style); onStyleChanged?.(); editor.focus(); };
+  const chooseStyle = (style: CitationStyle | null) => {
+    if (!documentStyle || !citations) return;
+    void restyleSlideCitations(editor, citations.moduleId, documentStyle, style).finally(() => { onStyleChanged?.(); editor.focus(); });
+  };
   const file = useRef<HTMLInputElement>(null);
   const newSlideGroup = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);

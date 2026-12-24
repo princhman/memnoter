@@ -1,5 +1,5 @@
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
-import { documentStyle, readDocumentStyle, withDocumentStyle } from "@/lib/document-style";
+import { documentStyle, readDocumentReferences, withDocumentReferences } from "@/lib/document-style";
 import { DocumentOpenState } from "../word-editor/document-open-state";
 import { toast } from "sonner";
 import { IS_IOS } from "@/lib/platform";
@@ -79,7 +79,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     const revision = editor.snapshot().revision;
     const styled = styleChanged.current;
     let bytes = await saving.save();
-    if (bytes && ownStyle.needsWrite) bytes = await withDocumentStyle(bytes, ownStyle.get()).catch(() => bytes);
+    if (bytes && ownStyle.needsWrite) bytes = await withDocumentReferences(bytes, ownStyle.references()).catch(() => bytes);
     if (bytes) { savedRevision.current = revision; if (styled) styleChanged.current = false; }
     return bytes;
   }, [editor, saving, ownStyle]);
@@ -114,7 +114,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     editor.commitComposition();
     editor.setMode("view"); setOwned(false); loadedBytes.current = null;
     const source = state.bytes;
-    readDocumentStyle(source).then(style => ownStyle.load(style), () => ownStyle.load(null));
+    readDocumentReferences(source).then(({ style, citations }) => ownStyle.load(style, citations), () => ownStyle.load(null));
     performance.mark("pptx:host-load");
     if (state.bytes) void editor.load(state.bytes, { startSlide: Math.max(0, Number(localStorage.getItem(`presentation-slide-${doc.id}`)) || 0) }).then(result => {
       if (cancelled) return;
