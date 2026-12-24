@@ -24,7 +24,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { NodeViewWrapper, useEditorState, type NodeViewProps } from "@tiptap/react";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { NodeSelection } from "@tiptap/pm/state";
-import { call as invoke, fileUrl as convertFileSrc, isTauri, postNativeEvent } from "../lib/backend.ts";
+import { call as invoke, fileUrl as convertFileSrc, isNativeHost, isTauri, postNativeEvent } from "../lib/backend.ts";
 import { AlignLeft, AlignCenter, AlignRight, BetweenHorizontalStart, Captions, Subtitles, Scan, Scaling, Contrast, Crop, Maximize2, LoaderCircle, Pencil, TextCursorInput, Trash2, WrapText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
@@ -796,7 +796,7 @@ function InlineMediaView(props: NodeViewProps) {
   const recording = recordingId(props.node.attrs.src);
   if (!audio || !(fileId || recording)) return <SavedImageView {...props} />;
   return <NodeViewWrapper as="span" contentEditable={false}>
-    {recording ? <NoteRecording documentId={recording} name={audio.name} />
+    {recording ? (isTauri() || isNativeHost() ? <NoteRecording documentId={recording} name={audio.name} /> : audio.name)
       : <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />}
   </NodeViewWrapper>;
 }

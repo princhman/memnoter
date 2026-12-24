@@ -138,8 +138,8 @@ test("a recording copied in Files pastes as its player, and as its name in code"
   await page.evaluate(() => editor.chain().setContent("<p>Before</p>").focus("end").run());
   await paste(copied);
   const pasted = await paragraph();
-  assert.deepEqual(pasted.content.map(node => [node.type, node.text ?? node.attrs.fileId]), [
-    ["text", "Before"], ["inlineImage", "3f6c1a52-0000-4000-8000-000000000001"], ["text", "⁣"],
+  assert.deepEqual(pasted.content.map(node => [node.type, node.text ?? node.attrs.src]), [
+    ["text", "Before"], ["inlineImage", "memnoter-recording:3f6c1a52-0000-4000-8000-000000000001"], ["text", "⁣"],
   ]);
   assert.equal(pasted.content[1].attrs.alt, "memnoter-audio:mp4:Lecture 23 Dec, 10:15");
   await page.evaluate(() => editor.chain().setContent("<pre><code>x </code></pre>").focus("end").run());
