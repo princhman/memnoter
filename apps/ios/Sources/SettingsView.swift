@@ -136,7 +136,7 @@ struct SettingsView: View {
                     Section("Lecture recording") {
                         Toggle(isOn: $lectureRecording) {
                             Text("Lecture recording")
-                            Text("The transcript is made on your desktop.")
+                            Text("The transcript is made on your Mac.")
                         }
                     }
                 }
