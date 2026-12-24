@@ -7,6 +7,7 @@ import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { answer, chat, retry, setUpAgent, shownAgent, signInAgain, type Message as Entry } from "@/lib/agent/chat";
+import { setup } from "@/lib/agent/setup";
 import { signIn } from "@/lib/agent/sign-in";
 import { MentionLink } from "@/components/mentions";
 import { openTarget } from "./host";
@@ -108,11 +109,17 @@ function SetUp() {
 function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; again: boolean }) {
   const agent = shownAgent();
   const waiting = useSelector(signIn, state => state.waiting);
+  const installing = useSelector(setup, state => state.running);
   const tryAgain = entry.retry && <Button size="sm" variant="outline" onClick={() => void retry()}><RotateCcw />Try again</Button>;
+  // Not set up and signed out are states to act on, not failures, and the line
+  // under them says enough while that is under way.
+  const state = entry.setup || entry.signedOut;
+  const underway = again && state && (installing === agent || waiting === agent);
   return <div className="flex flex-col items-start gap-2">
-    <p role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
-      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{entry.text}</span>
-    </p>
+    {!underway && (state ? <p className="select-text">{entry.text}</p>
+      : <p role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
+        <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{entry.text}</span>
+      </p>)}
     {again && (entry.setup ? <SetUp />
       : entry.signedOut ? <SignInControls agent={agent} onSignIn={method => void signInAgain(method)}>{!waiting && tryAgain}</SignInControls>
       : tryAgain)}

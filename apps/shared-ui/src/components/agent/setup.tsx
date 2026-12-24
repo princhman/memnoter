@@ -3,7 +3,7 @@ import { useSelector } from "@tanstack/react-store";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { AgentId } from "@/lib/agent/settings";
-import { cancelSetup, checkSetup, setup, setupStep, setupSummary, type Probe } from "@/lib/agent/setup";
+import { CANCELLED, cancelSetup, checkSetup, setup, setupStep, setupSummary, type Probe } from "@/lib/agent/setup";
 
 /** What is missing, asked while this is on screen and after each set up. */
 export function useProbe(agent: AgentId) {
@@ -28,7 +28,7 @@ export function SetupControls({ agent, probe, onSetUp }: { agent: AgentId; probe
   const failed = state.failed?.agent === agent ? state.failed.text : undefined;
   const summary = probe && setupSummary(agent, probe);
   return <div className="flex flex-col items-start gap-2">
-    {failed ? <p role="alert">{failed}</p> : summary && <p className="text-muted-foreground">{summary}</p>}
+    {failed ? <p role="alert" className={failed === CANCELLED ? "text-muted-foreground" : "text-destructive"}>{failed}</p> : summary && <p className="text-muted-foreground">{summary}</p>}
     <Button size="sm" disabled={!!state.running} onClick={onSetUp}><Download />{failed ? "Try again" : "Set up"}</Button>
   </div>;
 }

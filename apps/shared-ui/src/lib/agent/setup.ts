@@ -45,6 +45,9 @@ export type SetupState = {
 
 export const setup = createStore<SetupState>({});
 
+/** What is shown after Cancel, which is not a failure. */
+export const CANCELLED = "Set up cancelled.";
+
 const PROBLEMS: Record<string, string> = {
   offline: "Could not download, so check your connection.",
   disk: "There is not enough free disk space.",
@@ -53,7 +56,7 @@ const PROBLEMS: Record<string, string> = {
   installer: "The installer did not finish.",
   unsupported: "Set up needs Node.js 22 or newer installed on this computer.",
   busy: "Another set up is already running.",
-  cancelled: "Set up cancelled.",
+  cancelled: CANCELLED,
 };
 
 let cancelled = false;

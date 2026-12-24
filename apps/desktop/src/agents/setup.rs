@@ -447,7 +447,7 @@ pub fn megabytes(agent: Agent, missing: &[Piece], windows: bool, zstd: bool) -> 
         .iter()
         .map(|piece| match piece {
             Piece::Cli => match agent {
-                Agent::Claude if zstd && !windows => 130,
+                Agent::Claude if zstd && !windows => 131,
                 Agent::Claude => 330,
                 Agent::Codex => 200,
             },
@@ -723,8 +723,14 @@ mod tests {
     fn the_download_estimate_counts_only_what_is_missing() {
         assert_eq!(megabytes(Agent::Claude, &[], false, true), 0);
         assert_eq!(megabytes(Agent::Claude, &[Piece::Connector], false, true), 11);
-        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, true), 130);
+        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, true), 131);
         assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], true, true), 330);
+        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, false), 330);
+        // The CLI's two sizes each add to whatever else is missing.
+        let all = [Piece::Cli, Piece::Node, Piece::Connector];
+        let node = node_build().map_or(0, |build| build.megabytes);
+        assert_eq!(megabytes(Agent::Claude, &all, false, true), 131 + node + 11);
+        assert_eq!(megabytes(Agent::Claude, &all, false, false), 330 + node + 11);
         assert_eq!(megabytes(Agent::Codex, &[Piece::Cli, Piece::Connector], false, false), 203);
     }
 }
