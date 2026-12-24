@@ -30,7 +30,8 @@ globalThis.window = {
   },
 };
 
-const { answer, chat, chooseAgent, errorMessage, newChat, retry, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
+const { answer, chat, chooseAgent, errorMessage, installMessage, newChat, retry, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
+const { deleteSession } = await import("../src/lib/agent/session.ts");
 const { agentPanel, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
 const { closePanel } = await import("../src/lib/side-panel.ts");
 
@@ -433,4 +434,23 @@ test("move_file moves across modules with the Files view's command, and says whe
   assert.equal(chat.state.messages.find(message => message.type === "step").state, "failed");
   assert.ok(!commands.includes("move_document") && !commands.includes("save_file_folder_item"), "nothing else was moved");
   refusal = undefined;
+});
+
+test("an install that fails says so briefly, and offline first of all", () => {
+  const offline = "npm error code ENOTFOUND\nnpm error syscall getaddrinfo\nnpm error network request to https://registry.npmjs.org/x failed";
+  assert.equal(installMessage("claude", offline), "Could not download the Claude Code adapter. Check your connection and try again.");
+  const broken = "cut off mid li\nnpm error code EACCES\nnpm error " + "x".repeat(900);
+  assert.equal(installMessage("codex", broken), "Could not install the Codex adapter. code EACCES");
+  assert.equal(installMessage("codex", "npm was not found. Install Node.js 22 or newer."), "Could not install the Codex adapter. npm was not found. Install Node.js 22 or newer.");
+});
+
+test("deleting a chat from an agent that never answers gives up and stops it", async () => {
+  const fake = fakeAgent([]);
+  let stopped = false;
+  const connect = async (agent, onEvent, aside) => {
+    const transport = await fake.runtime.connect(agent, onEvent, aside);
+    return { ...transport, send: async line => { if (!line.includes("session/delete")) await transport.send(line); }, stop: async () => { stopped = true; await transport.stop(); } };
+  };
+  await assert.rejects(deleteSession("claude", { ...fake.runtime, connect }, "s1", 50), /did not answer/);
+  assert.ok(stopped);
 });

@@ -182,15 +182,29 @@ export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolH
   }
 }
 
-/** Removes the agent's own copy of a chat. False when it cannot. */
-export async function deleteSession(agent: AgentId, runtime: Runtime, sessionId: string) {
+/** Removes the agent's own copy of a chat. False when it cannot. A hung agent is stopped after `limit`. */
+export async function deleteSession(agent: AgentId, runtime: Runtime, sessionId: string, limit = 20_000) {
   if ((await runtime.probe(agent)).state !== "ready") return false;
-  const connection = await openConnection(agent, runtime, () => {}, () => {}, undefined, true);
+  let transport: Awaited<ReturnType<Runtime["connect"]>> | undefined;
+  const tracked: Runtime = { ...runtime, connect: async (...args) => transport = await runtime.connect(...args) };
+  const work = (async () => {
+    const connection = await openConnection(agent, tracked, () => {}, () => {}, undefined, true);
+    try {
+      if (!connection.capabilities?.sessionCapabilities?.delete) return false;
+      await connection.request("session/delete", { sessionId });
+      return true;
+    } finally { await connection.close(); }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The agent did not answer.")), limit); });
   try {
-    if (!connection.capabilities?.sessionCapabilities?.delete) return false;
-    await connection.request("session/delete", { sessionId });
-    return true;
-  } finally { await connection.close(); }
+    return await Promise.race([work, late]);
+  } catch (error) {
+    // Stopping it also ends a request that would otherwise wait for good.
+    work.catch(() => {});
+    await transport?.stop().catch(() => {});
+    throw error;
+  } finally { clearTimeout(timer); }
 }
 
 export type Session = Awaited<ReturnType<typeof openSession>>;

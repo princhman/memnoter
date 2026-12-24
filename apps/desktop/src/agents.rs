@@ -509,16 +509,20 @@ impl Agents {
             let _ = child.wait();
             return Err("The agent was stopped.".into());
         }
-        let errors = std::thread::spawn(move || {
-            let mut kept = Vec::new();
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let errors = kept.clone();
+        let (drained, errors_read) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
             let mut buffer = [0; 4096];
             while let Ok(count @ 1..) = stderr.read(&mut buffer) {
+                let mut kept = errors.lock().unwrap_or_else(|e| e.into_inner());
                 kept.extend_from_slice(&buffer[..count]);
                 if kept.len() > 8192 {
-                    kept.drain(..kept.len() - 4096);
+                    let cut = kept.len() - 4096;
+                    kept.drain(..cut);
                 }
             }
-            String::from_utf8_lossy(&kept).into_owned()
+            let _ = drained.send(());
         });
         let (done, read) = std::sync::mpsc::channel::<()>();
         let lines = send.clone();
@@ -534,8 +538,10 @@ impl Agents {
             exited.store(true, Ordering::SeqCst);
             // An adapter that crashed can leave the CLI running, holding its pipes.
             kill_group(pid);
+            // A child that left the group can hold either pipe open.
             let _ = read.recv_timeout(Duration::from_secs(5));
-            let stderr = errors.join().unwrap_or_default();
+            let _ = errors_read.recv_timeout(Duration::from_secs(5));
+            let stderr = String::from_utf8_lossy(&kept.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
             send(Event::Exit { code, stderr: tail(&stderr, 2000).to_string() });
         });
         Ok(id)
@@ -745,6 +751,32 @@ mod tests {
         }
         agents.stop_all();
         assert!(!work.join().unwrap().unwrap().status.success());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_exit_is_reported_while_a_stray_child_holds_the_pipes() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sender = Mutex::new(sender);
+        let agents = Agents::default();
+        let mut shell = Command::new("sh");
+        // In its own session, so ending the group does not reach it.
+        shell.args(["-c", "echo why >&2; setsid sleep 30 & echo $!; sleep 0.2; exit 3"]);
+        agents.add("main", false, agents.stops("main"), shell, move |event| {
+            let _ = sender.lock().unwrap().send(event);
+        }).unwrap();
+        let mut stray = 0;
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(20)).expect("no exit") {
+                Event::Line { line } => stray = line.parse().unwrap(),
+                Event::Exit { code, stderr } => {
+                    assert_eq!(code, Some(3));
+                    assert!(stderr.contains("why"));
+                    break;
+                }
+            }
+        }
+        unsafe { libc::kill(stray, libc::SIGKILL) };
     }
 
     #[cfg(target_os = "linux")]

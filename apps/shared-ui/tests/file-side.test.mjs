@@ -369,6 +369,13 @@ test("@ in the message box works as in a note and stays readable", async () => {
     await page.keyboard.press("Control+Shift+z");
     await chip.waitFor();
 
+    // Enter on the mention follows it, and leaves the message unsent.
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    assert.equal((await page.evaluate(() => window.saved("chats"))).length, 0);
+    assert.equal(await chip.count(), 1);
+    await message.focus();
+
     await page.keyboard.press("Enter");
     const sent = chat.locator("[data-slot=bubble-content]");
     await sent.getByRole("button", { name: "@Other" }).waitFor();

@@ -219,6 +219,17 @@ export function errorMessage(agent: AgentId, error: unknown) {
   return `${name}: ${detail.split(" \u00b7 ").join(". ")}`;
 }
 
+/** The installer's words, which can be pages of npm output, cut to what to do. */
+export function installMessage(agent: AgentId, error: unknown) {
+  const output = String(error);
+  const adapter = `the ${AGENT_NAMES[agent]} adapter`;
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|network|offline/i.test(output)) return `Could not download ${adapter}. Check your connection and try again.`;
+  const lines = output.split("\n").map(line => line.trim()).filter(Boolean);
+  // The tail of a long log can start mid-line, so take npm's own lines from it.
+  const npm = lines.filter(line => /^npm (error|ERR!) /.test(line)).map(line => line.replace(/^npm (error|ERR!) /, ""));
+  return `Could not install ${adapter}. ${(npm[0] ?? lines[0] ?? "").slice(0, 160)}`.trim();
+}
+
 const FORGOTTEN = (agent: AgentId) => `${AGENT_NAMES[agent]} no longer has this conversation. A new message starts without earlier memory.`;
 
 async function start(agent: AgentId, current: number) {
@@ -227,7 +238,7 @@ async function start(agent: AgentId, current: number) {
   if (problem) throw problem;
   if (probe.state === "not-installed") {
     patch({ progress: `Downloading the ${AGENT_NAMES[agent]} adapter` });
-    await runtime.install(agent);
+    await runtime.install(agent).catch(error => { throw installMessage(agent, error); });
   }
   if (current !== generation) return;
   patch({ progress: `Starting ${AGENT_NAMES[agent]}` });
