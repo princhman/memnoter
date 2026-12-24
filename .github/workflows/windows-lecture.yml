@@ -50,6 +50,8 @@ jobs:
         shell: pwsh
         run: |
           $installer = Get-Item "target/release/bundle/nsis/Memnoter Lecture Smoke_*-setup.exe"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\windows-lecture" | Out-Null
+          "installer $($installer.Length) bytes, memnoter.exe $((Get-Item target/release/memnoter.exe).Length) bytes" | Set-Content "$env:RUNNER_TEMP\windows-lecture\sizes.txt"
           $setup = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "The installer failed with $($setup.ExitCode)" }
       - name: Make the speech
