@@ -147,6 +147,18 @@ fn has_recording(conn: &Connection, id: &str) -> CommandResult<bool> {
     .map_err(db_err)
 }
 
+/// Two lectures started in the same minute stay tellable apart in Files.
+pub fn free_recording_name(data_dir: &Path, db: &Db, base: String) -> CommandResult<String> {
+    let taken: std::collections::HashSet<String> = crate::list_documents(data_dir, db, None)?
+        .into_iter()
+        .map(|document| document.name)
+        .collect();
+    Ok((1..)
+        .map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") })
+        .find(|name| !taken.contains(name))
+        .unwrap_or(base))
+}
+
 pub fn recording_exists(db: &Db, id: &str) -> CommandResult<bool> {
     has_recording(&*db.lock()?, id)
 }

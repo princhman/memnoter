@@ -87,6 +87,7 @@ struct RootView: View {
     @AppStorage("moduleNavigation") private var moduleNavigation = ModuleNavigation()
     @AppStorage("learnAhead") private var learnAhead = false
     @AppStorage("autoCorrectPastedImages") private var adaptImages = false
+    @AppStorage("lectureRecording") private var lectureRecording = false
     private func sectionsEnabled(_ id: String) -> Bool { moduleNavigation.sections[id] ?? defaultSections }
     private var sidebarSectionsEnabled: Bool { store.modules.contains { sectionsEnabled($0.id) } }
     @State private var expandedSidebarModules: Set<String> = []
@@ -315,6 +316,7 @@ struct RootView: View {
         navigationWithPresentations
             .background { UpdateNoticeView(required: store.sync?.updateRequired == true) }
         .todoCapturePanel(client: store.client, store: todos, capture: $todoCapture)
+        .modifier(LectureNotices(store: store))
         .alert("Todo", isPresented: Binding(get: { todos.error != nil && todoCapture == nil },
                                            set: { if !$0 { todos.error = nil } })) {
             Button("OK") { todos.error = nil }
@@ -517,6 +519,9 @@ struct RootView: View {
         .navigationBarTitleDisplayMode(isPhone ? .inline : .automatic)
         .toolbar(removing: .sidebarToggle)
         .toolbar {
+            if isPhone, let recorder = store.lecture, recorder.active != nil {
+                ToolbarItem(placement: .topBarLeading) { LectureControl(recorder: recorder) }
+            }
             // Keep separate native items for sidebar transitions. Inset the glyphs toward
             // each other because the system toolbar retains its minimum item spacing.
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -923,6 +928,11 @@ struct RootView: View {
                 }
                 ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
             }
+            // While recording, the stop button follows you around the app.
+            if let recorder = store.lecture, showsLectureControl, !lectureJoinsNoteMenu {
+                ToolbarItem(placement: .topBarTrailing) { LectureControl(recorder: recorder, moduleId: module?.id) }
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+            }
             if selected == "questions" {
                 if !isPhone, session?.pdfReader == nil, let chrome = session?.worksheetChrome {
                     if session?.worksheetAnswerFocused == true, session?.worksheetDrawing.request == nil {
@@ -1083,9 +1093,15 @@ struct RootView: View {
                     } else {
                         // One menu beside the breadcrumb instead of a row the system folds into its own "…".
                         ToolbarItem(placement: .topBarTrailing) {
-                            Menu { phoneNoteMenu(session) } label: { Image(systemName: "ellipsis") }
-                                .accessibilityLabel("Note actions")
-                                .accessibilityValue(session.saveStatus)
+                            // One item, or the system folds the pair into its own "…".
+                            HStack(spacing: 16) {
+                                if let recorder = store.lecture, showsLectureControl {
+                                    LectureControl(recorder: recorder, moduleId: module?.id)
+                                }
+                                Menu { phoneNoteMenu(session) } label: { Image(systemName: "ellipsis") }
+                                    .accessibilityLabel("Note actions")
+                                    .accessibilityValue(session.saveStatus)
+                            }.fixedSize().padding(.horizontal, showsLectureControl ? 8 : 0)
                         }
                     }
                 }
@@ -1220,7 +1236,17 @@ struct RootView: View {
         if selected == "review" { return 230 }
         if selected == "todo" { return 80 }
         // Notes, Files and Questions each have one trailing action.
-        return 165
+        guard showsLectureControl else { return 165 }
+        return store.lecture?.active == nil ? 195 : 255
+    }
+    private var showsLectureControl: Bool {
+        store.lecture?.active != nil || lectureRecording && module != nil && session?.questionsOpen != true
+            && !(isPhone && session?.pdfReader != nil)
+    }
+    /// The iPhone note bar's own trailing item, which then holds the lecture button.
+    private var lectureJoinsNoteMenu: Bool {
+        isPhone && session.map { $0.pdfReader == nil } == true && selected != "questions" && module != nil
+            && session?.worksheetDrawing.request == nil
     }
     private var showWholeNoteFromBreadcrumb: (() -> Void)? {
         guard currentSection == "notes", let session, session.state.focusedSectionId != nil else { return nil }

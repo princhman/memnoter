@@ -2,6 +2,7 @@ import { useEffect, useRef, type ComponentProps } from "react";
 import type { PdfViewer } from "./pdf-viewer";
 import { Recording } from "./recording-block";
 import { useLectureStatus } from "@/lib/lecture";
+import { isNativeHost } from "@/lib/backend";
 import { useDocuments } from "@/lib/use-documents";
 
 export function RecordingViewer({ doc, leading, trailing }: ComponentProps<typeof PdfViewer>) {
@@ -32,7 +33,7 @@ export function RecordingViewer({ doc, leading, trailing }: ComponentProps<typeo
         atBottom.current = at.scrollHeight - at.scrollTop - at.clientHeight < 40;
       }}>
         <div ref={content} className="mx-auto w-full max-w-2xl p-4">
-          <Recording key={doc.id} doc={doc} open named={!leading} />
+          <Recording key={doc.id} doc={doc} open named={!leading && !isNativeHost()} />
         </div>
       </div>
     </div>

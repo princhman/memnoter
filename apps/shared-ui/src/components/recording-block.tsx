@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { TranscriptLines } from "@/components/recording-transcript";
 import { canFilter, showEverything, skippedRanges, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
-import { call, fileUrl } from "@/lib/backend";
+import { call, fileUrl, isNativeHost } from "@/lib/backend";
 import { documentDisplayName } from "@/lib/document-kinds";
 import { queryClient } from "@/lib/query-client";
 import { useDocuments } from "@/lib/use-documents";
@@ -88,7 +88,7 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
   }, [doc.available, doc.contentId, doc.id, filed]);
 
   const downloaded = status?.models.some(model => model.id === status.model && model.downloaded);
-  const waiting = !status ? "No transcript yet"
+  const waiting = !status ? (isNativeHost() ? "The transcript appears after your desktop app syncs" : "No transcript yet")
     : !status.enabled ? "No transcript. Turn on lecture recording in Settings to make one."
     : !downloaded ? "The transcript will be made once the speech model is downloaded."
     : recording ? "The transcript appears as you speak."

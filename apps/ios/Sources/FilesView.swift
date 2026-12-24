@@ -19,6 +19,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         case "pptx": "rectangle.on.rectangle"
         case "latex": "function"
         case "handwriting": "signature"
+        case "recording": "waveform"
         default: "doc.text"
         }
     }
@@ -30,6 +31,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         case "pptx": "Presentation"
         case "latex": "LaTeX"
         case "handwriting": "Handwriting"
+        case "recording": "Recording"
         default: kind.uppercased()
         }
     }
@@ -38,6 +40,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         switch kind {
         case "docx", "pptx": typeLabel.lowercased()
         case "handwriting": "handwriting document"
+        case "recording": "recording"
         default: "\(typeLabel) file"
         }
     }

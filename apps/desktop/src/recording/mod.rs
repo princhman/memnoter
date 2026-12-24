@@ -210,7 +210,7 @@ impl Recorder {
             return Err("A lecture is already being recorded".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let name = self.next_name(chrono::Local::now().format("Lecture %-d %b, %H:%M").to_string())?;
+        let name = memnoter_core::free_recording_name(self.core.data_dir(), &self.core.db, chrono::Local::now().format("Lecture %-d %b, %H:%M").to_string())?;
         let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id.clone()), name, store::PART_SAMPLES)?;
         let meter = Arc::new(capture::Meter::default());
         let (started, result) = std::sync::mpsc::channel();
@@ -226,17 +226,6 @@ impl Recorder {
         }
         *recording = Some(Recording { id, module_id, meter, thread });
         Ok(())
-    }
-
-    /// Two lectures started in the same minute stay tellable apart in Files.
-    fn next_name(&self, base: String) -> Result<String, String> {
-        let taken: HashSet<String> = memnoter_core::list_documents(self.core.data_dir(), &self.core.db, None)?
-            .into_iter()
-            .map(|document| document.name)
-            .collect();
-        Ok((1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") })
-            .find(|name| !taken.contains(name))
-            .unwrap_or(base))
     }
 
     /// Returns once the audio is safely on disk. The worker does the rest.

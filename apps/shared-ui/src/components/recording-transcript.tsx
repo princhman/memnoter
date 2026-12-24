@@ -65,7 +65,7 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
       <DropdownMenu open={shown} onOpenChange={next => { if (!next) setMenu(null); }}>
         <DropdownMenuTrigger aria-label={whole ? "Chat options" : "Line options"}
           onClick={event => show(event, row, index, chat, whole)}
-          className={cn("flex size-6 shrink-0 cursor-pointer select-none items-center justify-center rounded text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100", shown && "opacity-100")}>
+          className={cn("flex size-6 shrink-0 cursor-pointer select-none items-center justify-center rounded text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 any-pointer-coarse:size-8 any-pointer-coarse:opacity-100", shown && "opacity-100")}>
           <Ellipsis className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-auto whitespace-nowrap">
