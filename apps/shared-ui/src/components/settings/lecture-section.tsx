@@ -1,5 +1,7 @@
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { IS_LINUX } from "@/lib/platform";
+import { cn } from "@/lib/utils";
 import { lectureCommand, useLectureStatus, type LectureModel } from "@/lib/lecture";
 import { SettingSwitch } from "./setting-switch";
 import { settingsCopy } from "./settings-copy";
@@ -20,7 +22,9 @@ function ModelRow({ model, selected }: { model: LectureModel; selected: boolean 
   return (
     <div className="flex items-start justify-between gap-3 text-sm">
       <label className="flex min-w-0 cursor-pointer items-start gap-2">
-        <input type="radio" name="lecture-model" className="mt-1 accent-primary" checked={selected}
+        {/* WebKitGTK fills an unselected radio white, so it looks chosen. */}
+        <input type="radio" name="lecture-model" checked={selected}
+          className={cn("mt-1 accent-primary", IS_LINUX && !selected && "size-[13px] shrink-0 appearance-none rounded-full inset-ring inset-ring-muted-foreground")}
           onChange={() => run("recording_configure", { enabled: true, model: model.id })} />
         <span className="flex flex-col">
           <span className="font-medium">{model.name}</span>
