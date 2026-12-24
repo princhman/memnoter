@@ -72,7 +72,7 @@ fn max_file_bytes() -> u64 {
     contract["MAX_FILE_BYTES"].as_u64().expect("file limit") - 29
 }
 
-fn validate_size(size: u64) -> CommandResult<()> {
+pub(crate) fn validate_size(size: u64) -> CommandResult<()> {
     if size > max_file_bytes() {
         let mb = (size as f64 / (1024.0 * 1024.0)).round() as u64;
         return Err(format!("This document is {mb} MB. The limit is 50 MB."));
@@ -742,6 +742,15 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         zip_entry: Some("ppt/presentation.xml"),
     },
     EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: Some("memnoter-latex.json") },
+    // A saved web page. Never edited; listed here to sync like the other
+    // documents, in a vault map older apps ignore rather than clean up.
+    EditableKind {
+        kind: "webpage",
+        mime: "text/html",
+        extension: "html",
+        vault_map: "webPageDocuments",
+        zip_entry: None,
+    },
     EditableKind {
         kind: "handwriting",
         mime: "application/vnd.memnoter.handwriting",
@@ -873,6 +882,14 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
     }
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
+    }
+    // Only pages saved here: the trailer is written by `saved_pages`.
+    let trailer = crate::saved_pages::TRAILER.as_bytes();
+    if name.to_lowercase().ends_with(".html")
+        && bytes.ends_with(crate::saved_pages::TRAILER_END.as_bytes())
+        && bytes.windows(trailer.len()).any(|window| window == trailer)
+    {
+        return Ok("webpage");
     }
     if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
         return Err(if name.to_lowercase().ends_with(".ppt") {

@@ -428,6 +428,28 @@ pub fn rename_reference_group(db: &Db, id: String, name: String) -> CommandResul
     })
 }
 
+/// The module of a live reference, None when there is no such reference.
+pub fn reference_module(db: &Db, id: &str) -> CommandResult<Option<String>> {
+    db.lock()?
+        .query_row(
+            "select module_id from reference_items where id = ?1 and not deleted",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)
+}
+
+/// Links the reference to the document holding its saved page, or unlinks it.
+pub fn set_saved_page(db: &Db, id: &str, file_id: Option<String>) -> CommandResult<()> {
+    write(db, |tx| {
+        let mut reference = live_reference(tx, id)?;
+        reference.saved_page_file_id = file_id;
+        reference.updated_at = chrono::Utc::now().timestamp_millis();
+        save_reference(tx, &reference)
+    })
+}
+
 /// Its references stay, ungrouped.
 pub fn delete_reference_group(db: &Db, id: String) -> CommandResult<()> {
     write(db, |tx| {

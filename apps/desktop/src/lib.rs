@@ -1,6 +1,8 @@
 use memnoter_core::{Core, CoreError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+mod bridge;
+mod saved_page_links;
 mod latex;
 mod import_folder;
 mod import_anki;
@@ -136,6 +138,7 @@ pub fn run() {
 
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(saved_page_links::plugin())
         .manage(latex::WindowProjects::default())
         .manage(latex::ArchiveRequests::default())
         .on_window_event(|window, event| {
@@ -185,6 +188,12 @@ pub fn run() {
             app.manage(std::sync::Arc::new(local_backup::BackupGate::default()));
             app.manage(std::sync::Arc::new(memnoter_latex::Compiler::new(core.data_dir().join("latex"))));
             app.manage(core.clone());
+            let handle = app.handle().clone();
+            app.manage(bridge::Bridge::new(core.clone(), move || {
+                if let Err(error) = handle.emit("desktop-documents-changed", ()) {
+                    eprintln!("Unable to announce a saved reference: {error}");
+                }
+            }));
             app.manage(ExitGate::default());
             app.manage(windows::Windows::default());
             // Long-running windows may stay open for days. The core checks the
@@ -218,6 +227,9 @@ pub fn run() {
             windows::set_update_installing,
             confirm_exit,
             confirm_restart,
+            bridge::set_reference_bridge,
+            bridge::reference_bridge,
+            bridge::regenerate_reference_bridge_token,
             core,
             save_bibtex::save_bibtex,
             local_backup::pick_local_backup_folder,

@@ -14,6 +14,7 @@ mod cards;
 mod file_folders;
 pub mod markdown_backup;
 mod references;
+pub mod saved_pages;
 mod todos;
 pub mod sidebar;
 mod study;

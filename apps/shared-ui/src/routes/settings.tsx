@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
+import { BridgePairing } from "@/components/settings/bridge-pairing";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setReferences, setSwipeToNavigate } from "@/lib/store";
@@ -40,6 +41,8 @@ const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCo
 const hasSwipeSetting = IS_MAC && isTauri();
 // The Files view, where references live, is not part of the iPhone and iPad hosts.
 const hasReferencesSetting = !isNativeHost();
+// Only the desktop app serves the browser extension.
+const hasBridge = isTauri();
 const cardTransfers = [
   ...(capabilities.folderImport ? [{ setting: settingsCopy.importCards, button: "Import…", run: () => requestApp(IMPORT_ANKI_EVENT) }] : []),
   ...(isTauri() ? [{ setting: settingsCopy.exportCards, button: "Export…", run: () => requestCardExport() }] : []),
@@ -53,7 +56,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
-    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(hasReferencesSetting ? [copy.references] : []), ...moduleSettings],
+    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(hasReferencesSetting ? [copy.references] : []), ...(hasBridge ? [copy.pairing] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
@@ -192,6 +195,7 @@ function Settings() {
                 onCheckedChange={setSwipeToNavigate} />}
               {hasReferencesSetting && showSetting(settingsCopy.references) && <SettingSwitch setting={settingsCopy.references} checked={references}
                 onCheckedChange={setReferences} />}
+              {hasBridge && references && showSetting(settingsCopy.pairing) && <BridgePairing />}
               {showSetting(...moduleSettings) && <ModulePicker />}
             </div>}
           </section>

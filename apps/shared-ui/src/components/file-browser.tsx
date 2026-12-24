@@ -886,7 +886,7 @@ export function FileBrowser({
           </div>}
           <div className="relative">
             {moduleId ? <div className="relative">
-              {showReferences && <ReferencesPlace moduleId={moduleId} moduleName={modules.find(module => module.id === moduleId)?.name || "Untitled module"} />}
+              {showReferences && <ReferencesPlace onOpenPage={onOpen} moduleId={moduleId} moduleName={modules.find(module => module.id === moduleId)?.name || "Untitled module"} />}
               <ul aria-label="Files">{itemRows(null, 0, moduleId)}
                 <FileRootIndicator scope={moduleId} position="last-pdf" indent={folders.length ? 20 : 0} />
               </ul>
@@ -900,7 +900,7 @@ export function FileBrowser({
                       || <span className="block truncate px-2 py-1.5" title={title}>{title}</span>}
                     <FileRootDropTarget scope={scope} position="header" enabled={canDropAtRoot(scope)} />
                   </h2>}
-                  {showReferences && scope !== null && <ReferencesPlace moduleId={scope} moduleName={title} />}
+                  {showReferences && scope !== null && <ReferencesPlace onOpenPage={onOpen} moduleId={scope} moduleName={title} />}
                   <ul>{itemRows(null, 0, scope)}
                     <FileRootIndicator scope={scope} position="last-pdf" indent={scope === null ? 0 : folders.length ? 20 : 0} />
                   </ul>

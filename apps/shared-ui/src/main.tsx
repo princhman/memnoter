@@ -7,6 +7,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { routeTree } from "./routeTree.gen";
 import { checkForUpdates } from "./lib/updater";
 import { listenToMenu } from "./lib/app-events";
+import { followReferenceBridge } from "./lib/references/bridge";
 import { startWindowEvents } from "./lib/desktop-windows";
 import { queryClient } from "./lib/query-client";
 import { fitToVisibleViewport } from "./lib/platform";
@@ -18,6 +19,7 @@ import "./editor-host/theme";
 fitToVisibleViewport();
 void checkForUpdates();
 listenToMenu();
+followReferenceBridge();
 
 function createAppRouter() { return createRouter({ routeTree }); }
 declare module "@tanstack/react-router" {

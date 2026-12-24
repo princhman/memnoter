@@ -22,7 +22,7 @@ import { usePdfQuoteRegions, type PdfQuoteRegion } from "@/lib/use-pdf-quote-reg
 import { PdfQuoteRegions } from "./pdf-quote-regions";
 import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { flushSync } from "react-dom";
 import { setModulePage } from "@/lib/store";
 import { TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
 import { takePreparedPdf } from "@/lib/pdf-open";
@@ -41,6 +41,7 @@ import type { PdfPaneOrigin } from "@/lib/pdf-destinations";
 import { setNativeEditorHistory } from "@/lib/native-history";
 import { registerCommand } from "@/lib/commands";
 import { ToolButton } from "./ui/tool-button";
+import { ReaderTools } from "./reader-tools";
 import { PdfRegionSelection } from "./pdf-region-selection";
 import { cropPdfCanvas, type PdfRegion } from "@/lib/pdf-quote";
 import { pdfMathPending, PDF_SELECTION_EVENT, readPdfTextSelection } from "@/lib/pdf-text-selection";
@@ -201,17 +202,6 @@ const PdfPage = memo(function PdfPage({ retryPage, page, pageNumber, width, heig
     {(drawing || marks.length > 0) && <PdfCanvasLayer zoom={zoom} page={pageNumber} width={width} height={height} {...canvasMarks} disabled={canvasMarks.disabled || !page} marks={marks} />}
   </div>;
 });
-
-// Full screen puts the tools in the app header; the pane gets one slim row,
-// with the pane's own controls on either side of them.
-function ReaderTools({ children, fullscreen, leading, trailing }: { children: ReactNode; fullscreen: boolean; leading?: ReactNode; trailing?: ReactNode }) {
-  const [target, setTarget] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => { if (fullscreen) setTarget(document.getElementById("pdf-toolbar")); }, [fullscreen]);
-  if (fullscreen) return target && createPortal(children, target);
-  return <div className={`pdf-reader-tools flex shrink-0 items-center gap-1 border-b bg-background px-1.5 ${IS_IOS ? "h-9" : "@container min-h-9 flex-wrap justify-end py-0.5"}`}>
-    <div className={`pdf-reader-leading flex min-w-0 flex-1 items-center gap-1 ${!IS_IOS && leading ? "min-w-[min(100%,6rem)] @max-[23rem]:basis-full" : ""}`}>{leading}</div><div className="pdf-reader-controls contents">{children}</div>{trailing && <div className="pdf-reader-trailing contents">{trailing}</div>}
-  </div>;
-}
 
 function PdfToolGroup({ children, divided = false }: { children: ReactNode; divided?: boolean }) {
   return <div className={!IS_MAC ? "contents" : `flex shrink-0 items-center gap-0.5 @max-[23rem]:[&>button]:size-6 ${
