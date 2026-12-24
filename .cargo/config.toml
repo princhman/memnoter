@@ -3,5 +3,6 @@ jobs = 4
 
 [env]
 # The speech engine must not be tuned to the machine that builds it. Without
-# this it compiles with -march=native on Windows and Linux.
-TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"
+# this it compiles with -march=native on Windows and Linux. On Windows it also
+# links the C++ library statically, since a clean PC has no MSVCP140.dll.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
