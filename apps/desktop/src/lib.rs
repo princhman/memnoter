@@ -257,6 +257,8 @@ pub fn run() {
             agents::agent_install,
             agents::agent_start,
             agents::agent_send,
+            agents::agent_account,
+            agents::agent_sign_in,
             agents::agent_stop,
             agents::agent_stop_all,
             agent_chats::agent_chat_list,

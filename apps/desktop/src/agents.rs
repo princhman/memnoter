@@ -1,12 +1,13 @@
 //! Agent chat: finds the user's Claude Code or Codex CLI, installs the matching
 //! ACP adapter into the app data directory, and relays JSON lines to it. The
 //! ACP client runs in the webview, which can only name one of the two agents.
+//! It also runs the CLI's own sign-in; Memnoter never touches credentials.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -120,9 +121,9 @@ fn find(name: &str) -> Option<PathBuf> {
 
 /// Stdout of a short command, or nothing if it fails or hangs.
 fn output_within(mut command: Command, limit: Duration) -> Option<String> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    own_group(&mut command);
-    let mut child = command.spawn().ok()?;
+    command.stdout(Stdio::piped());
+    let started = Instant::now();
+    let mut child = spawn_quiet(command)?;
     let mut stdout = child.stdout.take()?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -130,17 +131,27 @@ fn output_within(mut command: Command, limit: Duration) -> Option<String> {
         let _ = stdout.read_to_string(&mut text);
         let _ = send.send(text);
     });
+    let status = wait_within(&mut child, limit)?;
+    // A child it left behind can hold the pipe open.
+    let text = receive.recv_timeout(limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1)));
+    if text.is_err() {
+        kill_group(child.id());
+    }
+    status.success().then(|| text.ok()).flatten()
+}
+
+fn spawn_quiet(mut command: Command) -> Option<Child> {
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    own_group(&mut command);
+    command.spawn().ok()
+}
+
+/// How a command ended, or nothing, and no process, if it took too long.
+fn wait_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                // A child it left behind can hold the pipe open.
-                let text = receive.recv_timeout(limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1)));
-                if text.is_err() {
-                    kill_group(child.id());
-                }
-                return status.success().then(|| text.ok()).flatten();
-            }
+            Ok(Some(status)) => return Some(status),
             Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 kill_tree(child.id());
@@ -303,11 +314,10 @@ fn workspace(data: &Path, in_use: bool) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Command, String> {
-    let mut command = Command::new(&tools.node);
-    command
-        .arg(agent.install_dir(data).join(agent.entry()))
-        .current_dir(workspace(data, in_use)?);
+/// A command in the empty work folder, with our PATH and no parent session.
+fn isolated(program: &Path, data: &Path, in_use: bool) -> Result<Command, String> {
+    let mut command = Command::new(program);
+    command.current_dir(workspace(data, in_use)?);
     // A terminal launched from inside an agent session would mark the child as nested.
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
@@ -321,6 +331,12 @@ fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Com
         }
     }
     command.env("PATH", search_path());
+    Ok(command)
+}
+
+fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Command, String> {
+    let mut command = isolated(&tools.node, data, in_use)?;
+    command.arg(agent.install_dir(data).join(agent.entry()));
     match agent {
         Agent::Claude => {
             command
@@ -339,6 +355,46 @@ fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Com
         }
     }
     Ok(command)
+}
+
+/// The CLI's own sign-in. Fixed lists only; `method` picks one of them.
+fn sign_in_args(agent: Agent, method: &str) -> Result<&'static [&'static str], String> {
+    match (agent, method) {
+        // A Claude subscription is the CLI's default.
+        (Agent::Claude, "subscription") => Ok(&["auth", "login"]),
+        (Agent::Claude, "console") => Ok(&["auth", "login", "--console"]),
+        (Agent::Claude, "sso") => Ok(&["auth", "login", "--sso"]),
+        (Agent::Codex, "subscription") => Ok(&["login"]),
+        _ => Err("Unknown sign-in method.".into()),
+    }
+}
+
+/// Asks the CLI's status command, and reads only its exit code.
+fn account(agent: Agent, mut command: Command, limit: Duration) -> &'static str {
+    command.args(match agent {
+        Agent::Claude => ["auth", "status"],
+        Agent::Codex => ["login", "status"],
+    });
+    command.stdout(Stdio::null());
+    let status = spawn_quiet(command).and_then(|mut child| wait_within(&mut child, limit));
+    match status.and_then(|status| status.code()) {
+        Some(0) => "signed-in",
+        Some(1) => "signed-out",
+        _ => "unknown",
+    }
+}
+
+/// The sign-in page in a line the CLI printed: https, on the provider's own hosts.
+fn sign_in_link(agent: Agent, line: &str) -> Option<&str> {
+    let hosts: &[&str] = match agent {
+        Agent::Claude => &["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"],
+        Agent::Codex => &["auth.openai.com"],
+    };
+    line.split_whitespace().find(|word| {
+        word.strip_prefix("https://")
+            .and_then(|rest| rest.split(['/', '?', '#']).next())
+            .is_some_and(|host| hosts.contains(&host))
+    })
 }
 
 fn own_group(command: &mut Command) {
@@ -400,13 +456,35 @@ fn kill_tree(pid: u32) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    /// The window's own agent.
+    Chat,
+    /// A side job, which the window's own agent neither stops nor is stopped by.
+    Aside,
+    /// The CLI signing in. There is one at a time, and it cannot outlast `limit`.
+    SignIn { limit: Duration },
+}
+
 struct Running {
     window: String,
-    /// A side job, which the window's own agent neither stops nor is stopped by.
-    aside: bool,
+    job: Job,
     pid: u32,
     stdin: Arc<Mutex<ChildStdin>>,
     exited: Arc<AtomicBool>,
+}
+
+fn end(running: &mut HashMap<u64, Running>, matches: impl Fn(u64, &Running) -> bool) {
+    running.retain(|id, agent| {
+        if !matches(*id, agent) {
+            return true;
+        }
+        // A reaped pid may already belong to another process.
+        if !agent.exited.load(Ordering::SeqCst) {
+            kill_tree(agent.pid);
+        }
+        false
+    });
 }
 
 #[derive(Default)]
@@ -424,17 +502,7 @@ type Stops = (u64, u64);
 
 impl Agents {
     fn stop_where(&self, matches: impl Fn(u64, &Running) -> bool) {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        running.retain(|id, agent| {
-            if !matches(*id, agent) {
-                return true;
-            }
-            // A reaped pid may already belong to another process.
-            if !agent.exited.load(Ordering::SeqCst) {
-                kill_tree(agent.pid);
-            }
-            false
-        });
+        end(&mut self.running.lock().unwrap_or_else(|e| e.into_inner()), matches);
     }
     fn stops(&self, window: &str) -> Stops {
         let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
@@ -459,7 +527,7 @@ impl Agents {
     }
     /// Makes room for the window's next agent.
     fn replace(&self, window: &str) {
-        self.stop_where(|_, agent| agent.window == window && !agent.aside);
+        self.stop_where(|_, agent| agent.window == window && agent.job == Job::Chat);
     }
     fn busy(&self) -> bool {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
@@ -481,7 +549,7 @@ impl Agents {
         output
     }
     /// `since` is `stops(window)` from when this start began.
-    fn add(&self, window: &str, aside: bool, since: Stops, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
+    fn add(&self, window: &str, job: Job, since: Stops, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         own_group(&mut command);
         let mut child: Child = command.spawn().map_err(|e| e.to_string())?;
@@ -496,9 +564,12 @@ impl Agents {
         let pid = child.id();
         {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(job, Job::SignIn { .. }) {
+                end(&mut running, |_, other| matches!(other.job, Job::SignIn { .. }));
+            }
             running.insert(id, Running {
                 window: window.into(),
-                aside,
+                job,
                 pid,
                 stdin: Arc::new(Mutex::new(stdin)),
                 exited: exited.clone(),
@@ -512,7 +583,17 @@ impl Agents {
         let kept = Arc::new(Mutex::new(Vec::new()));
         let errors = kept.clone();
         let (drained, errors_read) = std::sync::mpsc::channel::<()>();
+        let printed = send.clone();
         std::thread::spawn(move || {
+            // Codex prints its sign-in page here.
+            if matches!(job, Job::SignIn { .. }) {
+                for line in BufReader::new(stderr).lines() {
+                    let Ok(line) = line else { break };
+                    printed(Event::Line { line });
+                }
+                let _ = drained.send(());
+                return;
+            }
             let mut buffer = [0; 4096];
             while let Ok(count @ 1..) = stderr.read(&mut buffer) {
                 let mut kept = errors.lock().unwrap_or_else(|e| e.into_inner());
@@ -534,6 +615,11 @@ impl Agents {
             let _ = done.send(());
         });
         std::thread::spawn(move || {
+            if let Job::SignIn { limit } = job {
+                if wait_within(&mut child, limit).is_none() {
+                    kill_tree(pid);
+                }
+            }
             let code = child.wait().ok().and_then(|status| status.code());
             exited.store(true, Ordering::SeqCst);
             // An adapter that crashed can leave the CLI running, holding its pipes.
@@ -605,10 +691,62 @@ pub async fn agent_start(window: WebviewWindow, agent: String, aside: bool, even
         let tools = tools.filter(|_| report.state == "ready").ok_or(report.state)?;
         let command = command(agent, &tools, &data, agents.busy())?;
         let cwd = data.join("agents").join("workspace").to_string_lossy().into_owned();
-        let id = agents.add(&label, aside, since, command, move |event| {
+        let job = if aside { Job::Aside } else { Job::Chat };
+        let id = agents.add(&label, job, since, command, move |event| {
             let _ = events.send(event);
         })?;
         Ok((id, cwd))
+    })
+    .await
+}
+
+/// "signed-in", "signed-out", "missing" or "unknown".
+#[tauri::command]
+pub async fn agent_account(window: WebviewWindow, agent: String) -> Result<&'static str, String> {
+    let agent = Agent::parse(&agent)?;
+    let data = data_dir(&window);
+    blocking(move || {
+        let Some(cli) = find(agent.id()) else {
+            return Ok("missing");
+        };
+        let command = isolated(&cli, &data, window.state::<Agents>().busy())?;
+        Ok(account(agent, command, Duration::from_secs(20)))
+    })
+    .await
+}
+
+/// All the webview learns of a sign-in: the page to open, and how it ended.
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SignInEvent {
+    Link { url: String },
+    Exit { ok: bool },
+}
+
+/// Returns the running id, for `agent_send` (a pasted code) and `agent_stop`.
+#[tauri::command]
+pub async fn agent_sign_in(window: WebviewWindow, agent: String, method: String, events: Channel<SignInEvent>) -> Result<u64, String> {
+    let agent = Agent::parse(&agent)?;
+    let args = sign_in_args(agent, &method)?;
+    let data = data_dir(&window);
+    let label = window.label().to_string();
+    let since = window.state::<Agents>().stops(&label);
+    blocking(move || {
+        let agents = window.state::<Agents>();
+        let cli = find(agent.id()).ok_or("cli-missing")?;
+        let mut command = isolated(&cli, &data, agents.busy())?;
+        command.args(args);
+        let job = Job::SignIn { limit: Duration::from_secs(10 * 60) };
+        agents.add(&label, job, since, command, move |event| {
+            let event = match event {
+                Event::Line { line } => match sign_in_link(agent, &line) {
+                    Some(url) => SignInEvent::Link { url: url.into() },
+                    None => return,
+                },
+                Event::Exit { code, .. } => SignInEvent::Exit { ok: code == Some(0) },
+            };
+            let _ = events.send(event);
+        })
     })
     .await
 }
@@ -687,7 +825,7 @@ mod tests {
         // A child in the group and one that leaves it with its own session.
         let mut shell = Command::new("sh");
         shell.args(["-c", "sleep 60 & echo $!; setsid sleep 60 & echo $!; wait"]);
-        agents.add("main", false, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
             if let Event::Line { line } = event {
                 let _ = sender.lock().unwrap().send(line);
             }
@@ -718,8 +856,8 @@ mod tests {
     #[test]
     fn a_side_job_and_the_windows_agent_leave_each_other_running() {
         let agents = Agents::default();
-        let main = agents.add("main", false, agents.stops("main"), sleeper(), |_| {}).unwrap();
-        let aside = agents.add("main", true, agents.stops("main"), sleeper(), |_| {}).unwrap();
+        let main = agents.add("main", Job::Chat, agents.stops("main"), sleeper(), |_| {}).unwrap();
+        let aside = agents.add("main", Job::Aside, agents.stops("main"), sleeper(), |_| {}).unwrap();
         agents.replace("main");
         let running = |id| agents.running.lock().unwrap().contains_key(&id);
         assert!(!running(main));
@@ -735,7 +873,7 @@ mod tests {
         for stop in [Agents::stop_all, |agents: &Agents| agents.stop_window("main")] {
             let since = agents.stops("main");
             stop(&agents);
-            assert!(agents.add("main", false, since, sleeper(), |_| {}).is_err());
+            assert!(agents.add("main", Job::Chat, since, sleeper(), |_| {}).is_err());
             assert!(!agents.busy());
         }
     }
@@ -762,7 +900,7 @@ mod tests {
         let mut shell = Command::new("sh");
         // In its own session, so ending the group does not reach it.
         shell.args(["-c", "echo why >&2; setsid sleep 30 & echo $!; sleep 0.2; exit 3"]);
-        agents.add("main", false, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
             let _ = sender.lock().unwrap().send(event);
         }).unwrap();
         let mut stray = 0;
@@ -787,7 +925,7 @@ mod tests {
         let agents = Agents::default();
         let mut shell = Command::new("sh");
         shell.args(["-c", "sleep 60 & echo $!; exit 3"]);
-        agents.add("main", false, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
             let _ = sender.lock().unwrap().send(event);
         }).unwrap();
         let mut child = 0;
@@ -802,6 +940,103 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(100));
         assert!(child > 0 && !alive(child));
+    }
+
+    #[test]
+    fn sign_in_runs_only_the_clis_own_commands() {
+        assert_eq!(sign_in_args(Agent::Claude, "subscription").unwrap(), ["auth", "login"]);
+        assert_eq!(sign_in_args(Agent::Claude, "console").unwrap(), ["auth", "login", "--console"]);
+        assert_eq!(sign_in_args(Agent::Claude, "sso").unwrap(), ["auth", "login", "--sso"]);
+        assert_eq!(sign_in_args(Agent::Codex, "subscription").unwrap(), ["login"]);
+        for method in ["", "logout", "--console", "subscription ; sh"] {
+            assert!(sign_in_args(Agent::Claude, method).is_err(), "{method}");
+        }
+        assert!(sign_in_args(Agent::Codex, "console").is_err());
+    }
+
+    #[test]
+    fn only_the_providers_own_https_pages_are_offered() {
+        for url in ["https://claude.ai/oauth/authorize?a=1", "https://claude.com/cai/oauth/authorize", "https://platform.claude.com/oauth"] {
+            assert_eq!(sign_in_link(Agent::Claude, &format!("If the browser didn't open, visit: {url}")), Some(url));
+        }
+        let openai = "https://auth.openai.com/oauth/authorize?redirect_uri=http://localhost:1455";
+        assert_eq!(sign_in_link(Agent::Codex, openai), Some(openai));
+        assert_eq!(sign_in_link(Agent::Claude, openai), None);
+        for line in [
+            "Starting local login server on http://localhost:1455.",
+            "http://claude.ai/oauth",
+            "https://claude.ai.evil.example/oauth",
+            "https://claude.ai@evil.example/oauth",
+            "https://evil.example/?next=https://claude.ai",
+            "https://evil.example\\@claude.ai",
+        ] {
+            assert_eq!(sign_in_link(Agent::Claude, line), None, "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_sign_in_at_a_time_ended_by_a_close_a_quit_or_time() {
+        let agents = Agents::default();
+        let sign_in = |window: &str, limit| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let sender = Mutex::new(sender);
+            let id = agents.add(window, Job::SignIn { limit }, agents.stops(window), sleeper(), move |event| {
+                let _ = sender.lock().unwrap().send(event);
+            }).unwrap();
+            (id, receiver)
+        };
+        let ended = |receiver: std::sync::mpsc::Receiver<Event>| {
+            assert!(matches!(receiver.recv_timeout(Duration::from_secs(10)), Ok(Event::Exit { code: None, .. })));
+        };
+        let long = Duration::from_secs(60);
+        let (first, first_events) = sign_in("main", long);
+        let (second, second_events) = sign_in("note-1", long);
+        assert!(!agents.running.lock().unwrap().contains_key(&first));
+        ended(first_events);
+        // The chat starting its agent leaves the sign-in alone; closing the window does not.
+        agents.replace("note-1");
+        assert!(agents.running.lock().unwrap().contains_key(&second));
+        agents.stop_window("note-1");
+        ended(second_events);
+        let (_, events) = sign_in("main", long);
+        agents.stop_all();
+        ended(events);
+        let (_, events) = sign_in("main", Duration::from_millis(50));
+        ended(events);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_takes_a_pasted_code_and_reports_the_page_from_stderr() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sender = Mutex::new(sender);
+        let agents = Agents::default();
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "echo https://auth.openai.com/x >&2; read code; [ \"$code\" = right ]"]);
+        let job = Job::SignIn { limit: Duration::from_secs(60) };
+        let id = agents.add("main", job, agents.stops("main"), shell, move |event| {
+            let _ = sender.lock().unwrap().send(event);
+        }).unwrap();
+        let next = || receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(next(), Event::Line { line } if sign_in_link(Agent::Codex, &line).is_some()));
+        agents.write(id, "right").unwrap();
+        assert!(matches!(next(), Event::Exit { code: Some(0), .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_account_comes_from_the_status_commands_exit_code() {
+        let ask = |script: &str| {
+            let mut command = Command::new("sh");
+            // The status arguments land in $0 and $1.
+            command.args(["-c", script]);
+            account(Agent::Claude, command, Duration::from_millis(500))
+        };
+        assert_eq!(ask("echo someone@example.com; [ \"$0 $1\" = 'auth status' ]"), "signed-in");
+        assert_eq!(ask("exit 1"), "signed-out");
+        assert_eq!(ask("exit 2"), "unknown");
+        assert_eq!(ask("sleep 30"), "unknown");
     }
 
     #[test]
