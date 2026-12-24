@@ -163,7 +163,9 @@ fn trim(file: &[u8]) -> (usize, Option<usize>) {
         let at = file.windows(8).position(|w| w == b"iTunSMPB")?;
         let data = &file[at..(at + 200).min(file.len())];
         let from = data.windows(4).position(|w| w == b"data")? + 12;
-        let mut fields = std::str::from_utf8(data.get(from..)?).ok()?.split_whitespace().skip(1);
+        // What follows the note is not text: Apple pads with a `free` box.
+        let note = String::from_utf8_lossy(data.get(from..)?);
+        let mut fields = note.split_whitespace().skip(1);
         let mut hex = || usize::from_str_radix(fields.next()?, 16).ok();
         let (delay, _padding, samples) = (hex()?, hex()?, hex()?);
         Some((delay, Some(samples)))
@@ -248,5 +250,13 @@ mod tests {
         // 32 kbps, so three hours stays under the file limit.
         assert!(std::fs::metadata(&path).unwrap().len() < 16_000);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An iPhone file has no edit list; it says how much to drop in a note.
+    #[test]
+    fn apples_note_is_read_when_padding_follows_it() {
+        let mut file = b"iTunSMPB\0\0\0\x84data\0\0\0\x01\0\0\0\0 00000000 00000840 0000027F 0000000000119541 00000000".to_vec();
+        file.extend_from_slice(b"\0\0\x48\xe9free");
+        assert_eq!(trim(&file), (2112, Some(1_152_321)));
     }
 }
