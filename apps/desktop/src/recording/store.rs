@@ -2,7 +2,8 @@
 //! document with a transcript. Every step can be repeated after a crash.
 use super::voices::{self, Turn};
 use memnoter_core::{Core, Transcript, TranscriptLine};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -572,18 +573,21 @@ pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut Diarize) -> Resu
     result
 }
 
-/// Trims audio that had parts deleted on another computer.
-pub fn apply_cuts(core: &Core, root: &Path, live: &Live, failed: &mut HashSet<String>) -> Result<bool, String> {
+const CUT_RETRY: Duration = Duration::from_secs(60);
+
+/// Trims audio that had parts deleted on another computer. One that fails is
+/// tried again after `CUT_RETRY`: until then it cannot be played.
+pub fn apply_cuts(core: &Core, root: &Path, live: &Live, retry: &mut HashMap<String, Instant>) -> Result<bool, String> {
     memnoter_core::sweep_recording_audio(core.data_dir(), &core.db)?;
     let current = live.lock().unwrap().clone();
     for id in memnoter_core::recordings_to_cut(core.data_dir(), &core.db)? {
-        if failed.contains(&id) || current.as_ref() == Some(&id) || root.join(&id).exists() {
+        if retry.get(&id).is_some_and(|at| *at > Instant::now()) || current.as_ref() == Some(&id) || root.join(&id).exists() {
             continue;
         }
         let Some(audio) = memnoter_core::recording_audio(core.data_dir(), &core.db, &id)? else { continue };
         if let Err(error) = cut_recording(core, root, &id, &audio.missing) {
             eprintln!("Deleting from {id}: {error}");
-            failed.insert(id);
+            retry.insert(id, Instant::now() + CUT_RETRY);
         }
         return Ok(true);
     }
@@ -873,6 +877,25 @@ mod tests {
         let again = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
         assert_eq!(again.cuts, [[0, 10_000]]);
         assert_eq!(again.lines[0].t, 0);
+    }
+
+    #[test]
+    fn a_deletion_from_elsewhere_that_fails_is_tried_again() {
+        let (core, root, id) = setup();
+        drop(record(&root, &Live::default(), &id, 12));
+        step(&core, &root, &Live::default(), None, &mut HashSet::new()).unwrap();
+        core.db.lock().unwrap().execute("insert into recording_cuts(document_id,start_ms,end_ms) values (?1,0,5000)", [&id]).unwrap();
+        // Nowhere to work, as on a full disk.
+        fs::write(work_dir(&root), b"").unwrap();
+        let mut retry = HashMap::new();
+        let apply = |retry: &mut HashMap<String, Instant>| apply_cuts(&core, &root, &Live::default(), retry).unwrap();
+        assert!(apply(&mut retry));
+        fs::remove_file(work_dir(&root)).unwrap();
+        assert!(!apply(&mut retry));
+        assert!(documents(&core)[0].updating);
+        retry.insert(id.clone(), Instant::now());
+        assert!(apply(&mut retry));
+        assert!(documents(&core)[0].available);
     }
 
     #[test]

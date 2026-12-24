@@ -6,7 +6,7 @@ mod store;
 mod voices;
 
 use memnoter_core::Core;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -277,6 +277,7 @@ impl Recorder {
         store::discard_partial_decodes(&self.root());
         // Keeps a hidden window's work at full speed. The display may sleep.
         let mut awake = None;
+        let mut cut_retry = HashMap::new();
         self.fetch_voices(app);
         loop {
             let settings = self.settings.lock().unwrap().clone();
@@ -310,7 +311,7 @@ impl Recorder {
                 store::Step::default()
             });
             self.saved.lock().unwrap().extend(step.saved);
-            let cut = !step.worked && store::apply_cuts(&self.core, &self.root(), &self.live, &mut failed).unwrap_or_else(|error| {
+            let cut = !step.worked && store::apply_cuts(&self.core, &self.root(), &self.live, &mut cut_retry).unwrap_or_else(|error| {
                 eprintln!("Recording worker: {error}");
                 false
             });

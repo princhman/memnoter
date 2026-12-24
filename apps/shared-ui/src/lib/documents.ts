@@ -14,6 +14,8 @@ export interface DocumentRecord {
   available: boolean;
   kind: DocumentKind;
   contentId: string;
+  /** A recording held back until a deletion made elsewhere is out of its audio. */
+  updating?: boolean;
 }
 
 type CoreDocumentRecord = Omit<DocumentRecord, "moduleId" | "moduleName"> & { moduleId: string; moduleName: string };

@@ -15,6 +15,8 @@ pub struct DocumentRecord {
     pub page_count: Option<i64>,
     pub created_at: i64,
     pub available: bool,
+    /// A recording whose audio here still holds a part deleted elsewhere.
+    pub updating: bool,
     pub kind: String,
     pub content_id: String,
 }
@@ -239,13 +241,16 @@ fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
         page_count: row.get(5)?,
         created_at: row.get(6)?,
         available: false,
+        updating: false,
         kind: row.get(7)?,
         content_id: row.get(8)?,
     })
 }
 
-fn with_availability(data_dir: &Path, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
-    record.available = files::assets::path(data_dir, &record.content_id)?.is_file();
+fn with_availability(data_dir: &Path, conn: &Connection, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
+    let here = files::assets::path(data_dir, &record.content_id)?.is_file();
+    record.updating = here && record.kind == "recording" && crate::recordings::outdated(conn, &record.id, &record.content_id)?;
+    record.available = here && !record.updating;
     Ok(record)
 }
 
@@ -261,7 +266,7 @@ fn records(
     .map_err(db_err)?
     .query_map([module_id], from_row)
     .map_err(db_err)?
-    .map(|row| with_availability(data_dir, row.map_err(db_err)?))
+    .map(|row| with_availability(data_dir, conn, row.map_err(db_err)?))
     .collect()
 }
 
@@ -271,7 +276,7 @@ fn document_record(data_dir: &Path, conn: &Connection, id: &str) -> CommandResul
         .optional()
         .map_err(db_err)?
         .ok_or("Document not found")?;
-    with_availability(data_dir, record)
+    with_availability(data_dir, conn, record)
 }
 
 pub fn list_documents(

@@ -258,6 +258,15 @@ pub fn resolve_card_image(data_dir: &Path, db: &Db, file_id: String) -> CommandR
         r.get::<_, String>(0)
     })
     .map_err(db_err)?;
+    let recording: Option<String> = conn
+        .query_row("select id from documents where content_id=?1 and kind='recording'", [&file_id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    if let Some(id) = recording {
+        if crate::recordings::outdated(&conn, &id, &file_id)? {
+            return Err("The recording is updating".into());
+        }
+    }
     if !expected.is_file() {
         return Err("Image is unavailable".into());
     }

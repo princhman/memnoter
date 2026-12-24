@@ -292,14 +292,24 @@ fn audio(data_dir: &Path, conn: &Connection, id: &str) -> CommandResult<Option<R
     if !path.is_file() {
         return Ok(None);
     }
-    let applied: Vec<[i64; 2]> = conn
-        .query_row("select cuts from recording_audio where content_id=?1", [&content_id], |r| r.get::<_, String>(0))
+    let applied = applied_cuts(conn, &content_id)?;
+    let missing = missing_cuts(&applied, &cuts(conn, id)?);
+    Ok(Some(RecordingAudio { content_id, path, applied, missing }))
+}
+
+fn applied_cuts(conn: &Connection, content_id: &str) -> CommandResult<Vec<[i64; 2]>> {
+    Ok(conn
+        .query_row("select cuts from recording_audio where content_id=?1", [content_id], |r| r.get::<_, String>(0))
         .optional()
         .map_err(db_err)?
         .and_then(|cuts| serde_json::from_str(&cuts).ok())
-        .unwrap_or_default();
-    let missing = missing_cuts(&applied, &cuts(conn, id)?);
-    Ok(Some(RecordingAudio { content_id, path, applied, missing }))
+        .unwrap_or_default())
+}
+
+/// Whether this audio still holds a part that has been deleted, so that it must
+/// not be played, opened or copied.
+pub(crate) fn outdated(conn: &Connection, id: &str, content_id: &str) -> CommandResult<bool> {
+    Ok(!missing_cuts(&applied_cuts(conn, content_id)?, &cuts(conn, id)?).is_empty())
 }
 
 pub fn recording_audio(data_dir: &Path, db: &Db, id: &str) -> CommandResult<Option<RecordingAudio>> {
@@ -584,6 +594,25 @@ mod tests {
         assert_eq!(recording_transcript(&core.db, id.clone()).unwrap().unwrap().lines.len(), 1);
         crate::delete_document(core.data_dir(), &core.db, id).unwrap();
         assert!(!new.path.exists());
+    }
+
+    #[test]
+    fn audio_still_holding_a_deleted_part_is_never_offered() {
+        let core = core();
+        let id = uuid::Uuid::new_v4().to_string();
+        add_recording(core.data_dir(), &core.db, id.clone(), None, "Lecture".into(), b"whole".to_vec()).unwrap();
+        let content = recording_audio(core.data_dir(), &core.db, &id).unwrap().unwrap().content_id;
+        let file = || crate::resolve_card_image(core.data_dir(), &core.db, content.clone());
+        assert!(file().is_ok());
+        // Another computer's deletion arrives before the trimmed audio does.
+        core.db.lock().unwrap().execute("insert into recording_cuts(document_id,start_ms,end_ms) values (?1,0,500)", [&id]).unwrap();
+        let listed = crate::list_documents(core.data_dir(), &core.db, None).unwrap();
+        assert_eq!((listed[0].available, listed[0].updating), (false, true));
+        assert!(crate::document_path(core.data_dir(), &core.db, id.clone()).is_err());
+        assert!(file().is_err());
+        replace_recording_audio(core.data_dir(), &core.db, &id, &content, b"trimmed".to_vec(), &[[0, 500]]).unwrap();
+        let listed = crate::list_documents(core.data_dir(), &core.db, None).unwrap();
+        assert_eq!((listed[0].available, listed[0].updating), (true, false));
     }
 
     #[test]

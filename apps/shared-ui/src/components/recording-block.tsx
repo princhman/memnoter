@@ -80,6 +80,7 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
     if (!doc.available || !filed) return;
     let mounted = true;
     let created: string | undefined;
+    setFailed(false);
     void readRecording(doc.contentId ?? doc.id).then(blob => {
       if (!mounted) return;
       setUrl(created = URL.createObjectURL(blob));
@@ -106,7 +107,7 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
   return (
     <div data-recording={doc.id} className="my-1 flex flex-col items-start gap-1 text-base">
       {named && <span className="text-sm font-medium">{documentDisplayName(doc.name)}</span>}
-      {!doc.available ? <span className="text-sm text-muted-foreground">Downloading…</span>
+      {!doc.available ? <span className="text-sm text-muted-foreground">{doc.updating ? "Updating…" : "Downloading…"}</span>
         : failed ? <span className="text-sm text-muted-foreground">This recording could not be played.</span>
         : <div className="flex w-full max-w-md items-center gap-2">
             <audio ref={audio} preload="metadata" src={url}
