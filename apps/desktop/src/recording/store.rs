@@ -525,10 +525,13 @@ fn samples(bytes: &[u8]) -> Vec<i16> {
     bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
 }
 
+/// Who spoke when in the samples, or `None` if it gave way to other work.
+pub type Diarize<'a> = dyn FnMut(&[i16]) -> Result<Option<Vec<Turn>>, String> + 'a;
+
 /// Tells the speakers apart in one recording transcribed before that was
 /// possible. Only whole lines are labelled: the saved words and times stay as
 /// they are. `turns` returns `None` when it stopped for more urgent work.
-pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut dyn FnMut(&[i16]) -> Result<Option<Vec<Turn>>, String>) -> Result<bool, String> {
+pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut Diarize) -> Result<bool, String> {
     let marks = root.with_file_name("recording-voices.json");
     let mut tried: Vec<String> = fs::read(&marks).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let Some(next) = memnoter_core::unlabelled_recording(core.data_dir(), &core.db, &tried)? else { return Ok(false) };

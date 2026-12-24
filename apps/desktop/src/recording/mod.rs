@@ -420,6 +420,8 @@ pub fn recording_configure(app: tauri::AppHandle, recorder: tauri::State<'_, Arc
         recorder.cancel_download();
     } else if changed {
         recorder.download(&app, &model)?;
+        // Nothing to wait for if the speech model is already here.
+        recorder.fetch_voices(&app);
     }
     let _ = app.emit("recording-changed", ());
     Ok(recorder.status())
