@@ -4,6 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const commands = [];
+const moves = [];
+let refusal;
 const storage = () => {
   const items = new Map();
   return { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)), removeItem: key => items.delete(key) };
@@ -16,7 +18,13 @@ globalThis.window = {
     invoke: async (command, args) => {
       const inner = command === "core" ? args.command : command;
       commands.push(inner);
-      if (inner === "list_documents") return [{ id: "f1", name: "Lecture.pdf", kind: "pdf", moduleId: "m1" }];
+      if (inner === "list_documents") return [{ id: "f1", name: "Lecture.pdf", kind: "pdf", moduleId: "m1" }, { id: "f2", name: "Cells.pdf", kind: "pdf", moduleId: "m2", moduleName: "Biology" }];
+      if (inner === "file_folder_items") return [];
+      if (inner === "place_documents") {
+        if (refusal) throw refusal;
+        moves.push(args.args ?? args);
+        return null;
+      }
       return inner === "modules" ? [{ id: "m1", name: "Algebra" }] : "m2";
     },
   },
@@ -411,4 +419,18 @@ test("a turn that changed something offers no Try again", async () => {
   assert.equal(chat.state.messages.at(-1).retry, undefined);
   await retry();
   assert.equal(fake.prompts.length, 1);
+});
+
+test("move_file moves across modules with the Files view's command, and says when it cannot", async () => {
+  const move = ["move_file", { documentId: "f1", targetId: "f2", after: true }];
+  let { fake } = await run("never", [move], () => {});
+  assert.deepEqual(moves, [{ ids: ["f1"], target: { moduleId: "m2", folderId: null, anchor: "f2", after: true } }]);
+  assert.equal(fake.results[0], "Moved.");
+
+  refusal = "Moving PDFs between modules is unavailable for this vault";
+  ({ fake } = await run("never", [move], () => {}));
+  assert.equal(fake.results[0], refusal);
+  assert.equal(chat.state.messages.find(message => message.type === "step").state, "failed");
+  assert.ok(!commands.includes("move_document") && !commands.includes("save_file_folder_item"), "nothing else was moved");
+  refusal = undefined;
 });

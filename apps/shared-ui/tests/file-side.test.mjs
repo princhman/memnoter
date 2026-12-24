@@ -305,6 +305,38 @@ test("a view saved in a wider pane opens with the page inside a narrower one", a
   });
 });
 
+test("Ctrl+J leaves the chat alone in the Word and slides editors and in a dialog", async () => {
+  await reader(true, async page => {
+    await button(page, "Show side panel").click();
+    await tab(page, "Chat").click();
+    // By label, since an open dialog hides the rest of the page from roles.
+    const message = page.locator("[aria-label=Message]");
+    await message.waitFor();
+    // Stand-ins for the editors, which keep these keys for justifying text.
+    for (const editor of ["word-editor", "presentation-editor"]) {
+      await page.evaluate(name => {
+        const box = document.body.appendChild(document.createElement("div"));
+        box.className = name;
+        box.appendChild(document.createElement("textarea")).focus();
+      }, editor);
+      await page.keyboard.press("Control+j");
+      await page.waitForTimeout(150);
+      assert.ok(await message.isVisible(), editor);
+      await page.evaluate(name => document.querySelector(`.${name}`).remove(), editor);
+    }
+    await page.keyboard.press("Control+k");
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Control+j");
+    await page.waitForTimeout(150);
+    assert.ok(await message.isVisible(), "a dialog is open");
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    // Elsewhere the same keys do hide it.
+    await page.keyboard.press("Control+j");
+    await message.waitFor({ state: "hidden" });
+  });
+});
+
 test("@ in the message box works as in a note and stays readable", async () => {
   await reader(true, async page => {
     await button(page, "Show side panel").click();
