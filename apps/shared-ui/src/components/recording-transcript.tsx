@@ -119,6 +119,8 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
         const play = () => { if (window.getSelection()?.isCollapsed !== false) onPlay(line.t); };
         return (
           <div key={key} data-line={row.index} data-voice={line.voice} onContextMenu={menuAt(key, row.index, row.chat)}
+            // A right-click or the line's menu must not drop the selected lines.
+            onMouseDown={event => { if (event.button !== 0 || (event.target as Element).closest("button")) event.preventDefault(); }}
             className="group flex w-full items-start gap-1 rounded px-1 py-0.5 text-sm hover:bg-accent hover:text-accent-foreground">
             <div role="button" tabIndex={0} onClick={play}
               onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onPlay(line.t); } }}

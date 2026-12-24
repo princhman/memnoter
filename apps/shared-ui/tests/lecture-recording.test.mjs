@@ -16,6 +16,7 @@ test("a lecture is followed live, saved beside its note and reports its transcri
       lines: Array.from({ length: 30 }, (_, n) => line(n)), line,
       active: true, pending: ["live"], documents: [], transcript: null, saved: [],
       progress: "recording", percent: 0, retried: [],
+      view: { lecturerOnly: false, hidden: [] }, cut: [],
     };
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command.startsWith("plugin:")) return 1;
@@ -27,6 +28,9 @@ test("a lecture is followed live, saved beside its note and reports its transcri
         active: state.active ? { id: "live", moduleId: "m1", seconds: 42, silent: false } : null, pending: state.pending };
       if (command === "recording_progress") return state.progress && { name: "Lecture", moduleId: "m1", state: state.progress, percent: state.percent, lines: state.lines };
       if (command === "recording_transcript") return state.transcript;
+      if (command === "recording_view") return state.view;
+      if (command === "recording_set_view") { state.view = args.view; return null; }
+      if (command === "recording_cut") { state.cut.push(args); return null; }
       if (command === "recording_take_saved") return state.saved.splice(0);
       if (command === "recording_retry") { state.retried.push(args.documentId); state.progress = "transcribing"; return null; }
       if (command === "resolve_card_image") return "data:audio/mp4;base64,AAAA";
@@ -35,7 +39,7 @@ test("a lecture is followed live, saved beside its note and reports its transcri
     // Like the app, data commands reach only the core: the recorder's own are not among them.
     const route = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args, options) =>
-      command === "core" && args.command.startsWith("recording_") && args.command !== "recording_transcript"
+      command === "core" && args.command.startsWith("recording_") && !["recording_transcript", "recording_view", "recording_set_view"].includes(args.command)
         ? null : route(command, args, options);
   });
   const origin = `http://localhost:${server.httpServer.address().port}`;
@@ -130,5 +134,63 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   await page.getByRole("button", { name: "Open beside note" }).click();
   await page.waitForURL(`${origin}/m1`);
   await pane.getByText("The finished text.").waitFor();
+
+  // With voices told apart: filter them, and delete a selection of lines.
+  await page.evaluate(() => {
+    const line = (t, voice, text) => ({ t: t * 1000, end: t * 1000 + 900, voice, text });
+    state.pending = [];
+    state.transcript = { chats: [[1700, 4200]], lines: [line(0, 0, "Prices fall."), line(2, 1, "Party on Friday?"), line(3, 2, "Maybe."),
+      line(6, 0, "Costs matter."), line(8, 1, "Why is that?"), line(9, 0, "Because of entry.")] };
+  });
+  // Voices arrive after the transcript, so the pane reads it again.
+  await pane.getByText("Party on Friday?").waitFor();
+  const words = () => pane.locator("[data-words]").allTextContents();
+  await pane.getByRole("switch", { name: "Lecturer only" }).click();
+  await pane.getByText("Chat hidden, 3 s").waitFor();
+  assert.deepEqual(await words(), ["Prices fall.", "Costs matter.", "Because of entry."]);
+  await pane.getByText("1 line hidden").waitFor();
+  // Copying takes only what is shown, and no times.
+  const copied = await pane.locator("[data-transcript]").evaluate(node => {
+    getSelection().selectAllChildren(node);
+    return getSelection().toString();
+  });
+  assert.ok(copied.includes("Costs matter.") && !copied.includes("Party") && !copied.includes("Why") && !copied.includes("0:06"), copied);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await pane.getByText("Chat hidden, 3 s").click();
+  await pane.getByText("Party on Friday?").waitFor();
+  await pane.getByRole("switch", { name: "Lecturer only" }).click();
+  await pane.getByText("Why is that?").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Hide this voice" }).click();
+  assert.deepEqual(await words(), ["Prices fall.", "Maybe.", "Costs matter.", "Because of entry."]);
+  await pane.getByRole("button", { name: "Show everything" }).click();
+  assert.equal((await words()).length, 6);
+
+  // Dragged across two lines, the menu deletes both after confirming.
+  const drag = async () => {
+    const from = await pane.getByText("Costs matter.").boundingBox();
+    const to = await pane.getByText("Why is that?").boundingBox();
+    await page.mouse.move(from.x + 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 40, to.y + to.height / 2, { steps: 8 });
+    await page.mouse.up();
+  };
+  await drag();
+  // Right-clicked on the selected words themselves.
+  await pane.getByText("Why is that?").click({ button: "right", position: { x: 20, y: 8 } });
+  await page.getByRole("menuitem", { name: "Delete these lines" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "detached" });
+  // The line's own menu button keeps the selection too.
+  await drag();
+  await pane.locator("[data-line]", { hasText: "Why is that?" }).hover();
+  await pane.locator("[data-line]", { hasText: "Why is that?" }).getByRole("button", { name: "Line options" }).click();
+  await page.getByRole("menuitem", { name: "Delete these lines" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Delete 0:05 to 0:09?").waitFor();
+  await dialog.getByText("The lecturer is speaking in this part.").waitFor();
+  assert.deepEqual(await page.evaluate(() => state.cut), []);
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => state.cut), [{ documentId: "live", ranges: [[5700, 9000]], cuts: [] }]);
   await page.close();
 });
