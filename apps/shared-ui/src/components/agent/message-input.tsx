@@ -35,7 +35,7 @@ export function MessageInput({ ref, moduleId, onSubmit, onEmpty }: { ref: Ref<Me
     content: draft,
     onUpdate: ({ editor }) => chat.setState(state => ({ ...state, draft: editor.isEmpty ? undefined : editor.getJSON() })),
     editorProps: {
-      attributes: { role: "textbox", "aria-label": "Message", "aria-multiline": "true", "data-slot": "input-group-control", class: "max-h-48 min-h-14 overflow-y-auto px-3 pt-3 pb-1 text-sm whitespace-pre-wrap wrap-break-word outline-none" },
+      attributes: { role: "textbox", "aria-label": "Message", "aria-multiline": "true", "data-slot": "input-group-control", class: "message-input max-h-48 overflow-y-auto text-sm whitespace-pre-wrap wrap-break-word outline-none" },
       handleDOMEvents: {
         keyup: (view, event) => { if (event.key === "Tab") view.dom.dataset.tabbed = ""; return false; },
         blur: view => { delete view.dom.dataset.tabbed; return false; },

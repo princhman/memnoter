@@ -291,6 +291,8 @@ test("@ in the message box works as in a note and stays readable", async () => {
     await tab(page, "Chat").click();
     const chat = page.getByRole("complementary", { name: "Agent chat" });
     const message = chat.getByRole("textbox", { name: "Message" });
+    // The box is an editor, but not laid out like a note.
+    assert.equal((await message.boundingBox()).height, 56);
     await message.pressSequentially("Compare @Other");
     const list = page.getByRole("option", { name: /^Other/ }).first();
     await list.waitFor();
