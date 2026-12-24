@@ -5,10 +5,10 @@ import type { DocxEditorRef } from "@stll/folio-react";
 import { BookMarked, Quote } from "lucide-react";
 import { toast } from "sonner";
 import { ReferencePicker } from "@/components/reference-picker";
-import { listReferences, useReferencesEnabled } from "@/lib/reference-adapter";
+import { citationStyle, listReferences, useReferencesEnabled } from "@/lib/reference-adapter";
 import { readWordSources } from "@/lib/word-bibliography";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { citedWorks, hasWordBibliography, insertWordBibliography, insertWordCitation } from "./citations";
+import { citedWorks, hasWordBibliography, insertWordBibliography, insertWordCitation, type CitedWorks } from "./citations";
 import { MenuItem } from "./toolbar/shared";
 
 /** What the citation tools need from the open document. */
@@ -31,10 +31,14 @@ export function useWordReferenceActions(editor: RefObject<DocxEditorRef | null>)
   };
   if (!context?.moduleId || !enabled) return null;
   const moduleId = context.moduleId;
-  const bibliography = async () => {
+  const works = async (): Promise<CitedWorks> => {
     const bytes = context.sourceBytes();
     const [references, sources] = await Promise.all([listReferences(context.moduleId), bytes ? readWordSources(bytes).catch(() => new Map()) : new Map()]);
-    if (!insertWordBibliography(editor.current, citedWorks(editor.current, references, sources))) toast.error("Could not insert the bibliography");
+    return { style: citationStyle(), references, sources, cited: citedWorks(editor.current, references, sources) };
+  };
+  const bibliography = async () => {
+    if (!insertWordBibliography(editor.current, await works())) toast.error("Could not insert the bibliography");
+    else context.onCited();
   };
   return {
     items: (disabled: boolean) => <>
@@ -44,13 +48,14 @@ export function useWordReferenceActions(editor: RefObject<DocxEditorRef | null>)
         caret.current = view ? { view, from: view.state.selection.from, to: view.state.selection.to } : null;
         setPicking(true);
       }} disabled={disabled} />
-      <MenuItem label={hasWordBibliography(editor.current) ? "Update bibliography" : "Bibliography"} icon={BookMarked} action={() => { void bibliography(); }} disabled={disabled} />
+      <MenuItem label={hasWordBibliography(editor.current) ? "Update citations and bibliography" : "Bibliography"} icon={BookMarked} action={() => { void bibliography(); }} disabled={disabled} />
     </>,
     dialog: picking && <ReferencePicker moduleId={moduleId} onClose={() => { setPicking(false); restoreCaret(); }}
-      onInsert={picked => {
+      onInsert={async picked => {
         setPicking(false);
+        const cited = await works();
         restoreCaret();
-        if (insertWordCitation(editor.current, picked)) context.onCited();
+        if (insertWordCitation(editor.current, picked, cited)) context.onCited();
         else toast.error("Could not insert the citation");
       }} />,
   };

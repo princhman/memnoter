@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import type { CslItem, CslName, ModuleReference } from "./reference-adapter";
+import type { CitationStyle, CslItem, CslName, ModuleReference } from "./reference-adapter";
 
 // Word keeps its sources in a customXml part with the bibliography schema
 // (ECMA-376 Part 1, §22.6). CITATION and BIBLIOGRAPHY fields name sources by
@@ -130,7 +130,31 @@ export async function readWordSources(bytes: ArrayBuffer | Uint8Array) {
  * package's sources lack, creating the sources part when there is none. Word's
  * own sources stay as they are. Returns the input when nothing is missing.
  */
-export async function withWordSources(bytes: ArrayBuffer, references: ModuleReference[]): Promise<ArrayBuffer> {
+/**
+ * Word's own bibliography style for each citation style, as Word writes it on
+ * b:Sources. Word has no Vancouver style, so that leaves Word's choice alone.
+ */
+const WORD_STYLES: Partial<Record<CitationStyle, { file: string; name: string; version: string }>> = {
+  apa: { file: "\\APASixthEditionOfficeOnline.xsl", name: "APA", version: "6" },
+  mla: { file: "\\MLASeventhEditionOfficeOnline.xsl", name: "MLA", version: "7" },
+  chicago: { file: "\\Chicago.xsl", name: "Chicago", version: "16" },
+  harvard: { file: "\\HarvardAnglia2008OfficeOnline.xsl", name: "Harvard - Anglia", version: "2008" },
+  ieee: { file: "\\IEEE2006OfficeOnline.xsl", name: "IEEE", version: "2006" },
+};
+function withWordStyle(xml: string, style: CitationStyle) {
+  const word = WORD_STYLES[style];
+  if (!word) return xml;
+  return xml.replace(/<(b:)?Sources\b[^>]*?(\/?)>/, (tag, prefix: string | undefined, selfClosing: string) => {
+    let attributes = tag.slice(`<${prefix ?? ""}Sources`.length, tag.length - 1 - selfClosing.length);
+    for (const [name, value] of [["SelectedStyle", word.file], ["StyleName", word.name], ["Version", word.version]]) {
+      const pattern = new RegExp(`\\s${name}="[^"]*"`);
+      attributes = pattern.test(attributes) ? attributes.replace(pattern, ` ${name}="${escape(value)}"`) : ` ${name}="${escape(value)}"${attributes}`;
+    }
+    return `<${prefix ?? ""}Sources${attributes}${selfClosing}>`;
+  });
+}
+
+export async function withWordSources(bytes: ArrayBuffer, references: ModuleReference[], style: CitationStyle = "apa"): Promise<ArrayBuffer> {
   if (!references.length) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   const documentXml = await zip.file("word/document.xml")?.async("string");
@@ -144,17 +168,18 @@ export async function withWordSources(bytes: ArrayBuffer, references: ModuleRefe
   const added = references.map(reference => ({ tag: wordTag(reference.citationKey), csl: reference.csl }))
     .filter(({ tag }, index, all) => cited.has(tag) && !present.has(tag) && all.findIndex(other => other.tag === tag) === index)
     .map(({ tag, csl }) => wordSource(tag, csl)).join("");
-  if (!added) return bytes;
+  const styled = part && withWordStyle(part.xml, style);
+  if (!added && (!part || styled === part.xml)) return bytes;
   if (part) {
     const closing = part.xml.lastIndexOf("</b:Sources>") >= 0 ? "</b:Sources>" : "</Sources>";
     const at = part.xml.lastIndexOf(closing);
-    const xml = /<b:Sources[^>]*\/>/.test(part.xml) ? part.xml.replace(/<b:Sources([^>]*)\/>/, `<b:Sources$1>${added}</b:Sources>`)
+    const xml = !added ? part.xml : /<b:Sources[^>]*\/>/.test(part.xml) ? part.xml.replace(/<b:Sources([^>]*)\/>/, `<b:Sources$1>${added}</b:Sources>`)
       : part.xml.slice(0, at) + added + part.xml.slice(at);
-    zip.file(part.name, xml);
+    zip.file(part.name, withWordStyle(xml, style));
   } else {
     let index = 1;
     while (zip.file(`customXml/item${index}.xml`) || zip.file(`customXml/itemProps${index}.xml`)) index++;
-    zip.file(`customXml/item${index}.xml`, `<?xml version="1.0" standalone="yes"?>\n<b:Sources SelectedStyle="\\APASixthEditionOfficeOnline.xsl" StyleName="APA" Version="6" xmlns:b="${BIBLIOGRAPHY_NS}" xmlns="${BIBLIOGRAPHY_NS}">${added}</b:Sources>`);
+    zip.file(`customXml/item${index}.xml`, withWordStyle(`<?xml version="1.0" standalone="yes"?>\n<b:Sources SelectedStyle="\\APASixthEditionOfficeOnline.xsl" StyleName="APA" Version="6" xmlns:b="${BIBLIOGRAPHY_NS}" xmlns="${BIBLIOGRAPHY_NS}">${added}</b:Sources>`, style));
     zip.file(`customXml/itemProps${index}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<ds:datastoreItem ds:itemID="${guid(`memnoter-sources-${index}`)}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="${BIBLIOGRAPHY_NS}"/></ds:schemaRefs></ds:datastoreItem>`);
     zip.file(`customXml/_rels/item${index}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${CUSTOM_XML_PROPS_REL}" Target="itemProps${index}.xml"/></Relationships>`);
     const types = await zip.file("[Content_Types].xml")?.async("string");

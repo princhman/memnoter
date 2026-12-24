@@ -53,7 +53,7 @@ test('Word citations insert through the app and save as Word fields with sources
   await page.locator('.layout-page').getByText('(Lee & Park, 2019; Nguyen, 2021)').waitFor();
 
   await page.getByRole('button', { name: 'Insert', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Update bibliography' }).click();
+  await page.getByRole('menuitem', { name: 'Update citations and bibliography' }).click();
   await page.locator('.layout-page').getByText(/^Nguyen, A\. \(2021\)\. Retrieval Practice\. MIT Press\.$/).waitFor();
   await page.locator('.layout-page').getByText(/^Smith, J\. \(2020\)\. Memory and Learning\./).waitFor();
   await page.getByRole('menu').waitFor({ state: 'detached' });

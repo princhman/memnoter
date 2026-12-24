@@ -39,6 +39,12 @@ test('saving adds the sources our citations name and keeps Word\'s own', async (
   assert.deepEqual([...sources.keys()], ['Smi20', 'lee2019']);
   assert.equal(sources.get('lee2019')['container-title'], 'Memory');
   assert.equal(await withWordSources(once, [lee]), once, 'a second save adds nothing');
+
+  const sourcesXml = async bytes => (await JSZip.loadAsync(bytes)).file('customXml/item1.xml').async('string');
+  const ieee = await withWordSources(once, [lee], 'ieee');
+  assert.match(await sourcesXml(ieee), /<b:Sources SelectedStyle="\\IEEE2006OfficeOnline\.xsl" StyleName="IEEE" Version="2006" xmlns:b=/, "Word's style follows the chosen one");
+  assert.equal(await withWordSources(ieee, [lee], 'ieee'), ieee, 'a matching style is left alone');
+  assert.equal(await withWordSources(ieee, [lee], 'vancouver'), ieee, 'Word has no Vancouver, so its style stays');
 });
 
 test('a package without sources gets a bibliography part Word can find', async () => {

@@ -25,7 +25,7 @@ import { Input } from "@/components/ui/input";
 import { wordCaptionFields } from "@/lib/word-caption-fields";
 import { updateTableOfContents } from "./table-of-contents";
 import { WordReferencesContext, type WordReferences } from "./references-menu";
-import { listReferences } from "@/lib/reference-adapter";
+import { citationStyle, listReferences } from "@/lib/reference-adapter";
 import { withWordSources } from "@/lib/word-bibliography";
 import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
@@ -140,7 +140,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   const cited = useRef(false);
   const withSources = useCallback(async (bytes: ArrayBuffer | null) => {
     if (!bytes || !cited.current) return bytes;
-    try { return await withWordSources(bytes, await listReferences(doc.moduleId)); }
+    try { return await withWordSources(bytes, await listReferences(doc.moduleId), citationStyle()); }
     catch { return bytes; }
   }, [doc.moduleId]);
   const serializer = useCallback(async (mode: "background" | "immediate") => {

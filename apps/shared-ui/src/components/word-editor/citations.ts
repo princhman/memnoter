@@ -1,7 +1,7 @@
 import type { DocxEditorRef } from "@stll/folio-react";
 import type { BlockContent, Paragraph, ParagraphContent } from "@stll/folio-core/types/document";
 import { visitInlineContentSlots } from "@stll/folio-core/docx/paragraphTraversal";
-import { formatBibliography, formatCitation, type CslItem, type ModuleReference } from "@/lib/reference-adapter";
+import { formatBibliography, formatCitation, type CitationStyle, type CslItem, type ModuleReference } from "@/lib/reference-adapter";
 import { citationInstruction, citationTags, wordTag } from "@/lib/word-bibliography";
 
 // Word's own shapes: a citation is a CITATION field inside a content control
@@ -34,11 +34,11 @@ export function citedTags(instance: DocxEditorRef | null) {
 }
 
 /** Inserts one citation for the picked references at the caret, as Word writes it. */
-export function insertWordCitation(instance: DocxEditorRef | null, picked: ModuleReference[]) {
+export function insertWordCitation(instance: DocxEditorRef | null, picked: ModuleReference[], works: CitedWorks) {
   const engine = instance?.getEditor();
   if (!instance || !engine || !picked.length) return false;
   const instruction = citationInstruction(picked.map(reference => wordTag(reference.citationKey)));
-  const displayText = formatCitation(picked.map(reference => reference.csl));
+  const displayText = formatCitation(picked.map(reference => reference.csl), works.style, works.cited);
   // Folio places a simple field at the caret; it is then given Word's own
   // citation control, which keeps Word's "Edit Citation" menu on it.
   if (!instance.insertField({ instruction, displayText })) return false;
@@ -53,8 +53,58 @@ export function insertWordCitation(instance: DocxEditorRef | null, picked: Modul
       fieldResult: item.content.length ? item.content.filter(child => child.type === "run") : [{ type: "run", content: [{ type: "text", text: displayText }] }] }],
   } as ParagraphContent);
   engine.applyCanonicalOperations([{ type: "replaceInline", story: "main", blockId: target.paraId, expected: target.content, content }]);
+  // A numeric style renumbers the citations after one placed before them.
+  refreshWordCitations(instance, { ...works, cited: [] });
   instance.focus();
   return true;
+}
+
+/** What citation text is made from: the chosen style, Word's sources and the module's references. */
+export type CitedWorks = { style: CitationStyle; references: ModuleReference[]; sources: Map<string, CslItem>; cited: CslItem[] };
+const resolveTag = (works: Pick<CitedWorks, "references" | "sources">, tag: string) =>
+  works.references.find(reference => wordTag(reference.citationKey) === tag)?.csl ?? works.sources.get(tag);
+const fieldText = (runs: readonly ParagraphContent[]) => runs.map(run => run.type === "run" ? run.content.map(item => item.type === "text" ? item.text : "").join("") : "").join("");
+
+/**
+ * Rewrites the shown text of every citation in the chosen style, numbered by
+ * first appearance, as Word's "Update Citations and Bibliography" does. All
+ * changes go in one step. Citations of unknown sources keep their text.
+ */
+export function refreshWordCitations(instance: DocxEditorRef | null, works: CitedWorks) {
+  const engine = instance?.getEditor();
+  if (!instance || !engine) return false;
+  const cited = citedTags(instance).map(tag => resolveTag(works, tag)).filter((item): item is CslItem => !!item);
+  const text = (instruction: string) => {
+    const items = citationTags(instruction).map(tag => resolveTag(works, tag));
+    return items.length && items.every(Boolean) ? formatCitation(items as CslItem[], works.style, cited) : null;
+  };
+  const result = (runs: readonly ParagraphContent[], value: string) => {
+    const first = runs.find(run => run.type === "run");
+    return [{ ...(first ?? { type: "run" }), content: [{ type: "text", text: value }] }] as ParagraphContent[];
+  };
+  const operations: Operation[] = [];
+  walkParagraphs(documentOf(instance)?.package.document.content ?? [], paragraph => {
+    let changed = false;
+    const content = paragraph.content.map(item => {
+      if (item.type === "simpleField") {
+        const value = text(item.instruction);
+        if (value === null || value === fieldText(item.content)) return item;
+        changed = true;
+        return { ...item, content: result(item.content, value) } as ParagraphContent;
+      }
+      if (item.type !== "inlineSdt" || !preservedXml(item.properties).includes("<w:citation/>")) return item;
+      const inner = item.content.map(child => {
+        if (child.type !== "complexField") return child;
+        const value = text(child.instruction);
+        if (value === null || value === fieldText(child.fieldResult)) return child;
+        changed = true;
+        return { ...child, fieldResult: result(child.fieldResult, value) };
+      });
+      return changed ? { ...item, content: inner } as ParagraphContent : item;
+    });
+    if (changed && paragraph.paraId) operations.push({ type: "replaceInline", story: "main", blockId: paragraph.paraId, expected: paragraph.content, content } as Operation);
+  });
+  return !operations.length || engine.applyCanonicalOperations(operations);
 }
 
 function freshParaIds(instance: DocxEditorRef) {
@@ -100,11 +150,12 @@ function findBibliography(blocks: readonly BlockContent[]): Extract<BlockContent
 export const hasWordBibliography = (instance: DocxEditorRef | null) => !!findBibliography(documentOf(instance)?.package.document.content ?? []);
 
 /** Inserts a bibliography after the caret paragraph, or refreshes the existing one. */
-export function insertWordBibliography(instance: DocxEditorRef | null, works: CslItem[]) {
+export function insertWordBibliography(instance: DocxEditorRef | null, works: CitedWorks) {
   const engine = instance?.getEditor();
   const state = engine?.getState();
   if (!instance || !engine || !state) return false;
-  const entries = formatBibliography(works);
+  refreshWordCitations(instance, works);
+  const entries = formatBibliography(citedWorks(instance, works.references, works.sources), works.style);
   const existing = findBibliography(documentOf(instance)?.package.document.content ?? []);
   const id = freshParaIds(instance);
   const paragraphs = bibliographyParagraphs(id, entries);

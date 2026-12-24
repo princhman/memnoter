@@ -3,12 +3,18 @@ import { call } from "@/lib/backend";
 import { appStore } from "@/lib/store";
 import type { CslItem } from "@/lib/references/index.ts";
 import type { ReferenceLibrary } from "@/lib/references/library";
+import type { CitationStyle } from "./reference-format";
 
 // What the Word, slide and LaTeX editors need from the module's references.
 export type { CslItem, CslName } from "@/lib/references/index.ts";
 export type ModuleReference = { id: string; citationKey: string; csl: CslItem };
 
 export function useReferencesEnabled() { return useSelector(appStore, state => state.references); }
+
+// The style picked in Settings → References (feat/references-polish), APA until then.
+const styleOf = (state: object): CitationStyle => (state as { citationStyle?: CitationStyle }).citationStyle ?? "apa";
+export const citationStyle = () => styleOf(appStore.state);
+export function useCitationStyle() { return useSelector(appStore, styleOf); }
 
 export async function listReferences(moduleId: string | null): Promise<ModuleReference[]> {
   if (!moduleId) return [];
@@ -18,4 +24,4 @@ export async function listReferences(moduleId: string | null): Promise<ModuleRef
   } catch { return []; }
 }
 
-export { citationLabel, formatBibliography, formatCitation, issuedYear } from "./reference-format";
+export { citationLabel, formatBibliography, formatCitation, isNumericStyle, issuedYear, type CitationStyle } from "./reference-format";
