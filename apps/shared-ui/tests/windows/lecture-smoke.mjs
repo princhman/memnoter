@@ -18,6 +18,7 @@ if (!executable || !existsSync(executable)) throw new Error(`No app at ${executa
 const data = join(process.env.APPDATA, IDENTIFIER), webview = join(process.env.LOCALAPPDATA, IDENTIFIER);
 if (existsSync(data) || existsSync(webview)) throw new Error(`Start clean: remove ${data} and ${webview}`);
 mkdirSync(output, { recursive: true });
+cpSync(speech, join(output, 'speech.wav'));
 const models = join(data, 'models');
 if (cache && existsSync(cache)) cpSync(cache, models, { recursive: true });
 // 16-bit 16 kHz mono.
@@ -111,8 +112,13 @@ try {
   });
   await shot('transcript');
   await only.click();
-  const chat = pane.getByText(/Chat hidden/);
-  await chat.waitFor();
+  // The speaker model can hear one conversation as several chats, so this
+  // counts them and deletes one.
+  const chats = pane.getByRole('button', { name: /Chat hidden/ });
+  await chats.first().waitFor();
+  const found = await chats.count();
+  const chat = chats.nth(0);
+  const chatSeconds = Number(/Chat hidden, (\d+) s/.exec(await chat.innerText())[1]);
   await shot('lecturer-only');
 
   const length = () => pane.locator('audio').evaluate(audio => audio.duration);
@@ -127,12 +133,12 @@ try {
   await shot('delete-confirmation');
   await timed('deleteChat', async () => {
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
-    await chat.waitFor({ state: 'detached', timeout: 120000 });
-    await page.waitForFunction(before => document.querySelector('[data-recording] audio').duration < before - 5, before, { timeout: 60000 });
+    await page.waitForFunction(([before, cut]) => document.querySelector('[data-recording] audio').duration < before - cut + 1, [before, chatSeconds], { timeout: 120000 });
   });
   await shot('deleted');
-  assert.ok(await length() > 10, 'the rest of the lecture is kept');
-  Object.assign(timings, { audioBeforeDelete: before, audioAfterDelete: await length() });
+  Object.assign(timings, { chats: found, deletedChatSeconds: chatSeconds, audioBeforeDelete: before, audioAfterDelete: await length() });
+  assert.ok(Math.abs(before - await length() - chatSeconds) < 2, 'only that chat is cut from the audio');
+  await page.waitForFunction(left => [...document.querySelectorAll('[data-recording] button')].filter(button => button.textContent.includes('Chat hidden')).length === left, found - 1);
 
   // Killed while recording, then started again.
   const [first] = await recordings();
