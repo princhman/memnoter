@@ -41,6 +41,8 @@ export function latexApp() {
     if(command==='plugin:event|unlisten'){const listener=eventListeners.get(args.eventId);if(listener)window.__TAURI_INTERNALS__.unregisterCallback(listener.handler);eventListeners.delete(args.eventId);return;}
     if (command.startsWith('plugin:')) return 1;
     if (command === 'modules') return [{ id: 'module', name: 'Research' }];
+    if (command === 'save_file') { const id = crypto.randomUUID(); (window.assets ??= {})[id] = args.bytes; return { id, path: id, file_type: args.mimeType }; }
+    if (command === 'read_file' && window.assets?.[args.fileId]) return { bytes: window.assets[args.fileId] };
     if (command === 'list_documents') return structuredClone(state.records).map(record => ({...record, ...(state.listReceipt ? {contentId:state.listReceipt} : {}), ...(state.metadataName ? {name:state.metadataName} : {})}));
     if (command === 'add_document_bytes') {
       const record = { id: 'latex-' + state.records.length, moduleId: args.moduleId, moduleName: 'Research', kind: 'latex', name: args.name, size: args.bytes.length, pageCount: null, createdAt: 1, available: true, contentId: 'v0' };

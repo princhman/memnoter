@@ -3,7 +3,7 @@ import { wordKeys } from "../shortcuts";
 import {
   ArrowDownToLine, BookOpenText, CalendarDays, Subtitles, Columns2, Columns3, File, FilePlus,
   Files, FileText, Hash, Image, Link, ListTree, Maximize2, MessageSquare, Minimize2, Minus,
-  Omega, PanelBottom, PanelTop, RectangleHorizontal, RectangleVertical, RefreshCw,
+  Omega, PanelBottom, Pencil, PanelTop, RectangleHorizontal, RectangleVertical, RefreshCw,
   RotateCw, Scan, SeparatorHorizontal, Settings2, Split, Table2, type LucideIcon,
 } from "lucide-react";
 import { TableGrid } from "./pickers";
@@ -37,6 +37,7 @@ export function InsertLayoutMenus({
   narrow,
   onLink,
   onImage,
+  onDrawing,
   onCaption,
 }: Pick<WordControlsProps, "editor" | "disabled" | "onComment"> & {
   run: (command: Command) => void;
@@ -44,6 +45,7 @@ export function InsertLayoutMenus({
   narrow: boolean;
   onLink: () => void;
   onImage: () => void;
+  onDrawing?: () => void;
   onCaption: () => void;
   scope: "all" | "section";
   setScope: (scope: "all" | "section") => void;
@@ -123,11 +125,13 @@ export function InsertLayoutMenus({
         {collapsed && <>
           {item("Link", Link, onLink, wordKeys.link)}
           {item("Image", Image, onImage, wordKeys.image)}
+          {onDrawing && item("Drawing", Pencil, onDrawing)}
           <SubMenu label="Table" icon={Table2}>
             <div className="p-2"><TableGrid insert={(rows, columns) => run(commands.insertTable(rows,columns))} /></div>
           </SubMenu>
           <DropdownMenuSeparator />
         </>}
+        {!collapsed && onDrawing && <>{item("Drawing", Pencil, onDrawing)}<DropdownMenuSeparator /></>}
         {narrow && <><SubMenu label="Page" icon={File}>{pageItems}</SubMenu><DropdownMenuSeparator /></>}
         {item("Page break", SeparatorHorizontal, () => run(commands.insertPageBreak), wordKeys.pageBreak)}
         <SubMenu label="Section break" icon={Split}>

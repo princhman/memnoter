@@ -1,4 +1,5 @@
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
+import { useDrawPicture } from "@/components/document-drawing";
 import { isNativeHost } from "@/lib/backend";
 import { DocumentZoom } from "../document-zoom";
 import { createPortal } from "react-dom";
@@ -54,6 +55,7 @@ function download(name: string, content: BlobPart) {
 }
 export default function LatexEditor({ project, documentId, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside }: { project: LatexProject; documentId?: string; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
+  const draw = useDrawPicture();
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
   useLayoutEffect(() => setName(initialName.replace(/\.tex$/i, "")), [initialName]);
@@ -423,6 +425,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
         <ToolButton disabled={!canFormat} label="Bullet list" hint={hint("list.bullet")} onClick={() => insert(list)}><List /></ToolButton>
         <Menu disabled={!canFormat} label="Insert" chevron={!compact} icon={<Plus />}>
           {inserts.map(([label, value, Icon]) => <DropdownMenuItem key={label} onClick={() => insert(value)}><Icon />{label}</DropdownMenuItem>)}
+          {draw && <DropdownMenuItem onClick={() => { void draw().then(file => { if (file) void addFiles([file], true); }); }}><Pencil />Drawing</DropdownMenuItem>}
         </Menu>
       </div>
     </div>}

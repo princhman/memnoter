@@ -1,4 +1,5 @@
 import { ArrowLeft } from "lucide-react";
+import { DocumentModuleContext } from "@/components/document-drawing";
 import { ToolButton } from "@/components/ui/tool-button";
 import { documentDownloadName } from "@/lib/document-kinds";
 import { queryClient } from "@/lib/query-client";
@@ -108,6 +109,6 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
   }
   return <>
     {snapshot.error && <p role="alert" className="shrink-0 px-3 py-1 text-sm text-destructive [overflow-wrap:anywhere]">{snapshot.error}</p>}
-    <LatexEditor key={model.loaded.revision} documentId={doc.id} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onRename={async name => { await renameDocument({ id: doc.id, name: documentDownloadName(name, "latex") }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} />
+    <DocumentModuleContext value={doc.moduleId}><LatexEditor key={model.loaded.revision} documentId={doc.id} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onRename={async name => { await renameDocument({ id: doc.id, name: documentDownloadName(name, "latex") }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} /></DocumentModuleContext>
   </>;
 }

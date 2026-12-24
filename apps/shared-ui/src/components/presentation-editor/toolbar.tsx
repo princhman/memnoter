@@ -1,6 +1,7 @@
 import { DocumentZoom } from "../document-zoom";
 import { toast } from "sonner";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useDrawPicture } from "@/components/document-drawing";
 import { slideThemeFonts } from "@pptx-editor.dev/core/editor";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
@@ -123,6 +124,18 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   const disabled = state.mode === "view" || state.status !== "ready";
   const run = (command: EditorCommand) => { editor.exec(command); editor.focus(); };
   const file = useRef<HTMLInputElement>(null);
+  const draw = useDrawPicture();
+  const insertPicture = async (image: File) => {
+    const handle = JSON.stringify(editor.getDocumentHandle()), slide = editor.snapshot().currentSlide;
+    try {
+      const bytes = new Uint8Array(await image.arrayBuffer());
+      const bitmap = await createImageBitmap(image);
+      try {
+        if (handle !== JSON.stringify(editor.getDocumentHandle()) || slide !== editor.snapshot().currentSlide) return;
+        run({ type: "insertImage", bytes, mime: image.type, width: bitmap.width, height: bitmap.height });
+      } finally { bitmap.close(); }
+    } catch { toast.error("This picture could not be opened."); }
+  };
   const newSlideGroup = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -168,6 +181,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
     <ToolButton label="Text box" hint={presentationHint("textBox")} disabled={disabled || !editor.can({ type: "insertTextBox" }).ok}
       onMouseDown={event => event.preventDefault()} onClick={() => { close?.(); run({ type: "insertTextBox" }); }}><Type /></ToolButton>
     <ToolButton label="Image" hint={presentationHint("image")} disabled={disabled} onClick={() => { close?.(); file.current?.click(); }}><ImagePlus /></ToolButton>
+    {draw && <ToolButton label="Drawing" disabled={disabled} onClick={() => { close?.(); void draw().then(image => { if (image) void insertPicture(image); }); }}><Pencil /></ToolButton>}
   </>;
   const layouts = <LayoutMenu editor={editor} insert anchor={narrow ? undefined : newSlideGroup.current} />;
   const listOptions = <Menu triggerClassName="h-7 w-4" label="Bulleted list options" icon={<ChevronDown className="size-3" />} disabled={disabled}><TextListItems editor={editor} /></Menu>;
@@ -198,15 +212,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
         <input ref={file} hidden type="file" accept="image/*" onChange={async event => {
           const image = event.target.files?.[0]; if (!image) return;
           event.target.value = "";
-          const handle = JSON.stringify(editor.getDocumentHandle()), slide = editor.snapshot().currentSlide;
-          try {
-            const bytes = new Uint8Array(await image.arrayBuffer());
-            const bitmap = await createImageBitmap(image);
-            try {
-              if (handle !== JSON.stringify(editor.getDocumentHandle()) || slide !== editor.snapshot().currentSlide) return;
-              run({ type: "insertImage", bytes, mime: image.type, width: bitmap.width, height: bitmap.height });
-            } finally { bitmap.close(); }
-          } catch { toast.error("This picture could not be opened."); }
+          await insertPicture(image);
         }} />
         <Menu label="Shape" icon={<Shapes />} hint={presentationHint("shape")} disabled={disabled}><ShapeMenuItems /></Menu><span title={presentationHint("table")}><TablePicker disabled={disabled} icon={<Table2 className="size-4" />} insert={(rows, cols) => run({ type: "insertTable", rows, cols })} /></span>
       </div>

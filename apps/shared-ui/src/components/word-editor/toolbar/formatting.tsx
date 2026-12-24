@@ -55,6 +55,7 @@ import { WordContextMenu } from "../context-menu";
 import { WordLinkMenu } from "../link-menu";
 import { ContextTools } from "./context-tools";
 import { insertImageFiles } from "../insert-image";
+import { useDrawPicture } from "@/components/document-drawing";
 import { captureSymbolTarget } from "../story-edit";
 import { ImageDescriptionDialog } from "./image-description";
 import { ImageSizeDialog } from "./image-size";
@@ -158,6 +159,19 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
   const replacingImage = useRef(false);
   const imageTarget = useRef<ReturnType<typeof selectedImage>>(null);
   const openImage = () => { replacingImage.current = false; imageTarget.current = null; imageInput.current?.click(); };
+  const draw = useDrawPicture();
+  // The drawing sheet takes focus; the picture goes where the caret was.
+  const openDrawing = draw ? async () => {
+    const view = editor.current?.getEditorRef()?.getActiveView();
+    if (!view) return;
+    const { from, to } = view.state.selection;
+    const file = await draw();
+    if (!file || view.isDestroyed) return;
+    const size = view.state.doc.content.size;
+    view.focus();
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Math.min(from, size), Math.min(to, size))));
+    await insertImageFiles(view, [file]);
+  } : undefined;
   const withImage = (action: "replace" | "image" | "image-size") => {
     imageTarget.current = selectedImage();
     if (!imageTarget.current) { toast.error("Select the image again."); return; }
@@ -410,7 +424,7 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
                   if (next === "symbol") symbolTarget.current = captureSymbolTarget(editor);
                   setDialog(next);
                 }} onCaption={openCaption} scope={sectionScope} setScope={setSectionScope}
-                collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={openImage} />
+                collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={openImage} onDrawing={openDrawing && (() => { void openDrawing(); })} />
               {compactSpacing && <Menu label="More tools" icon={<MoreHorizontal className="size-4" />} chevron={false} disabled={readonly}>
                 {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
                 {compactSize && <SubMenu label="Font size" icon={Type} value={String(size)}>{sizeItems}</SubMenu>}

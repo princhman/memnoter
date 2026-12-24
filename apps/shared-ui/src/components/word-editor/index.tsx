@@ -30,6 +30,7 @@ import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
 import { IS_IOS, IS_MAC } from "@/lib/platform";
 import { WordHistory } from "./toolbar/document-controls";
+import { DocumentModuleContext } from "@/components/document-drawing";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
 const engineMessages = await loadFolioMessages("en");
 const messages = {
@@ -311,7 +312,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   const readError = !state.bytes && !state.downloading ? state.error : null;
   const waiting = !state.bytes && !doc.available && !readError;
   const placeholder = <div className="word-loading" role="status" aria-label="Opening document"><div className="word-loading-page" /></div>;
-  return <IntlProvider locale="en" messages={messages}><div data-word-ios={IS_IOS || undefined} className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
+  return <IntlProvider locale="en" messages={messages}><DocumentModuleContext value={doc.moduleId}><div data-word-ios={IS_IOS || undefined} className="word-editor flex h-full min-h-0 min-w-0 flex-1 flex-col">
     <Chrome store={store} controls={controls} tools={leading} beside={trailing} header={header} fullscreen={fullscreen} title={leading || nativeTools || (fullscreen && IS_IOS && isNativeHost()) ? "" : doc.name} />
     {ready && !owned && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}
     <div className="relative flex min-h-0 min-w-0 flex-1">
@@ -351,7 +352,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
       {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready && !firstPage ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
     </div>
-  </div></IntlProvider>;
+  </div></DocumentModuleContext></IntlProvider>;
 }
 export default WordEditor;
 
