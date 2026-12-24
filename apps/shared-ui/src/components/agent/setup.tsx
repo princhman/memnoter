@@ -3,12 +3,13 @@ import { useSelector } from "@tanstack/react-store";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { AgentId } from "@/lib/agent/settings";
-import { CANCELLED, cancelSetup, checkSetup, setup, setupStep, setupSummary, type Probe } from "@/lib/agent/setup";
+import { CANCELLED, cancelSetup, checkSetup, resumeSetup, setup, setupPercent, setupStep, setupSummary, type Probe } from "@/lib/agent/setup";
 
 /** What is missing, asked while this is on screen and after each set up. */
 export function useProbe(agent: AgentId) {
   const running = useSelector(setup, state => state.running);
   const [checked, setChecked] = useState<{ agent: AgentId; probe?: Probe }>();
+  useEffect(() => { void resumeSetup(); }, []);
   useEffect(() => {
     if (running) return;
     let live = true;
@@ -22,7 +23,7 @@ export function useProbe(agent: AgentId) {
 export function SetupControls({ agent, probe, onSetUp }: { agent: AgentId; probe?: Probe; onSetUp: () => void }): ReactNode {
   const state = useSelector(setup, state => state);
   if (state.running === agent) return <div className="flex flex-col items-start gap-2">
-    <p role="status">{setupStep(agent, state)}</p>
+    <p><span role="status">{setupStep(agent, state)}</span> {setupPercent(state)}</p>
     <Button size="sm" variant="outline" onClick={cancelSetup}>Cancel</Button>
   </div>;
   const failed = state.failed?.agent === agent ? state.failed.text : undefined;

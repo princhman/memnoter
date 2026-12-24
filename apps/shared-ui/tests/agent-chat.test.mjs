@@ -34,7 +34,7 @@ const { answer, chat, chooseAgent, errorMessage, loadModels, newChat, retry, ope
 const { deleteSession } = await import("../src/lib/agent/session.ts");
 const { agentPanel, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
 const { cancelSignIn, checkAccount, sendSignInCode, setSignInRuntime, signIn, startSignIn } = await import("../src/lib/agent/sign-in.ts");
-const { cancelSetup, checkSetup, setSetupRuntime, setup, setupStep, setupSummary, startSetup } = await import("../src/lib/agent/setup.ts");
+const { cancelSetup, checkSetup, resumeSetup, setSetupRuntime, setup, setupPercent, setupStep, setupSummary, startSetup } = await import("../src/lib/agent/setup.ts");
 const { closePanel } = await import("../src/lib/side-panel.ts");
 
 /** The app data folder's chat files, which outlive the app. */
@@ -615,7 +615,8 @@ test("Set up goes on to sign in, then sends the waiting message", async () => {
   await until(() => installs.event);
   installs.event({ type: "step", piece: "node" });
   installs.event({ type: "progress", percent: 40 });
-  assert.equal(setupStep("claude", setup.state), "Downloading Node.js 40%");
+  assert.equal(setupStep("claude", setup.state), "Downloading Node.js");
+  assert.equal(setupPercent(setup.state), "40%");
   installs.finish();
   await until(() => cli.exit);
   assert.equal(chat.state.messages.at(-1).text, "Claude Code is signed out.");
@@ -640,7 +641,7 @@ test("Set up sends the waiting message at once when already signed in", async ()
 test("a failed Set up says why in one sentence and can be tried again", async () => {
   const { agent, cli, installs } = await chatNeedingSetup({ account: "signed-in" });
   for (const [code, text] of [
-    ["offline", "Could not download, so check your connection."],
+    ["offline", "Could not download. Check your connection and try again."],
     ["disk", "There is not enough free disk space."],
     ["damaged", "A download was damaged, so it was not installed."],
     ["blocked", "Your computer blocked the installer."],
@@ -658,6 +659,23 @@ test("a failed Set up says why in one sentence and can be tried again", async ()
   assert.deepEqual(setup.state, {});
   assert.equal(cli.started.length, 0);
   assert.deepEqual(agent.prompts, ["hello"]);
+});
+
+test("a reloaded page shows the set up still running, and can cancel it", async () => {
+  setAgentSettings({ enabled: true, approval: "never", agent: "claude" });
+  let status = { agent: "claude", piece: "node", percent: 40 };
+  const installs = fakeSetup();
+  setSetupRuntime({ ...installs.runtime, status: async () => status, cancel: async () => { status = null; } });
+  const done = resumeSetup(5);
+  await until(() => setup.state.running);
+  assert.deepEqual(setup.state, { running: "claude", piece: "node", percent: 40 });
+  assert.equal(await startSetup("claude"), false);
+  cancelSetup();
+  await done;
+  assert.deepEqual(setup.state, { failed: { agent: "claude", text: "Set up cancelled." } });
+  setup.setState(() => ({}));
+  await resumeSetup(5);
+  assert.deepEqual(setup.state, {});
 });
 
 test("there is one Set up at a time, and Cancel at any step stops it", async () => {

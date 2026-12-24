@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { ArrowUpRight, CircleAlert, FileSearch, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -101,9 +101,11 @@ function Confirmation({ entry }: { entry: ApprovalEntry }) {
   </div>;
 }
 
-function SetUp() {
-  const agent = shownAgent();
-  return <SetupControls agent={agent} probe={useProbe(agent)} onSetUp={() => void setUpAgent(agent)} />;
+/** `ready` is what to offer once nothing is missing any more, as in a saved chat. */
+function SetUp({ ready }: { ready: ReactNode }) {
+  const agent = shownAgent(), probe = useProbe(agent);
+  if (probe?.state === "ready") return ready;
+  return <SetupControls agent={agent} probe={probe} onSetUp={() => void setUpAgent(agent)} />;
 }
 
 function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; again: boolean }) {
@@ -120,7 +122,7 @@ function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; ag
       : <p role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
         <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{entry.text}</span>
       </p>)}
-    {again && (entry.setup ? <SetUp />
+    {again && (entry.setup ? <SetUp ready={tryAgain} />
       : entry.signedOut ? <SignInControls agent={agent} onSignIn={method => void signInAgain(method)}>{!waiting && tryAgain}</SignInControls>
       : tryAgain)}
   </div>;

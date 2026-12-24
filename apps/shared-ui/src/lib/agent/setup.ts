@@ -18,6 +18,8 @@ export type SetupRuntime = {
   probe: (agent: AgentId) => Promise<Probe>;
   /** Rejects with a code from `PROBLEMS`. */
   run: (agent: AgentId, onEvent: (event: SetupEvent) => void) => Promise<void>;
+  /** The set up this window has going, for a page that was reloaded. */
+  status: () => Promise<{ agent: AgentId; piece?: Piece | null; percent?: number | null } | null>;
   cancel: () => Promise<void>;
 };
 
@@ -28,6 +30,7 @@ const tauri: SetupRuntime = {
     events.onmessage = onEvent;
     return invoke("agent_setup", { agent, events });
   },
+  status: () => invoke("agent_setup_status"),
   cancel: () => invoke("agent_setup_cancel"),
 };
 
@@ -49,7 +52,7 @@ export const setup = createStore<SetupState>({});
 export const CANCELLED = "Set up cancelled.";
 
 const PROBLEMS: Record<string, string> = {
-  offline: "Could not download, so check your connection.",
+  offline: "Could not download. Check your connection and try again.",
   disk: "There is not enough free disk space.",
   damaged: "A download was damaged, so it was not installed.",
   blocked: "Your computer blocked the installer.",
@@ -83,6 +86,32 @@ export async function startSetup(agent: AgentId) {
   }
 }
 
+let following = false;
+
+/** Shows a set up that a reload lost track of, with Cancel, until it ends. */
+export async function resumeSetup(every = 500) {
+  if (!agentSettings.state.enabled || setup.state.running || following) return;
+  following = true;
+  try {
+    let status = await runtime.status();
+    if (!status || setup.state.running) return;
+    cancelled = false;
+    const agent = status.agent;
+    while (status?.agent === agent) {
+      const { piece, percent } = status;
+      setup.setState((): SetupState => ({ running: agent, piece: piece ?? undefined, percent: percent ?? undefined }));
+      await new Promise(resolve => setTimeout(resolve, every));
+      status = await runtime.status();
+    }
+    setup.setState((): SetupState => cancelled && agentSettings.state.enabled ? { failed: { agent, text: CANCELLED } } : {});
+  } catch {
+    // The app cannot say; the probe still shows what is missing.
+    if (following && setup.state.running) setup.setState((): SetupState => ({}));
+  } finally {
+    following = false;
+  }
+}
+
 export function cancelSetup() {
   if (!setup.state.running) return;
   cancelled = true;
@@ -95,6 +124,10 @@ export async function checkSetup(agent: AgentId) {
 }
 
 /** What Set up is about to install, and roughly how much that downloads. */
+export function setupPercent({ piece, percent }: SetupState) {
+  return piece === "node" && percent && percent < 100 ? `${percent}%` : undefined;
+}
+
 export function setupSummary(agent: AgentId, probe: Probe) {
   const name = AGENT_NAMES[agent], size = probe.megabytes ?? 0;
   const names = (probe.missing ?? []).map(piece => ({ cli: name, node: "Node.js", connector: `the ${name} connector` })[piece]);
@@ -103,10 +136,11 @@ export function setupSummary(agent: AgentId, probe: Probe) {
   return `Set up installs ${list}. About ${size < 20 ? size : Math.round(size / 10) * 10} MB to download.`;
 }
 
+/** The step's name, without the percentage, which changes too often to be read out. */
 export function setupStep(agent: AgentId, { piece, percent }: SetupState) {
   if (piece === "cli") return `Installing ${AGENT_NAMES[agent]}`;
   if (piece === "connector") return "Installing the connector";
-  if (piece === "node") return percent === 100 ? "Unpacking Node.js" : `Downloading Node.js${percent ? ` ${percent}%` : ""}`;
+  if (piece === "node") return percent === 100 ? "Unpacking Node.js" : "Downloading Node.js";
   return "Checking what is needed";
 }
 
