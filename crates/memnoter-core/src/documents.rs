@@ -82,6 +82,16 @@ fn validate_size(size: u64) -> CommandResult<()> {
     Ok(())
 }
 
+fn read_bounded(file: std::fs::File) -> CommandResult<Vec<u8>> {
+    validate_size(file.metadata().map_err(db_err)?.len())?;
+    // Bound the read too, in case the source grows after the metadata check.
+    let mut bytes = Vec::new();
+    file.take(max_file_bytes() + 1)
+        .read_to_end(&mut bytes)
+        .map_err(db_err)?;
+    Ok(bytes)
+}
+
 pub fn add_document(
     data_dir: &Path,
     db: &Db,
@@ -115,14 +125,9 @@ pub(crate) fn add_document_with_name(
         );
     }
     let file = std::fs::File::open(path).map_err(db_err)?;
-    validate_size(file.metadata().map_err(db_err)?.len())?;
     let source_name = path.file_name().and_then(|s| s.to_str())
         .ok_or("Invalid document name")?;
-    // Bound the read too, in case the source grows after the metadata check.
-    let mut bytes = Vec::new();
-    file.take(max_file_bytes() + 1)
-        .read_to_end(&mut bytes)
-        .map_err(db_err)?;
+    let bytes = read_bounded(file)?;
     add_document_bytes_named(data_dir, db, module_id, source_name, name, bytes)
 }
 
@@ -979,6 +984,31 @@ pub struct DocumentContent {
     pub dirty: bool,
 }
 
+// The published fallback stands in while a synced revision is downloading.
+fn current_content(
+    data_dir: &Path,
+    conn: &Connection,
+    id: &str,
+) -> CommandResult<(String, PathBuf, bool)> {
+    let record = document_record(data_dir, conn, id)?;
+    let asset = if record.available {
+        record.content_id
+    } else {
+        conn.query_row(
+            "select fallback_id from documents where id=?1",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .map_err(db_err)?
+        .ok_or("Document is unavailable")?
+    };
+    let dirty = conn
+        .query_row("select dirty from documents where id=?1", [id], |row| row.get(0))
+        .map_err(db_err)?;
+    let path = files::assets::path(data_dir, &asset)?;
+    Ok((asset, path, dirty))
+}
+
 pub fn read_document_content(
     data_dir: &Path,
     db: &Db,
@@ -986,27 +1016,52 @@ pub fn read_document_content(
 ) -> CommandResult<DocumentContent> {
     use base64::Engine;
     let conn = db.lock()?;
-    let record = document_record(data_dir, &conn, &id)?;
-    let asset = if record.available {
-        record.content_id
-    } else {
-        conn.query_row(
-            "select fallback_id from documents where id=?1",
-            [&id],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .map_err(db_err)?
-        .ok_or("Document is unavailable")?
-    };
-    let dirty = conn
-        .query_row("select dirty from documents where id=?1", [&id], |row| row.get(0))
-        .map_err(db_err)?;
-    let bytes = std::fs::read(files::assets::path(data_dir, &asset)?).map_err(db_err)?;
+    let (content_id, path, dirty) = current_content(data_dir, &conn, &id)?;
+    let bytes = std::fs::read(path).map_err(db_err)?;
     Ok(DocumentContent {
-        content_id: asset,
+        content_id,
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
         dirty,
     })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentContentFile {
+    pub content_id: String,
+    pub path: String,
+    pub dirty: bool,
+}
+
+/// Lets a native editor map a large document instead of receiving it as text.
+/// Content files are never rewritten, so an open mapping stays valid.
+pub fn document_content_file(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+) -> CommandResult<DocumentContentFile> {
+    let conn = db.lock()?;
+    let (content_id, path, dirty) = current_content(data_dir, &conn, &id)?;
+    let path = std::fs::canonicalize(path)
+        .map_err(db_err)?
+        .to_str()
+        .map(str::to_owned)
+        .ok_or("File path is not valid UTF-8")?;
+    Ok(DocumentContentFile { content_id, path, dirty })
+}
+
+/// `save_document_content`, or `resolve_document_conflict` when asked, for
+/// bytes the caller has already written to a file.
+pub fn save_document_file(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    path: String,
+    expected_content_id: String,
+    resolve_conflict: bool,
+) -> CommandResult<DocumentRecord> {
+    let bytes = read_bounded(std::fs::File::open(path).map_err(db_err)?)?;
+    save_content(data_dir, db, id, bytes, expected_content_id, resolve_conflict)
 }
 
 pub fn save_document_content(
@@ -1016,7 +1071,7 @@ pub fn save_document_content(
     bytes_base64: String,
     expected_content_id: String,
 ) -> CommandResult<DocumentRecord> {
-    save_content(data_dir, db, id, bytes_base64, expected_content_id, false)
+    save_content(data_dir, db, id, decode_content(bytes_base64)?, expected_content_id, false)
 }
 
 pub fn resolve_document_conflict(
@@ -1026,24 +1081,27 @@ pub fn resolve_document_conflict(
     bytes_base64: String,
     expected_content_id: String,
 ) -> CommandResult<DocumentRecord> {
-    save_content(data_dir, db, id, bytes_base64, expected_content_id, true)
+    save_content(data_dir, db, id, decode_content(bytes_base64)?, expected_content_id, true)
+}
+
+fn decode_content(bytes_base64: String) -> CommandResult<Vec<u8>> {
+    use base64::Engine;
+    if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
+        return Err("Document exceeds the 50 MB limit".into());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(bytes_base64)
+        .map_err(db_err)
 }
 
 fn save_content(
     data_dir: &Path,
     db: &Db,
     mut id: String,
-    bytes_base64: String,
+    bytes: Vec<u8>,
     expected_content_id: String,
     resolve_conflict: bool,
 ) -> CommandResult<DocumentRecord> {
-    use base64::Engine;
-    if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
-        return Err("Document exceeds the 50 MB limit".into());
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(bytes_base64)
-        .map_err(db_err)?;
     validate_size(bytes.len() as u64)?;
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;

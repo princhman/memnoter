@@ -308,8 +308,11 @@ export function useNoteDocument(moduleId: string) {
       return {
         type: "pdfTextQuote",
         attrs: { quoteId: crypto.randomUUID(), pdfSource: source },
-        content: part.text.split(/\r?\n/).map(text => ({
-          type: "paragraph", content: text ? [{ type: "text", text }] : [],
+        content: (part.content ?? part.text.split(/\r?\n/).map(text => text ? [text] : [])).map(segments => ({
+          type: "paragraph", content: segments.map(segment => typeof segment === "string" ? { type: "text", text: segment } : {
+            // Quotes hold paragraphs only, so a displayed formula is an inline one in display style.
+            type: "inlineMath", content: [{ type: "text", text: segment.display ? `\\displaystyle ${segment.tex}` : segment.tex }],
+          }),
         })),
       };
     });

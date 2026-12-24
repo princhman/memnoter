@@ -156,7 +156,7 @@ const restoredViews = new WeakMap<Editor, (() => void) | undefined>();
 // Puts back the module's saved scroll position, cursor and focused and folded
 // sections, once per editor. Call it in the task that fills the editor, so the
 // note is first painted the way it was left.
-export function restoreView(editor: Editor, moduleId: string, freshContainer = false) {
+export function restoreView(editor: Editor, moduleId: string) {
   if (editor.isDestroyed || restoredViews.has(editor)) return;
 
   const container = editorHost.scrollContainer(editor.view.dom);
@@ -198,7 +198,9 @@ export function restoreView(editor: Editor, moduleId: string, freshContainer = f
         if (editorHost.restoreFocus && editor.isEditable) editor.view.focus();
         stopRestoring = restoreScroll(editor, container, saved, discard);
       }
-    } else if (!freshContainer) {
+    } else {
+      // Even a new pane may have moved: without CSS scroll anchoring,
+      // ProseMirror holds the empty first line in place as the note fills.
       container.scrollTop = 0;
     }
   } catch (error) {
@@ -227,9 +229,7 @@ export function usePersistedView(
     const container = editorHost.scrollContainer(editor.view.dom);
     if (!container) return;
 
-    // The desktop note route keys the whole scroll container by module.
-    // Avoid forcing synchronous layout to reset a newly mounted pane.
-    restoreView(editor, moduleId, !editorHost.isNative && !beside);
+    restoreView(editor, moduleId);
 
     let saveTimeout: number | undefined;
 

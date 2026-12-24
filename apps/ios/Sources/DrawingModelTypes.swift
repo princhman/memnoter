@@ -191,7 +191,7 @@ struct DrawingSnapshot: Sendable {
             image = UIGraphicsImageRenderer(size: rect.size, format: format).image { context in
                 UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: rect.size))
                 drawPaper(in: rect)
-                for image in images { image.draw(in: rect, offset: imageOffset) }
+                for image in images { image.draw(in: rect, offset: imageOffset, scale: scale) }
                 let frame = CGRect(origin: .zero, size: rect.size)
                 if forFiles && scale > 2 {
                     // Very fine ink can disappear when Files downsamples a tight

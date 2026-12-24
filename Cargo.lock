@@ -2522,6 +2522,7 @@ dependencies = [
  "chrono",
  "cpal",
  "keyring",
+ "libc",
  "memnoter-core",
  "memnoter-latex",
  "objc2",

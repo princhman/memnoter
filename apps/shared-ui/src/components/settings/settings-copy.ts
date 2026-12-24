@@ -16,6 +16,9 @@ const syncActions = "Sign in Sign out Email Send code Send new code Forgot your 
 export const settingsCopy = {
   lecture: setting("lecture", "Lecture recording",
     "Record lectures from a note and transcribe them on this Mac.", "audio transcript transcription microphone speech model"),
+  agentChat: setting("agent-chat", "Agent chat", "Chat with Claude Code or Codex about your notes, cards and files, using your own login. What the agent reads is sent to Anthropic or OpenAI.", "AI assistant ACP"),
+  agentDefault: setting("agent-default", "Agent", undefined, "default Claude Codex"),
+  agentApproval: setting("agent-approval", "Ask before changes", "When the agent needs your approval.", "approval permission delete"),
   numbering: setting("numbering", "Chapter numbering",
     "Number headings (1, 1.1, 2 …) in a module's notes and outline. The numbers are only shown on screen and never added to the note text."),
   sidebar: setting("sidebar", "Sections in the sidebar",

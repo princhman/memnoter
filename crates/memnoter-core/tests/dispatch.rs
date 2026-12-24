@@ -1233,3 +1233,45 @@ fn inline_audio_keeps_its_file_and_review_history_even_if_a_legacy_index_hides_i
     index();
     assert_eq!(due(), before);
 }
+
+#[test]
+fn native_editors_read_and_save_document_files_by_path() {
+    let f = Fixture::new();
+    let ink = |payload: &str| {
+        let manifest = br#"{"version":1,"layout":"whiteboard","paper":"blank","originX":0,"originY":0}"#;
+        let mut bytes = b"MNINK001".to_vec();
+        bytes.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(manifest);
+        bytes.extend_from_slice(payload.as_bytes());
+        bytes
+    };
+    let source = f.dir.join("upload");
+    let stored = |id: &Value| {
+        let file = f.call("document_content_file", json!({"id":id}));
+        (file["contentId"].clone(), std::fs::read(file["path"].as_str().unwrap()).unwrap())
+    };
+    let doc = f.call(
+        "add_document_bytes",
+        json!({"moduleId":null,"name":"Sketch.memink","bytes":ink("first")}),
+    );
+    assert_eq!(stored(&doc["id"]), (doc["contentId"].clone(), ink("first")));
+
+    std::fs::write(&source, ink("second")).unwrap();
+    let save = |expected: &Value, resolve: bool| {
+        let args = json!({"id":doc["id"],"path":source,"expectedContentId":expected,"resolveConflict":resolve});
+        dispatch(&f.core, "save_document_file", &args.to_string())
+    };
+    let saved: Value = serde_json::from_str(&save(&doc["contentId"], false).unwrap()).unwrap();
+    assert_eq!(saved["id"], doc["id"]);
+    assert_eq!(stored(&doc["id"]), (saved["contentId"].clone(), ink("second")));
+
+    // A stale receipt is refused until the editor asks for a conflicted copy.
+    std::fs::write(&source, ink("third")).unwrap();
+    let stale = save(&doc["contentId"], false);
+    assert!(matches!(stale, Err(CoreError::Storage(message)) if message == "STALE_DOCUMENT_CONTENT"));
+    let copy: Value = serde_json::from_str(&save(&doc["contentId"], true).unwrap()).unwrap();
+    assert_ne!(copy["id"], doc["id"]);
+    assert_eq!(stored(&copy["id"]).1, ink("third"));
+    assert_eq!(stored(&doc["id"]).1, ink("second"));
+}
