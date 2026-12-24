@@ -15,7 +15,7 @@ import type { Node } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { createCitationFormatter, type BibliographyEntry } from "./references/format.ts";
+import { createCitationFormatter, type BibliographyEntry, type CitationStyle } from "./references/format.ts";
 import type { CslItem } from "./references/csl.ts";
 
 export const CITE_PREFIX = "#cite:";
@@ -67,22 +67,23 @@ const runAt = (doc: Node, inside: (run: CitationRun) => boolean) => citationRuns
 
 export const isBibliography = (node: Node) => node.type.name === "codeBlock" && node.attrs.language === BIBLIOGRAPHY;
 
-/** APA over the works this note cites, which is what decides 2024a and initials. */
-export function noteFormatter(doc: Node, references: CitedReference[], also?: string) {
+/** Formats the works this note cites, which decides 2024a, initials and numbers. */
+export function noteFormatter(doc: Node, references: CitedReference[], style: CitationStyle = "apa", also?: string) {
+  // In the order first cited, which numbers them in IEEE and Vancouver.
   const cited = new Set(citationRuns(doc).map(run => run.id));
   if (also) cited.add(also);
   const items = references.filter(reference => cited.has(reference.id)).map(reference => ({ ...reference.csl, id: reference.id }));
-  const formatter = createCitationFormatter(items);
+  const formatter = createCitationFormatter(items, { style, order: [...cited] });
   return { formatter, entries: formatter.bibliography() };
 }
 
 export const bibliographyText = (entries: BibliographyEntry[]) => entries.map(entry => entry.text).join("\n\n");
 
 /** Brings stored citations and bibliographies up to date; null when they are. */
-export function refreshCitations(state: EditorState, references: CitedReference[]): Transaction | null {
+export function refreshCitations(state: EditorState, references: CitedReference[], style?: CitationStyle): Transaction | null {
   if (!references.length) return null;
   const runs = citationRuns(state.doc);
-  const { formatter, entries } = noteFormatter(state.doc, references);
+  const { formatter, entries } = noteFormatter(state.doc, references, style);
   const { link } = state.schema.marks;
   const tr = state.tr;
   // Backwards, so earlier positions stay true.
@@ -111,26 +112,26 @@ export function refreshCitations(state: EditorState, references: CitedReference[
   return tr.docChanged ? tr : null;
 }
 
-type CitationState = { enabled: boolean; references: CitedReference[] | null };
+type CitationState = { enabled: boolean; references: CitedReference[] | null; style: CitationStyle };
 export const citationKey = new PluginKey<CitationState>("citations");
 
-/** Tells the editor whether References is on and what the module holds. */
+/** Tells the editor whether References is on, what the module holds and the style. */
 export function setCitationLibrary(view: EditorView, next: CitationState) {
   view.dispatch(view.state.tr.setMeta(citationKey, next));
   if (!next.enabled || !next.references || !view.editable) return;
-  const update = refreshCitations(view.state, next.references);
+  const update = refreshCitations(view.state, next.references, next.style);
   if (update) view.dispatch(update.setMeta("addToHistory", false));
 }
 
-export function citationContent(doc: Node, references: CitedReference[], id: string, locator: string) {
-  const text = noteFormatter(doc, references, id).formatter.cite([{ id, locator }]);
+export function citationContent(doc: Node, references: CitedReference[], id: string, locator: string, style?: CitationStyle) {
+  const text = noteFormatter(doc, references, style, id).formatter.cite([{ id, locator }]);
   if (!text) return null;
   const href = citeHref({ id, key: crypto.randomUUID().slice(0, 8), locator, text });
   return { type: "text", text, marks: [{ type: "link", attrs: { href } }] };
 }
 
-export function bibliographyContent(doc: Node, references: CitedReference[]) {
-  const text = bibliographyText(noteFormatter(doc, references).entries);
+export function bibliographyContent(doc: Node, references: CitedReference[], style?: CitationStyle) {
+  const text = bibliographyText(noteFormatter(doc, references, style).entries);
   return { type: "codeBlock", attrs: { language: BIBLIOGRAPHY }, content: text ? [{ type: "text", text }] : [] };
 }
 
@@ -138,7 +139,7 @@ export function bibliographyContent(doc: Node, references: CitedReference[]) {
 export function setLocator(view: EditorView, run: CitationRun, references: CitedReference[], locator: string) {
   const { state } = view;
   const { link } = state.schema.marks;
-  const text = noteFormatter(state.doc, references).formatter.cite([{ id: run.id, locator }]);
+  const text = noteFormatter(state.doc, references, citationKey.getState(state)?.style).formatter.cite([{ id: run.id, locator }]);
   if (!text) return;
   const mark = link.create({ href: citeHref({ ...run, locator, text }) });
   const marks = state.doc.resolve(run.from + 1).marks().filter(each => each.type !== link);
@@ -183,7 +184,7 @@ function decorations(state: EditorState) {
       found.push(Decoration.node(pos, pos + node.nodeSize, { class: "bibliography-plain" }));
       return false;
     }
-    entries ??= noteFormatter(state.doc, plugin.references).entries;
+    entries ??= noteFormatter(state.doc, plugin.references, plugin.style).entries;
     const { selection } = state;
     const selected = selection instanceof NodeSelection && selection.from === pos;
     found.push(
@@ -220,16 +221,16 @@ export const Citations = Extension.create({
     return [new Plugin<CitationState>({
       key: citationKey,
       state: {
-        init: () => ({ enabled: false, references: null }),
+        init: () => ({ enabled: false, references: null, style: "apa" }),
         apply: (tr, value) => tr.getMeta(citationKey) ?? value,
       },
       appendTransaction(transactions, before, state) {
-        const { enabled, references } = citationKey.getState(state)!;
+        const { enabled, references, style } = citationKey.getState(state)!;
         if (!enabled) return null;
         // Never in answer to another device's edit: one that hasn't received a
         // reference's change yet would write the old text back, forever.
         const local = transactions.some(tr => tr.docChanged && !tr.getMeta(ySyncPluginKey)?.isChangeOrigin);
-        return (local && references && refreshCitations(state, references)) || guardSelection(before, state);
+        return (local && references && refreshCitations(state, references, style)) || guardSelection(before, state);
       },
       props: {
         decorations,

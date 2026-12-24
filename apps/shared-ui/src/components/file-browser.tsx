@@ -130,7 +130,7 @@ const FileRowView = memo(function FileRowView({
   return <li style={{ paddingInlineStart: `min(${indent}px, 30%)` }} onDrop={event => receiveDocumentDrop(event, doc.moduleId)}>
     <div className={`relative ${dragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} disabled={disabled} highlight={active ? "bg-primary/25" : selected ? folderDropHighlight : undefined} onOpen={() => onOpen(doc)}
-        alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
+        alternateOpen={alternateOpen && doc.kind !== "webpage" ? { label: alternateOpen.label, run: () => alternateOpen.run(doc) } : undefined}
         onMove={onMove} onNewFolder={onNewFolder}>
         <button ref={setNodeRef} type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
           className={`${rowClass} flex-1 select-none text-left ${rowFocus}`}

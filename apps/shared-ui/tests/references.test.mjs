@@ -67,3 +67,39 @@ test("DOIs are read from links and Crossref records lose their bookkeeping", () 
     issued: { "date-parts": [[2020]] },
   });
 });
+
+test("each style writes the same paper its way", () => {
+  const written = style => {
+    const formatter = createCitationFormatter([paper], style);
+    return [formatter.cite([{ id: "a", locator: "438" }]), formatter.bibliography()[0].text];
+  };
+  const doi = "https://doi.org/10.1038/nature14539";
+  assert.deepEqual(written("mla"), ["(LeCun et al. 438)",
+    `LeCun, Yann, et al. “Deep learning.” Nature, vol. 521, no. 7553, 2015, pp. 436–444. ${doi}.`]);
+  assert.deepEqual(written("chicago"), ["(LeCun et al. 2015, 438)",
+    `LeCun, Yann, Yoshua Bengio, and Geoffrey Hinton. 2015. “Deep learning.” Nature 521 (7553): 436–444. ${doi}.`]);
+  assert.deepEqual(written("harvard"), ["(LeCun, Bengio and Hinton, 2015, p. 438)",
+    `LeCun, Y., Bengio, Y. and Hinton, G. (2015) ‘Deep learning’, Nature, 521(7553), pp. 436–444. Available at: ${doi}`]);
+  assert.deepEqual(written("ieee"), ["[1, p. 438]",
+    "[1] Y. LeCun, Y. Bengio, and G. Hinton, “Deep learning,” Nature, vol. 521, no. 7553, pp. 436–444, May 2015, doi: 10.1038/nature14539."]);
+  assert.deepEqual(written("vancouver"), ["(1, p. 438)",
+    "1. LeCun Y, Bengio Y, Hinton G. Deep learning. Nature. 2015 May 27;521(7553):436-444. doi: 10.1038/nature14539"]);
+});
+
+test("numbered styles follow the order works are first cited", () => {
+  // The order given, or the items' own order.
+  for (const formatter of [createCitationFormatter([paper, book], { style: "ieee", order: ["b", "a"] }),
+    createCitationFormatter([book, paper], "ieee")]) {
+    assert.equal(formatter.cite([{ id: "a" }, { id: "b" }]), "[1], [2]");
+    assert.equal(formatter.cite([{ id: "a" }], { narrative: true }), "LeCun et al. [2]");
+    assert.deepEqual(formatter.bibliography().map(entry => entry.id), ["b", "a"]);
+  }
+});
+
+test("a preprint names where it is posted in every style", () => {
+  const preprint = { id: "p", type: "article", title: "Attention", publisher: "arXiv",
+    author: [{ family: "Vaswani", given: "Ashish" }], issued: { "date-parts": [[2017]] } };
+  for (const style of ["apa", "mla", "chicago", "harvard", "ieee", "vancouver"]) {
+    assert.match(createCitationFormatter([preprint], style).bibliography()[0].text, /arXiv/, style);
+  }
+});

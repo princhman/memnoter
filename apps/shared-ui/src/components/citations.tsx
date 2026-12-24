@@ -43,7 +43,7 @@ function pickerItems(library: ReferenceLibrary, query: string): InsertItem[] {
       label: <span className="block max-w-[min(20rem,50vw)] truncate">{title}</span>,
       detail: locator ? `${label}, p. ${locator}` : label,
       run: (editor, range) => {
-        const content = citationContent(editor.state.doc, library.references, reference.id, locator);
+        const content = citationContent(editor.state.doc, library.references, reference.id, locator, appStore.state.citationStyle);
         if (content) editor.chain().focus().insertContentAt(range, [content, { type: "text", text: " " }]).run();
       },
     } satisfies InsertItem];
@@ -89,14 +89,15 @@ export function NoteCitations({ editor, moduleId, ready, onLibrary }: {
   const enabled = useSelector(appStore, state => state.references);
   const { data } = useReferences(moduleId, enabled);
   const library = enabled ? data : undefined;
+  const style = useSelector(appStore, state => state.citationStyle);
   const [open, setOpen] = useState<{ key: string; from: number; anchor: Element } | null>(null);
 
   useEffect(() => {
     onLibrary(library);
     if (!editor || editor.isDestroyed || !ready) return;
-    setCitationLibrary(editor.view, { enabled, references: library?.references ?? null });
+    setCitationLibrary(editor.view, { enabled, references: library?.references ?? null, style });
     editor.view.dom.toggleAttribute("data-citations", enabled);
-  }, [editor, ready, enabled, library, onLibrary]);
+  }, [editor, ready, enabled, library, style, onLibrary]);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed || !enabled) return setOpen(null);
@@ -126,8 +127,9 @@ function CitationPopover({ editor, library, open, onClose }: {
     .filter(run => run.key === open.key)
     .sort((a, b) => Math.abs(a.from - open.from) - Math.abs(b.from - open.from))[0] });
   const reference = library.references.find(reference => reference.id === run?.id);
-  const entry = useMemo(() => reference && noteFormatter(editor.state.doc, library.references, reference.id)
-    .entries.find(entry => entry.id === reference.id), [editor, library, reference]);
+  const style = useSelector(appStore, state => state.citationStyle);
+  const entry = useMemo(() => reference && noteFormatter(editor.state.doc, library.references, style, reference.id)
+    .entries.find(entry => entry.id === reference.id), [editor, library, reference, style]);
   const page = documents.find(doc => doc.id === reference?.saved_page_file_id);
   // A rewritten citation is a new element.
   const [anchor, setAnchor] = useState(open.anchor);

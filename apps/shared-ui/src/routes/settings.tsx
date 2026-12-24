@@ -3,6 +3,7 @@ import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
 import { BridgePairing } from "@/components/settings/bridge-pairing";
+import { CitationStylePicker } from "@/components/settings/citation-style";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setReferences, setSwipeToNavigate } from "@/lib/store";
@@ -31,6 +32,7 @@ const settingsSections = [
   { id: "navigation", label: "Navigation" },
   { id: "editor", label: "Editor" },
   { id: "review", label: "Review" },
+  { id: "references", label: "References" },
   { id: "import-export", label: "Import and export" },
   { id: "about", label: "About" },
 ] as const;
@@ -48,7 +50,7 @@ const cardTransfers = [
   ...(isTauri() ? [{ setting: settingsCopy.exportCards, button: "Export…", run: () => requestCardExport() }] : []),
 ];
 
-function settingsIndex(secondary: boolean, adaptImages: boolean): Record<SettingsSection, SettingCopy[]> {
+function settingsIndex(secondary: boolean, adaptImages: boolean, references: boolean): Record<SettingsSection, SettingCopy[]> {
   const copy = settingsCopy;
   return {
     "sync-backups": [
@@ -56,9 +58,10 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
-    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(hasReferencesSetting ? [copy.references] : []), ...(hasBridge ? [copy.pairing] : []), ...moduleSettings],
+    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
+    references: hasReferencesSetting ? [copy.references, ...(references ? [copy.citationStyle, ...(hasBridge ? [copy.pairing] : [])] : [])] : [],
     "import-export": cardTransfers.map(({ setting }) => setting),
     about: [copy.about],
   };
@@ -115,8 +118,9 @@ function Settings() {
   const secondary = isSecondaryWindow();
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
-  const index = searching ? settingsIndex(secondary, autoCorrectPastedImages) : undefined;
-  const availableSections = settingsSections.filter(section => section.id !== "import-export" || cardTransfers.length);
+  const index = searching ? settingsIndex(secondary, autoCorrectPastedImages, references) : undefined;
+  const availableSections = settingsSections.filter(section => (section.id !== "import-export" || cardTransfers.length)
+    && (section.id !== "references" || hasReferencesSetting));
   const matches = index ? availableSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
@@ -193,9 +197,6 @@ function Settings() {
             {(visitedSections.has("navigation") || (searching && showSection("navigation"))) && <div className="flex flex-col gap-8">
               {hasSwipeSetting && showSetting(settingsCopy.swipe) && <SettingSwitch setting={settingsCopy.swipe} checked={swipeToNavigate}
                 onCheckedChange={setSwipeToNavigate} />}
-              {hasReferencesSetting && showSetting(settingsCopy.references) && <SettingSwitch setting={settingsCopy.references} checked={references}
-                onCheckedChange={setReferences} />}
-              {hasBridge && references && showSetting(settingsCopy.pairing) && <BridgePairing />}
               {showSetting(...moduleSettings) && <ModulePicker />}
             </div>}
           </section>
@@ -210,6 +211,15 @@ function Settings() {
             {searchHeading("review")}
             {(visitedSections.has("review") || (searching && showSection("review"))) && <ReviewSection settingIds={searching ? matchedSettings : undefined} />}
           </section>
+          {hasReferencesSetting && <section id="settings-section-references" aria-labelledby="settings-nav-references" tabIndex={-1} hidden={!showSection("references")}>
+            {searchHeading("references")}
+            {(visitedSections.has("references") || (searching && showSection("references"))) && <div className="flex flex-col gap-8">
+              {showSetting(settingsCopy.references) && <SettingSwitch setting={settingsCopy.references} checked={references}
+                onCheckedChange={setReferences} />}
+              {hasBridge && references && showSetting(settingsCopy.pairing) && <BridgePairing />}
+              {references && showSetting(settingsCopy.citationStyle) && <CitationStylePicker />}
+            </div>}
+          </section>}
           {cardTransfers.length > 0 && <section id="settings-section-import-export" aria-labelledby="settings-nav-import-export"
             tabIndex={-1} hidden={!showSection("import-export")}>
             {searchHeading("import-export")}

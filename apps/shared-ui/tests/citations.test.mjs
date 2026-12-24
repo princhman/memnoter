@@ -64,3 +64,19 @@ test("text a released build typed against a citation is kept, and a doubled upda
   // Edited by hand: no longer what the app wrote, so left alone.
   assert.equal(refreshed(doc("(Vaswani, 2O17)"), library).textContent, "(Vaswani, 2O17)");
 });
+
+test("a numbered style renumbers citations and the bibliography when one is cited earlier", () => {
+  const refreshedIn = (doc, style) => refreshCitations(EditorState.create({ doc }), library, style)?.doc ?? doc;
+  const ieee = refreshedIn(note(), "ieee");
+  assert.equal(ieee.child(0).textContent, "See [1, p. 3].");
+  assert.match(ieee.child(1).textContent, /^\[1\] A\. Vaswani/);
+
+  const earlier = citationContent(ieee, library, "h", "", "ieee");
+  const added = schema.nodeFromJSON({ type: "doc", content: [paragraph(earlier), ...ieee.toJSON().content] });
+  const renumbered = refreshedIn(added, "ieee");
+  assert.deepEqual(citationRuns(renumbered).map(run => run.content), ["[1]", "[2, p. 3]"]);
+  assert.match(renumbered.child(2).textContent, /^\[1\] A\. Hinton[^]*\n\n\[2\] A\. Vaswani/);
+  assert.equal(refreshCitations(EditorState.create({ doc: renumbered }), library, "ieee"), null);
+
+  assert.deepEqual(citationRuns(refreshedIn(renumbered, "apa")).map(run => run.content), ["(Hinton, 2015)", "(Vaswani, 2017, p. 3)"]);
+});

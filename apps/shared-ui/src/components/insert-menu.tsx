@@ -18,6 +18,7 @@ import { requestOcclusion } from "@/lib/occlusion-request";
 import { openTodoCapture } from "./todo/open-capture";
 import { cn } from "@/lib/utils";
 import { bibliographyContent, type CitedReference } from "@/lib/citations";
+import { appStore } from "@/lib/store";
 import { useActiveDescendant } from "@/hooks/use-active-descendant";
 
 export type InsertCommandOptions = {
@@ -304,7 +305,7 @@ const ITEMS: InsertItem[] = [
     keywords: ["bibliography", "references", "works cited", "apa"], hint: "",
     when: (editor, options) => !!options?.references?.() && editor.state.selection.$from.depth === 1,
     run: (editor, range, options) => {
-      const block = bibliographyContent(editor.state.doc, options.references?.() ?? []);
+      const block = bibliographyContent(editor.state.doc, options.references?.() ?? [], appStore.state.citationStyle);
       editor.chain().focus().deleteRange(range).insertContent([block, { type: "paragraph" }]).run();
     },
   },

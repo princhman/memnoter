@@ -31,7 +31,8 @@ function FilesView({ moduleId }: { moduleId?: string }) {
     writeFilesPreview(moduleId, id);
   }, [moduleId]);
   const [paneWidth, setPaneWidth] = useState(() => parsePdfPane(null).width);
-  const active = docs?.find(doc => doc.id === activeId && (!moduleId || doc.moduleId === moduleId));
+  // Saved pages open full screen, never in the pane beside the list.
+  const active = docs?.find(doc => doc.id === activeId && doc.kind !== "webpage" && (!moduleId || doc.moduleId === moduleId));
   useEffect(() => {
     if (activeId && isSuccess && !isFetching && !active) setPreview(null);
   }, [activeId, active, isSuccess, isFetching, setPreview]);
@@ -51,7 +52,8 @@ function FilesView({ moduleId }: { moduleId?: string }) {
     <div className={active && !IS_MAC
       ? "flex min-h-0 min-w-0 basis-1/3 flex-col @min-[44rem]:max-w-sm"
       : "flex min-h-0 min-w-0 flex-1 flex-col"}>
-      <FileBrowser references moduleId={moduleId} activeDocumentId={active?.id} onOpen={doc => setPreview(doc.id)}
+      <FileBrowser references moduleId={moduleId} activeDocumentId={active?.id}
+        onOpen={doc => doc.kind === "webpage" ? openFullscreen(doc.id) : setPreview(doc.id)}
         onUnassigned={() => {
           if (activeId) writeFilesPreview(undefined, activeId);
           void navigate({ to: "/files", search: {} });
