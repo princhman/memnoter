@@ -173,6 +173,8 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     // The database can report the new order while the optimistic rows are
     // still refreshing and the drag sensor is releasing its click capture.
     const waitForMove = () => page.locator('button[aria-label="New folder"]:enabled').first().waitFor();
+    // The sticky line at the top of the view, not one passed on the way there.
+    const topIndicator = page.locator("[data-files-view] .sticky [data-file-drop-indicator]");
     const selectBatch = async name => {
       await row(name, "Introduction").click({ modifiers: ["Shift"] });
       await row(name, "Review").click({ modifiers: ["Shift"] });
@@ -189,9 +191,18 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
       await page.locator('[data-file-drop-indicator="true"]').waitFor();
       await page.mouse.up();
     };
+    // Polled here: waitForFunction takes an async predicate's promise as true and never waits.
+    // A null module means Unassigned; list_documents itself returns every file for it.
     const expectOrder = async (moduleId, ids) => {
-      await page.waitForFunction(async ({ moduleId, ids }) =>
-        JSON.stringify((await window.coreCall("list_documents", { moduleId })).map(doc => doc.id)) === JSON.stringify(ids), { moduleId, ids });
+      const deadline = Date.now() + 8000;
+      let actual;
+      do {
+        actual = (await core.call("list_documents", { moduleId }))
+          .filter(doc => (doc.moduleId || null) === moduleId).map(doc => doc.id);
+        if (String(actual) === String(ids)) return;
+        await page.waitForTimeout(50);
+      } while (Date.now() < deadline);
+      assert.deepEqual(actual, ids);
     };
     await row("Algebra", "Review").waitFor();
     assert.equal(await section("Geometry").count(), 0);
@@ -222,7 +233,7 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await row("Unassigned", "Introduction").click({ button: "right" });
     await page.getByRole("menuitem", { name: "Move to…" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Statistics", exact: true }).click();
-    await page.waitForFunction(async ({ id, moduleId }) => (await window.coreCall("list_documents", { moduleId })).some(doc => doc.id === id), { id: first, moduleId: target });
+    await expectOrder(target, [second, anchor, first]);
     await page.goto(`${url}?module=${target}`);
     const focusedRow = page.getByRole("list", { name: "Files", exact: true }).getByRole("button").filter({ has: page.getByText("Introduction", { exact: true }) });
     await focusedRow.waitFor();
@@ -232,7 +243,7 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await page.mouse.down();
     await page.mouse.move(from.x + from.width / 2 + 12, from.y + from.height / 2, { steps: 4 });
     await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + 12, { steps: 18 });
-    await page.locator("[data-file-drop-indicator]").waitFor();
+    await topIndicator.waitFor();
     await page.mouse.up();
     await expectOrder(null, [first]);
     await row("Unassigned", "Introduction").waitFor();
@@ -251,7 +262,9 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await page.mouse.down();
     await page.mouse.move(lastBox.x + lastBox.width / 2 + 12, lastBox.y + lastBox.height / 2, { steps: 4 });
     await page.mouse.move(scrolledViewport.x + scrolledViewport.width / 2, scrolledViewport.y + 12, { steps: 18 });
-    await page.locator("[data-file-drop-indicator]").waitFor();
+    // Hold until the list has auto-scrolled up: the drop line must still be there.
+    await page.waitForFunction(() => document.querySelector("[data-files-view] .app-scroll-container").scrollTop === 0);
+    await topIndicator.waitFor();
     await page.mouse.up();
     await expectOrder(null, [last, first]);
     await waitForMove();

@@ -778,8 +778,13 @@ export function FileBrowser({
     event.dataTransfer.dropEffect = "copy";
   }} onDrop={(event: DragEvent) => receiveDocumentDrop(event, moduleId)}>
       <DndContext sensors={sensors} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} collisionDetection={args => {
+        // dnd-kit shifts measured areas by the distance scrolled, but the sticky top one stays
+        // put. Without measuring it live, a drop after auto-scrolling there did nothing.
+        const droppableRects = new Map(args.droppableRects);
+        const sticky = args.droppableContainers.find(container => container.id === "root:unassigned-top")?.node.current;
+        if (sticky) droppableRects.set("root:unassigned-top", sticky.getBoundingClientRect());
         const hits = pointerWithin({
-          ...args, droppableContainers: args.droppableContainers.filter(container => {
+          ...args, droppableRects, droppableContainers: args.droppableContainers.filter(container => {
             const target = container.data.current;
             if (!dragged || !target) return false;
             if (target.kind === "root") return canDropAtRoot(target.scope);
