@@ -72,11 +72,11 @@ export function richContent(node: Node) {
   return [...found];
 }
 
-export function blockMarkdown(node: Node) {
+/** A list item's nested items are listed separately, unless the `whole` of it is wanted. */
+export function blockMarkdown(node: Node, whole = false) {
   const json = node.toJSON() as JSONContent;
   const content = node.type.name === "listItem" || node.type.name === "taskItem"
-    // Nested items are listed separately.
-    ? [{ type: node.type.name === "taskItem" ? "taskList" : "bulletList", content: [{ ...json, content: json.content?.filter(child => !LISTS.has(child.type!)) }] }]
+    ? [{ type: node.type.name === "taskItem" ? "taskList" : "bulletList", content: [whole ? json : { ...json, content: json.content?.filter(child => !LISTS.has(child.type!)) }] }]
     : [json];
   return jsonToMarkdown({ type: "doc", content }, () => "image");
 }

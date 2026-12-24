@@ -9,6 +9,8 @@ export type Probe = { state: "ready" | "cli-missing" | "cli-old" | "node-missing
 export type Runtime = {
   probe: (agent: AgentId) => Promise<Probe>;
   install: (agent: AgentId) => Promise<void>;
+  /** Ends every window's agents. */
+  stopAll?: () => Promise<void>;
   /** Past chats on this device: a line of metadata each, and the transcript. */
   chats: {
     list: () => Promise<string[]>;
@@ -16,7 +18,8 @@ export type Runtime = {
     write: (id: string, meta: string, body: string) => Promise<void>;
     delete: (id: string) => Promise<void>;
   };
-  connect: (agent: AgentId, onEvent: (event: TransportEvent) => void) => Promise<{ cwd: string; send: (line: string) => Promise<void>; stop: () => Promise<void> }>;
+  /** A window has one agent. `aside` starts another for a side job, stopping neither. */
+  connect: (agent: AgentId, onEvent: (event: TransportEvent) => void, aside?: boolean) => Promise<{ cwd: string; send: (line: string) => Promise<void>; stop: () => Promise<void> }>;
 };
 
 export const tauriRuntime: Runtime = {
@@ -28,10 +31,11 @@ export const tauriRuntime: Runtime = {
     write: (id, meta, body) => invoke("agent_chat_write", { id, meta, body }),
     delete: id => invoke("agent_chat_delete", { id }),
   },
-  async connect(agent, onEvent) {
+  stopAll: () => invoke("agent_stop_all"),
+  async connect(agent, onEvent, aside = false) {
     const events = new Channel<TransportEvent>();
     events.onmessage = onEvent;
-    const [id, cwd] = await invoke<[number, string]>("agent_start", { agent, events });
+    const [id, cwd] = await invoke<[number, string]>("agent_start", { agent, aside, events });
     return { cwd, send: line => invoke("agent_send", { id, line }), stop: () => invoke("agent_stop", { id }) };
   },
 };
@@ -59,7 +63,7 @@ function modelChoice(configOptions: any[] | null | undefined): ModelChoice | und
 export type SessionHandlers = { text: (chunk: string) => void; closed: () => void };
 
 // The adapter process and the protocol over it, without any conversation.
-async function openConnection(agent: AgentId, runtime: Runtime, onUpdate: (update: any) => void, onClosed: () => void, hooks?: ToolHooks) {
+async function openConnection(agent: AgentId, runtime: Runtime, onUpdate: (update: any) => void, onClosed: () => void, hooks?: ToolHooks, aside?: boolean) {
   let exit: AgentExit | undefined;
   let input!: ReadableStreamDefaultController<any>;
   let ended = false;
@@ -74,7 +78,7 @@ async function openConnection(agent: AgentId, runtime: Runtime, onUpdate: (updat
     exit = new AgentExit(event.stderr);
     end();
     onClosed();
-  });
+  }, aside);
   // Tool calls seen so far, to tell ours apart when Codex asks to run one.
   const calls = new Map<string, unknown>();
   const connection = client({ name: "memnoter" })
@@ -181,7 +185,7 @@ export async function openSession(agent: AgentId, runtime: Runtime, hooks: ToolH
 /** Removes the agent's own copy of a chat. False when it cannot. */
 export async function deleteSession(agent: AgentId, runtime: Runtime, sessionId: string) {
   if ((await runtime.probe(agent)).state !== "ready") return false;
-  const connection = await openConnection(agent, runtime, () => {}, () => {});
+  const connection = await openConnection(agent, runtime, () => {}, () => {}, undefined, true);
   try {
     if (!connection.capabilities?.sessionCapabilities?.delete) return false;
     await connection.request("session/delete", { sessionId });

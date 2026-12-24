@@ -285,6 +285,26 @@ test("a zoom chosen for a wider pane fits a narrower one and stays saved", async
   });
 });
 
+test("a view saved in a wider pane opens with the page inside a narrower one", async () => {
+  await reader(false, async page => {
+    const viewer = page.locator(".pdf-viewport").first();
+    const offset = () => viewer.evaluate(element => {
+      const sheet = element.querySelector(".pdf-page").getBoundingClientRect(), box = element.getBoundingClientRect();
+      return [Math.round(sheet.left - box.left), Math.round(box.left + element.clientWidth - sheet.right)];
+    });
+    const open = async () => { await page.reload(); await viewer.locator("canvas").first().waitFor(); await page.waitForTimeout(500); };
+    // A zoom the page fits at in both panes, as the full width saves it.
+    await page.evaluate(() => localStorage.setItem("pdf-view:main", JSON.stringify({ page: 1, zoom: 1 })));
+    await open();
+    const wide = await page.evaluate(() => localStorage.getItem("pdf-view:main"));
+    await button(page, "Show side panel").click();
+    await page.evaluate(view => localStorage.setItem("pdf-view:main", view), wide);
+    await open();
+    const [left, right] = await offset();
+    assert.ok(left >= 0 && Math.abs(left - right) <= 2, `the page is centred: ${left}, ${right}`);
+  });
+});
+
 test("@ in the message box works as in a note and stays readable", async () => {
   await reader(true, async page => {
     await button(page, "Show side panel").click();
@@ -307,6 +327,8 @@ test("@ in the message box works as in a note and stays readable", async () => {
     await page.keyboard.press("Enter");
     const chip = message.getByRole("button", { name: "@Other" });
     await chip.waitFor();
+    // Inline text, not a block of its own, so a long name wraps with the words around it.
+    assert.equal(await chip.evaluate(element => getComputedStyle(element).display), "inline");
     assert.equal((await page.evaluate(() => window.saved("chats"))).length, 0, "choosing does not send");
 
     // Undo takes the mention back, as in a note.

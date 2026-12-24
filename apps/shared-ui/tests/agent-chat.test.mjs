@@ -22,7 +22,7 @@ globalThis.window = {
   },
 };
 
-const { answer, chat, newChat, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
+const { answer, chat, chooseAgent, newChat, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
 const { agentPanel, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
 const { closePanel } = await import("../src/lib/side-panel.ts");
 
@@ -48,8 +48,12 @@ function fakeAgent(calls, { kept = new Set(), chats = chatFiles() } = {}) {
     chats,
     probe: async () => ({ state: "ready" }),
     install: async () => {},
-    async connect(_agent, onEvent) {
+    async connect(_agent, onEvent, aside) {
       fake.started++;
+      // The app runs one agent per window: a new one ends the last, unless it is a side job.
+      let dead = false;
+      const kill = () => { dead = true; onEvent({ type: "exit", code: null, stderr: "" }); };
+      if (!aside) { fake.kill?.(); fake.kill = kill; }
       let next = 1000;
       const waiting = new Map();
       const write = message => onEvent({ type: "line", line: JSON.stringify({ jsonrpc: "2.0", ...message }) });
@@ -57,8 +61,9 @@ function fakeAgent(calls, { kept = new Set(), chats = chatFiles() } = {}) {
       const respond = (id, result) => write({ id, result });
       return {
         cwd: "/empty",
-        stop: async () => { fake.stopped++; },
+        stop: async () => { fake.stopped++; dead = true; if (fake.kill === kill) fake.kill = undefined; },
         async send(line) {
+          if (dead) return;
           const message = JSON.parse(line);
           if (!message.method) return waiting.get(message.id)?.(message.result);
           fake.requests.push(message.method);
@@ -75,6 +80,11 @@ function fakeAgent(calls, { kept = new Set(), chats = chatFiles() } = {}) {
             fake.prompts.push(message.params.prompt.at(-1).text);
             fake.contexts.push(message.params.prompt[0].text);
             for (const [name, args] of calls) {
+              if (name === "ours") {
+                write({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call", toolCallId: "m", title: "memnoter", rawInput: { server: "memnoter" } } } });
+                fake.results.push(await ask("session/request_permission", { sessionId: "s1", _meta: { is_mcp_tool_approval: true }, toolCall: { toolCallId: "m" }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] }));
+                continue;
+              }
               if (name === "permission") {
                 fake.results.push(await ask("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "x", title: "Bash" }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] }));
                 continue;
@@ -283,4 +293,51 @@ test("a mention sends the agent a reference, survives history and returns its it
   newChat();
   await openChat(id);
   assert.deepEqual(chat.state.messages[0].parts[1], { target: pdfPage, label: "Lecture p.3" });
+});
+
+test("Codex may run our own tool", async () => {
+  chooseAgent("codex");
+  const { fake } = await run("never", [["ours"]], () => {});
+  assert.deepEqual(fake.results[0].outcome, { outcome: "selected", optionId: "yes" });
+  chooseAgent("claude");
+});
+
+test("deleting a past chat and replying leave each other's agent running", async () => {
+  setAgentSettings({ enabled: true, approval: "all" });
+  const fake = fakeAgent([rename]);
+  const app = await launch(fake);
+  const first = app.send("an old chat");
+  await until(() => app.chat.state.messages.some(message => message.type === "approval"));
+  app.answer(app.chat.state.messages.at(-1).id, false);
+  await first;
+  const old = app.chat.state.id;
+  app.newChat();
+  const turn = app.send("the current one");
+  const asking = () => app.chat.state.messages.find(message => message.type === "approval" && message.state === "pending");
+  await until(asking);
+  assert.equal(await app.deleteChat(old), undefined);
+  assert.equal(app.chat.state.status, "running");
+  app.answer(asking().id, true);
+  await turn;
+  assert.deepEqual(app.chat.state.messages.filter(message => message.type === "error"), []);
+});
+
+test("what was typed stays through a new chat, another chat and another agent", async () => {
+  newChat();
+  setAgentSettings({ enabled: true, approval: "never" });
+  setAgentRuntime(fakeAgent([]).runtime);
+  await send("first");
+  const id = chat.state.id;
+  const draft = { type: "doc", content: [{ type: "paragraph", content: [{ type: "mention", attrs: { target: "x" } }] }] };
+  chat.setState(state => ({ ...state, draft }));
+  for (const change of [newChat, () => openChat(id), () => chooseAgent("codex"), () => chooseAgent("claude")]) {
+    await change();
+    assert.deepEqual(chat.state.draft, draft);
+  }
+});
+
+test("a date that is not one is refused", async () => {
+  const { fake, asked } = await run("all", [["add_todo", { title: "x", dueOn: "2027-02-30" }]], () => {});
+  assert.equal(asked, 0);
+  assert.match(fake.results[0], /YYYY-MM-DD/);
 });

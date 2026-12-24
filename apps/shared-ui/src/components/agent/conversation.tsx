@@ -144,7 +144,10 @@ export function Conversation() {
   const progress = useSelector(chat, state => state.progress);
   const id = useSelector(chat, state => state.id);
   const all = turns(messages);
+  const asking = messages.find(message => message.type === "approval" && message.state === "pending") as ApprovalEntry | undefined;
   return <MessageScrollerProvider key={id} autoScroll defaultScrollPosition="end">
+    {/* Stays mounted, so a new request is read out. */}
+    <p role="status" className="sr-only">{asking ? `Approval needed: ${asking.text}` : ""}</p>
     <MessageScroller className="min-h-0 flex-1">
       <MessageScrollerViewport aria-label="Conversation" className="scroll-fade-b">
         <MessageScrollerContent className="gap-5 px-4 py-3" aria-busy={status !== "idle"}>
@@ -155,7 +158,7 @@ export function Conversation() {
                 <Message align="end"><MessageContent>
                   <Bubble align="end" variant="muted"><BubbleContent className="whitespace-pre-wrap select-text">{turn.asked.parts
                     ? turn.asked.parts.map((part, index) => typeof part === "string" ? part
-                      : <span key={index} className="mention-chip"><MentionLink target={part.target} fallback={part.label} /></span>)
+                      : <span key={index} className="mention-chip"><MentionLink inline target={part.target} fallback={part.label} /></span>)
                     : turn.asked.text}</BubbleContent></Bubble>
                 </MessageContent></Message>
               </MessageScrollerItem>,

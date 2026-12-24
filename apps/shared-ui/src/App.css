@@ -2620,8 +2620,9 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 /* Styled like a link (same colour and underline as .tiptap a), so it reads as
    something to click; the @ tells it apart from a web link. */
 .mention-chip { display: inline; }
-/* The button is an atomic inline, so the underline must be set on it. */
-.mention-chip button {
+/* A button is an atomic inline, so the underline must be set on it. The chat
+   uses inline text instead, so a long mention wraps like the words around it. */
+.mention-chip :is(button, [role="button"]) {
   max-width: 100%;
   overflow-wrap: anywhere;
   cursor: pointer;
@@ -2632,8 +2633,8 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
   text-decoration-color: color-mix(in srgb, var(--link) 45%, transparent);
   text-underline-offset: 0.18em;
 }
-.mention-chip button:enabled:hover { text-decoration-color: var(--link); }
-.mention-chip button:disabled {
+.mention-chip :is(button:enabled, [role="button"]:not([aria-disabled])):hover { text-decoration-color: var(--link); }
+.mention-chip :is(button:disabled, [aria-disabled="true"]) {
   color: var(--muted-foreground);
   text-decoration: none;
   cursor: default;

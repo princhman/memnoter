@@ -538,7 +538,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         const paperLeft = (content.current?.firstElementChild as HTMLElement | null)?.offsetLeft ?? 0;
         element.scrollLeft = IS_IPAD
           ? paperLeft + (saved.horizontal ?? margin) - margin
-          : !saved.hasZoom || fitting.current ? writingMargin(base.width * zoom) : (saved.horizontal ?? margin) - margin;
+          : !saved.hasZoom || fitting.current ? writingMargin(base.width * zoom)
+          // Saved in a pane of another width: the same spot stays in the middle.
+          : (saved.horizontal ?? margin) - margin + (saved.width ? (saved.width - element.clientWidth) / 2 : 0);
       }
       if (initialPage !== undefined) jumpToReference(initialPage);
       else jump(Math.min(saved.page, pages.length), !IS_IOS || IS_IPAD ? saved.vertical ?? 0 : 0);

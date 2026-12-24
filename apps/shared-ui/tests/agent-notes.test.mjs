@@ -22,7 +22,8 @@ before(async () => {
       window.stored.updates.push({ id, bytes: args.bytes });
       return { id, bytes: args.bytes };
     }
-    return command.startsWith("unindexed") || ["modules", "card_schedules", "home_activity", "sync_cards"].includes(command) ? [] : null;
+    if (command === "modules") return [{ id: "open", name: "Open" }];
+    return command.startsWith("unindexed") || [ "card_schedules", "home_activity", "sync_cards"].includes(command) ? [] : null;
   } } }));
   await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/agent-notes.html`);
   await page.waitForFunction(() => window.ready);
@@ -75,6 +76,35 @@ test("one Undo takes back one agent edit and leaves the caret alone", async () =
 });
 
 test("a closed note's changes are saved as updates", async () => {
-  assert.ok(await page.evaluate(() => window.stored.updates.length >= 3));
+  const saved = await page.evaluate(() => window.stored.updates.length);
+  assert.equal(await edit("closed", { type: "insert", where: "end", markdown: "Kept on disk." }), "");
+  assert.ok(await page.evaluate(() => window.stored.updates.length) > saved);
   assert.ok((await page.evaluate(() => window.commands)).includes("index_note"));
+});
+
+const plan = (name, args) => page.evaluate(([name, args]) => window.plan(name, args), [name, args]);
+const replace = async (from, markdown) => (await plan("replace_block", { ref: block(await refs("open"), from), markdown })).kind;
+
+test("a rewrite that loses content asks like a deletion", async () => {
+  await page.evaluate(() => window.newTurn());
+  assert.equal(await replace("A vector", "A vector has both a length and a direction."), "write");
+  assert.equal(await replace("A vector", "Gone."), "delete", "most of the words go");
+  assert.equal(await replace("Basis", "Basis is a minimal spanning set"), "delete", "a card goes");
+
+  const long = Array.from({ length: 30 }, (_, index) => `word${index}`);
+  assert.equal(await edit("open", { type: "insert", where: "end", markdown: long.join(" ") }), "");
+  const shorter = long.slice(8).join(" ");
+  const kinds = [];
+  for (let index = 0; index < 3; index++) kinds.push(await replace("word0", shorter));
+  assert.deepEqual(kinds, ["write", "write", "delete"], "small losses add up");
+  await page.evaluate(() => window.newTurn());
+  assert.equal(await replace("word0", shorter), "write", "a new message starts again");
+});
+
+test("deleting a list item shows the nested items that go with it", async () => {
+  const blocks = await refs("open");
+  const asked = await plan("delete_blocks", { refs: [blocks.find(item => item.type === "listItem" && item.text.startsWith("Parent")).ref] });
+  assert.equal(asked.kind, "delete");
+  assert.match(asked.removes, /Parent point[\s\S]*Nested :: detail/);
+  assert.doesNotMatch(asked.removes, /Sibling/);
 });

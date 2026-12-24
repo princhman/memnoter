@@ -2,7 +2,7 @@
 //! ACP adapter into the app data directory, and relays JSON lines to it. The
 //! ACP client runs in the webview, which can only name one of the two agents.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -124,17 +124,22 @@ fn output_within(mut command: Command, limit: Duration) -> Option<String> {
     own_group(&mut command);
     let mut child = command.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
         let _ = stdout.read_to_string(&mut text);
-        text
+        let _ = send.send(text);
     });
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let text = reader.join().ok()?;
-                return status.success().then_some(text);
+                // A child it left behind can hold the pipe open.
+                let text = receive.recv_timeout(limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1)));
+                if text.is_err() {
+                    kill_group(child.id());
+                }
+                return status.success().then(|| text.ok()).flatten();
             }
             Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
             _ => {
@@ -199,7 +204,7 @@ fn probe(agent: Agent, data: &Path) -> (Probe, Option<Tools>) {
     (report(state, found), Some(Tools { cli, node }))
 }
 
-fn install(agent: Agent, data: &Path) -> Result<(), String> {
+fn install(agent: Agent, data: &Path, agents: &Agents) -> Result<(), String> {
     static INSTALLING: Mutex<()> = Mutex::new(());
     let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
     let target = agent.install_dir(data);
@@ -214,14 +219,13 @@ fn install(agent: Agent, data: &Path) -> Result<(), String> {
     let (_, package, lock) = agent.package();
     std::fs::write(staging.join("package.json"), package).map_err(io)?;
     std::fs::write(staging.join("package-lock.json"), lock).map_err(io)?;
-    let output = Command::new(npm)
+    let mut command = Command::new(npm);
+    command
         // Optional dependencies are the bundled CLIs; we use the user's own.
         .args(["ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"])
         .current_dir(&staging)
-        .env("PATH", search_path())
-        .stdin(Stdio::null())
-        .output()
-        .map_err(io)?;
+        .env("PATH", search_path());
+    let output = agents.run_until_quit(command)?;
     if !output.status.success() {
         let _ = std::fs::remove_dir_all(&staging);
         let error = String::from_utf8_lossy(&output.stderr);
@@ -288,19 +292,22 @@ fn codex_mcp_servers(cli: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The agent starts in an empty directory that only Memnoter writes.
-fn workspace(data: &Path) -> Result<PathBuf, String> {
+/// The agent starts in an empty directory that only Memnoter writes. It is
+/// emptied only while no agent is running in it.
+fn workspace(data: &Path, in_use: bool) -> Result<PathBuf, String> {
     let path = data.join("agents").join("workspace");
-    let _ = std::fs::remove_dir_all(&path);
+    if !in_use {
+        let _ = std::fs::remove_dir_all(&path);
+    }
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
-fn command(agent: Agent, tools: &Tools, data: &Path) -> Result<Command, String> {
+fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Command, String> {
     let mut command = Command::new(&tools.node);
     command
         .arg(agent.install_dir(data).join(agent.entry()))
-        .current_dir(workspace(data)?);
+        .current_dir(workspace(data, in_use)?);
     // A terminal launched from inside an agent session would mark the child as nested.
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
@@ -339,6 +346,16 @@ fn own_group(command: &mut Command) {
     std::os::unix::process::CommandExt::process_group(command, 0);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000); // no console
+}
+
+/// What is left of a group whose leader has already gone.
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    kill_tree(pid);
 }
 
 /// The adapter starts the CLI, which may start more; end them all.
@@ -385,6 +402,8 @@ fn kill_tree(pid: u32) {
 
 struct Running {
     window: String,
+    /// A side job, which the window's own agent neither stops nor is stopped by.
+    aside: bool,
     pid: u32,
     stdin: Arc<Mutex<ChildStdin>>,
     exited: Arc<AtomicBool>,
@@ -394,7 +413,14 @@ struct Running {
 pub struct Agents {
     next: AtomicU64,
     running: Mutex<HashMap<u64, Running>>,
+    /// Installers at work, so that quitting ends them.
+    installing: Mutex<HashSet<u32>>,
+    /// How often each window, or (under "") everything, was told to stop. A
+    /// start that began before the latest time must not go through.
+    stops: Mutex<HashMap<String, u64>>,
 }
+
+type Stops = (u64, u64);
 
 impl Agents {
     fn stop_where(&self, matches: impl Fn(u64, &Running) -> bool) {
@@ -410,13 +436,52 @@ impl Agents {
             false
         });
     }
+    fn stops(&self, window: &str) -> Stops {
+        let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        let count = |key| stops.get(key).copied().unwrap_or(0);
+        (count(window), count(""))
+    }
+    fn count_stop(&self, window: &str) {
+        *self.stops.lock().unwrap_or_else(|e| e.into_inner()).entry(window.into()).or_default() += 1;
+    }
+    /// The window closed.
     pub fn stop_window(&self, label: &str) {
+        self.count_stop(label);
         self.stop_where(|_, agent| agent.window == label);
     }
+    /// Quitting, or the feature was turned off.
     pub fn stop_all(&self) {
+        self.count_stop("");
         self.stop_where(|_, _| true);
+        for pid in self.installing.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            kill_tree(*pid);
+        }
     }
-    fn add(&self, window: &str, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
+    /// Makes room for the window's next agent.
+    fn replace(&self, window: &str) {
+        self.stop_where(|_, agent| agent.window == window && !agent.aside);
+    }
+    fn busy(&self) -> bool {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+            .values().any(|agent| !agent.exited.load(Ordering::SeqCst))
+    }
+    /// Like `output`, but `stop_all` ends it and everything it started.
+    fn run_until_quit(&self, mut command: Command) -> Result<std::process::Output, String> {
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        own_group(&mut command);
+        let started = self.stops("").1;
+        let child = command.spawn().map_err(|e| e.to_string())?;
+        let pid = child.id();
+        self.installing.lock().unwrap_or_else(|e| e.into_inner()).insert(pid);
+        if self.stops("").1 != started {
+            kill_tree(pid);
+        }
+        let output = child.wait_with_output().map_err(|e| e.to_string());
+        self.installing.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
+        output
+    }
+    /// `since` is `stops(window)` from when this start began.
+    fn add(&self, window: &str, aside: bool, since: Stops, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         own_group(&mut command);
         let mut child: Child = command.spawn().map_err(|e| e.to_string())?;
@@ -428,12 +493,22 @@ impl Agents {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let exited = Arc::new(AtomicBool::new(false));
         let send = Arc::new(send);
-        self.running.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Running {
-            window: window.into(),
-            pid: child.id(),
-            stdin: Arc::new(Mutex::new(stdin)),
-            exited: exited.clone(),
-        });
+        let pid = child.id();
+        {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            running.insert(id, Running {
+                window: window.into(),
+                aside,
+                pid,
+                stdin: Arc::new(Mutex::new(stdin)),
+                exited: exited.clone(),
+            });
+        }
+        if self.stops(window) != since {
+            self.stop_where(|other, _| other == id);
+            let _ = child.wait();
+            return Err("The agent was stopped.".into());
+        }
         let errors = std::thread::spawn(move || {
             let mut kept = Vec::new();
             let mut buffer = [0; 4096];
@@ -445,13 +520,21 @@ impl Agents {
             }
             String::from_utf8_lossy(&kept).into_owned()
         });
+        let (done, read) = std::sync::mpsc::channel::<()>();
+        let lines = send.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                send(Event::Line { line });
+                lines(Event::Line { line });
             }
+            let _ = done.send(());
+        });
+        std::thread::spawn(move || {
             let code = child.wait().ok().and_then(|status| status.code());
             exited.store(true, Ordering::SeqCst);
+            // An adapter that crashed can leave the CLI running, holding its pipes.
+            kill_group(pid);
+            let _ = read.recv_timeout(Duration::from_secs(5));
             let stderr = errors.join().unwrap_or_default();
             send(Event::Exit { code, stderr: tail(&stderr, 2000).to_string() });
         });
@@ -495,24 +578,28 @@ pub async fn agent_probe(window: WebviewWindow, agent: String) -> Result<Probe, 
 pub async fn agent_install(window: WebviewWindow, agent: String) -> Result<(), String> {
     let agent = Agent::parse(&agent)?;
     let data = data_dir(&window);
-    blocking(move || install(agent, &data)).await
+    blocking(move || install(agent, &data, &window.state::<Agents>())).await
 }
 
 /// Returns the running id and the directory to open the session in.
 #[tauri::command]
-pub async fn agent_start(window: WebviewWindow, agent: String, events: Channel<Event>) -> Result<(u64, String), String> {
+pub async fn agent_start(window: WebviewWindow, agent: String, aside: bool, events: Channel<Event>) -> Result<(u64, String), String> {
     let agent = Agent::parse(&agent)?;
     let data = data_dir(&window);
     let label = window.label().to_string();
+    // Read before anything slow, so a close or quit meanwhile cancels the start.
+    let since = window.state::<Agents>().stops(&label);
     blocking(move || {
         let agents = window.state::<Agents>();
         // One agent per window, also after a reload.
-        agents.stop_window(&label);
+        if !aside {
+            agents.replace(&label);
+        }
         let (report, tools) = probe(agent, &data);
         let tools = tools.filter(|_| report.state == "ready").ok_or(report.state)?;
-        let command = command(agent, &tools, &data)?;
+        let command = command(agent, &tools, &data, agents.busy())?;
         let cwd = data.join("agents").join("workspace").to_string_lossy().into_owned();
-        let id = agents.add(&label, command, move |event| {
+        let id = agents.add(&label, aside, since, command, move |event| {
             let _ = events.send(event);
         })?;
         Ok((id, cwd))
@@ -594,7 +681,7 @@ mod tests {
         // A child in the group and one that leaves it with its own session.
         let mut shell = Command::new("sh");
         shell.args(["-c", "sleep 60 & echo $!; setsid sleep 60 & echo $!; wait"]);
-        agents.add("main", shell, move |event| {
+        agents.add("main", false, agents.stops("main"), shell, move |event| {
             if let Event::Line { line } = event {
                 let _ = sender.lock().unwrap().send(line);
             }
@@ -612,5 +699,88 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(pids.iter().all(|pid| !alive(*pid)));
+    }
+
+    #[cfg(unix)]
+    fn sleeper() -> Command {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_side_job_and_the_windows_agent_leave_each_other_running() {
+        let agents = Agents::default();
+        let main = agents.add("main", false, agents.stops("main"), sleeper(), |_| {}).unwrap();
+        let aside = agents.add("main", true, agents.stops("main"), sleeper(), |_| {}).unwrap();
+        agents.replace("main");
+        let running = |id| agents.running.lock().unwrap().contains_key(&id);
+        assert!(!running(main));
+        assert!(running(aside));
+        agents.stop_window("main");
+        assert!(!running(aside));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_close_or_quit_during_a_start_leaves_nothing_running() {
+        let agents = Agents::default();
+        for stop in [Agents::stop_all, |agents: &Agents| agents.stop_window("main")] {
+            let since = agents.stops("main");
+            stop(&agents);
+            assert!(agents.add("main", false, since, sleeper(), |_| {}).is_err());
+            assert!(!agents.busy());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_ends_an_install() {
+        let agents = Arc::new(Agents::default());
+        let installing = agents.clone();
+        let work = std::thread::spawn(move || installing.run_until_quit(sleeper()));
+        while agents.installing.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        agents.stop_all();
+        assert!(!work.join().unwrap().unwrap().status.success());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_crashed_adapter_takes_what_it_started_with_it() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sender = Mutex::new(sender);
+        let agents = Agents::default();
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "sleep 60 & echo $!; exit 3"]);
+        agents.add("main", false, agents.stops("main"), shell, move |event| {
+            let _ = sender.lock().unwrap().send(event);
+        }).unwrap();
+        let mut child = 0;
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(10)).expect("the exit is reported") {
+                Event::Line { line } => child = line.parse().unwrap(),
+                Event::Exit { code, .. } => {
+                    assert_eq!(code, Some(3));
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(child > 0 && !alive(child));
+    }
+
+    #[test]
+    fn the_work_folder_is_only_emptied_when_nothing_runs_in_it() {
+        let data = std::env::temp_dir().join(format!("memnoter-agents-test-{}", std::process::id()));
+        let path = workspace(&data, false).unwrap();
+        std::fs::write(path.join("note"), "x").unwrap();
+        workspace(&data, true).unwrap();
+        assert!(path.join("note").exists());
+        workspace(&data, false).unwrap();
+        assert!(!path.join("note").exists());
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

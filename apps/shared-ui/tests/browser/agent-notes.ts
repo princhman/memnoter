@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { noteExtensions } from "@/lib/editor-schema";
 import { listBlocks } from "@/lib/agent/note-blocks";
 import { editNote, readNote, type NoteHost } from "@/lib/agent/notes";
+import { newTurn, TOOLS, type AgentHost } from "@/lib/agent/tools";
 import "@/App.css";
 
 const content = `
@@ -12,7 +13,8 @@ const content = `
   <p>A vector has length and direction.</p>
   <p>Basis :: A spanning independent set</p>
   <img src="memnoter://asset/diagram.png">
-  <p>Last line</p>`;
+  <p>Last line</p>
+  <ul><li><p>Parent point</p><ul><li><p>Nested :: detail</p></li></ul></li><li><p>Sibling</p></li></ul>`;
 
 function make(document_: Y.Doc) {
   const element = document.createElement("div");
@@ -36,5 +38,12 @@ editor.on("create", () => {
     refs: (moduleId: string) => readNote(host, moduleId, (doc, fragment) => listBlocks(doc, fragment).map(block => ({ ref: block.ref, type: block.node.type.name, text: block.node.textContent }))),
     edit: (moduleId: string, operation: Parameters<typeof editNote>[2]) => editNote(host, moduleId, operation),
     json: (moduleId: string) => readNote(host, moduleId, doc => doc.toJSON()),
+    newTurn,
+    // What a tool would ask before running, without running it.
+    plan: async (name: string, args: Record<string, unknown>) => {
+      const agent = { ...host, context: () => ({ page: "/", moduleId: "open" }), open: async () => {} } as AgentHost;
+      const { kind, removes } = await TOOLS.find(tool => tool.name === name)!.plan(args, agent);
+      return { kind, removes };
+    },
   });
 });

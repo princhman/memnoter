@@ -1,9 +1,10 @@
 // Memnoter's tools for the chat agent. Each call is planned first, so the
 // approval check knows what it would change before anything happens.
 import { call, fileUrl } from "../backend.ts";
-import { blockCards, blockMarkdown, listBlocks, preview, richContent, type Block } from "./note-blocks.ts";
+import { blockCards, blockMarkdown, listBlocks, parseMarkdown, preview, richContent, type Block } from "./note-blocks.ts";
 import { editNote, openEditor, readNote, type NoteHost } from "./notes.ts";
 import { browseCards, cardHistory, listTags, setCardState, studyDay, type BrowseCardsQuery, type CardStateEdit } from "../card-state.ts";
+import { fileFolderLayout, type FileFolderItem } from "../file-folders.ts";
 import { deleteDocument, listDocuments, moveDocument, readDocumentContent, renameDocument, type DocumentRecord } from "../documents.ts";
 import { addTodo, completeTodo, deleteTodo, latestTodo, todosQuery, updateTodo } from "../todos.ts";
 import { bankKey, refreshBankIndex, type Bank, type BankEdit } from "../question-bank.ts";
@@ -12,6 +13,7 @@ import { answerKey } from "../worksheet-session.ts";
 import { modulesCache } from "../modules.ts";
 import { documentsKey } from "../use-documents.ts";
 import { queryClient } from "../query-client.ts";
+import type { Node } from "@tiptap/pm/model";
 import { assertWritable, writeOperation } from "../write-lifecycle.ts";
 
 export type AgentContext = {
@@ -153,13 +155,48 @@ async function targets(host: AgentHost, moduleId: string, refs: string[]) {
     return refs.map(ref => {
       const found = blocks.find(block => block.ref === ref);
       if (!found) throw new Error("That block changed since it was read. Read the note again.");
-      return { words: preview(found.node), cards: blockCards(found.node), text: blockMarkdown(found.node).trim() };
+      return { words: preview(found.node), node: found.node, pos: found.pos };
     });
   });
 }
 
+// Edits that drop more than this many words in one turn ask like deletions,
+// however small each of them is.
+const LOSS_LIMIT = 20;
+let lost = 0;
+/** Called when the user sends a message. */
+export function newTurn() { lost = 0; }
+
+const words = (markdown: string) => markdown.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Whether rewriting `node` as `markdown` removes enough to count as deleting. */
+function removesContent(node: Node, markdown: string) {
+  const item = node.type.name === "listItem" || node.type.name === "taskItem";
+  const line = item ? node.firstChild! : node;
+  if (!line.isTextblock) return true;
+  const next = parseMarkdown(markdown, node.type.schema);
+  if (next.reduce((total, block) => total + blockCards(block), 0) < blockCards(line)) return true;
+  const kept = new Map<string, number>();
+  for (const word of words(markdown)) kept.set(word, (kept.get(word) ?? 0) + 1);
+  const before = words(blockMarkdown(node));
+  const gone = before.filter(word => {
+    const left = kept.get(word);
+    if (left) kept.set(word, left - 1);
+    return !left;
+  }).length;
+  if (gone > before.length / 2 || lost + gone > LOSS_LIMIT) return true;
+  lost += gone;
+  return false;
+}
+
 async function bankOf(moduleId: string) {
   return call<Bank | null>("question_bank_get", { moduleId });
+}
+
+function checkDate(value: string | undefined) {
+  if (!value) return;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : undefined;
+  if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw new Error("dueOn must be a date as YYYY-MM-DD.");
 }
 
 const inOrder = <T extends { order: number }>(records: Record<string, T>) =>
@@ -356,20 +393,23 @@ export const TOOLS: Tool[] = [
       const module = await moduleOf(args, host);
       const [target] = await targets(host, module.id, [args.ref]);
       // Only the open note has Undo, so elsewhere the old text is gone for good.
-      return change(openEditor(host, module.id) ? "write" : "delete", `Edited ${module.name}`,
+      const destroys = !openEditor(host, module.id) || removesContent(target.node, args.markdown);
+      return change(destroys ? "delete" : "write", `Edited ${module.name}`,
         `Replace text in ${module.name}`,
         () => editNote(host, module.id, { type: "replace", ref: args.ref, markdown: args.markdown }),
-        { removes: target.text, adds: args.markdown.trim(), target: { moduleId: module.id, find: findable(args.markdown) } });
+        { removes: blockMarkdown(target.node).trim(), adds: args.markdown.trim(), target: { moduleId: module.id, find: findable(args.markdown) } });
     }),
   tool("delete_blocks", "Delete blocks from a note, with any cards in them.",
     { moduleId: text(), refs: list() }, ["refs"], async (args, host) => {
       const module = await moduleOf(args, host);
       const found = await targets(host, module.id, args.refs);
-      const cards = found.reduce((total, block) => total + block.cards, 0);
+      // A block inside another named one goes with it.
+      const gone = found.filter(block => !found.some(other => other.pos < block.pos && other.pos + other.node.nodeSize >= block.pos + block.node.nodeSize));
+      const cards = gone.reduce((total, block) => total + blockCards(block.node), 0);
       return change("delete", `Deleted from ${module.name}`,
         `Delete from ${module.name}${cards ? `, including ${count(cards, "card")}` : ""}`,
         () => editNote(host, module.id, { type: "delete", refs: args.refs }),
-        { removes: found.map(block => block.text).join("\n"), target: { moduleId: module.id } });
+        { removes: gone.map(block => blockMarkdown(block.node, true).trim()).join("\n"), target: { moduleId: module.id } });
     }),
   tool("create_module", "Create a module.", { name: text() }, ["name"], async args =>
     change("write", `Created ${args.name}`, `Create a module named ${quote(args.name)}.`, async () => {
@@ -576,14 +616,29 @@ export const TOOLS: Tool[] = [
       return "Renamed.";
     }, { removes: document.name, adds: args.name, target: { documentId: document.id } });
   }),
-  tool("move_file", "Move a file next to another file, which also moves it to that file's module.",
+  tool("move_file", "Move a file before or after another file, into that file's folder and module.",
     { documentId: text(), targetId: text(), after: flag() }, ["documentId", "targetId"], async args => {
       const document = await documentOf(args.documentId), target = await documentOf(args.targetId);
-      return change("write", `Moved ${document.name}`, `Move ${quote(document.name)} ${args.after ? "after" : "before"} ${quote(target.name)} in ${target.moduleName ?? "Files"}.`, async () => {
-        await moveDocument({ id: document.id, targetId: target.id, after: !!args.after });
-        await queryClient.invalidateQueries({ queryKey: documentsKey });
-        return "Moved.";
-      }, { target: { documentId: document.id } });
+      const to = document.moduleId === target.moduleId ? "" : ` to ${target.moduleName ?? "Files"},`;
+      return change("write", `Moved ${document.name}`, `Move ${quote(document.name)}${to} ${args.after ? "after" : "before"} ${quote(target.name)}.`,
+        () => writeOperation(async permit => {
+          assertWritable(permit);
+          const items = await call<FileFolderItem[]>("file_folder_items");
+          const { locations } = fileFolderLayout(items, await listDocuments());
+          const folderId = locations.get(target.id) ?? null;
+          if (document.moduleId !== target.moduleId) {
+            // The command the Files view uses; it refuses when moving between modules is off.
+            await call("place_documents", { ids: [document.id], target: { moduleId: target.moduleId, folderId, anchor: target.id, after: !!args.after } });
+          } else {
+            await moveDocument({ id: document.id, targetId: target.id, after: !!args.after });
+            if ((locations.get(document.id) ?? null) !== folderId) {
+              const saved = items.find(item => item.id === document.id);
+              await call("save_file_folder_item", { item: { kind: "placement", id: document.id, folder_id: folderId, sort_order: saved?.sort_order ?? 0 } });
+            }
+          }
+          await queryClient.invalidateQueries({ queryKey: documentsKey });
+          return "Moved.";
+        }), { target: { documentId: document.id } });
     }),
   tool("delete_file", "Delete a file.", { documentId: text() }, ["documentId"], async args => {
     const document = await documentOf(args.documentId);
@@ -600,22 +655,30 @@ export const TOOLS: Tool[] = [
       return page(todos.filter(todo => !todo.deleted && (args.done || !todo.completed_at))
         .map(todo => ({ id: todo.id, title: todo.title, moduleId: todo.module_id, dueOn: todo.due_on, done: !!todo.completed_at })), args.offset);
     })),
-  tool("add_todo", "Add a todo.", { title: text(), moduleId: text(), dueOn: text("YYYY-MM-DD") }, ["title"], async args =>
-    change("write", "Added a todo", `Add the todo ${quote(args.title)}${args.dueOn ? ` due ${args.dueOn}` : ""}.`, async () =>
-      ({ id: addTodo({ title: args.title, moduleId: args.moduleId, dueOn: args.dueOn }).id }), { adds: args.title, target: { todos: true } })),
-  tool("edit_todo", "Change, finish or delete a todo.", { id: text(), title: text(), dueOn: text("YYYY-MM-DD"), done: flag(), delete: flag() }, ["id"], async args => {
+  tool("add_todo", "Add a todo.", { title: text(), moduleId: text(), dueOn: text("YYYY-MM-DD") }, ["title"], async args => {
+    checkDate(args.dueOn);
+    return change("write", "Added a todo", `Add the todo ${quote(args.title)}${args.dueOn ? ` due ${args.dueOn}` : ""}.`, async () =>
+      ({ id: addTodo({ title: args.title, moduleId: args.moduleId, dueOn: args.dueOn }).id }), { adds: args.title, target: { todos: true } });
+  }),
+  tool("edit_todo", "Change, finish or delete a todo.", { id: text(), title: text(), dueOn: text("YYYY-MM-DD, or empty to clear"), done: flag(), delete: flag() }, ["id"], async args => {
+    checkDate(args.dueOn);
     await queryClient.ensureQueryData(todosQuery);
     const todo = latestTodo(args.id);
     if (!todo) throw new Error("There is no todo with that id.");
-    return change(args.delete ? "delete" : "write", args.delete ? "Deleted a todo" : "Updated a todo",
-      `${args.delete ? "Delete" : "Change"} a todo`, async () => {
-        if (args.delete) deleteTodo(todo.id);
-        else {
-          if (args.title !== undefined || args.dueOn !== undefined) updateTodo(todo.id, { ...args.title !== undefined && { title: args.title }, ...args.dueOn !== undefined && { dueOn: args.dueOn } });
-          if (args.done !== undefined) completeTodo(todo.id, args.done);
-        }
-        return "Done.";
-      }, { removes: args.delete || args.title !== undefined ? todo.title : undefined, adds: args.delete ? undefined : args.title, target: { todos: true } });
+    // A new title or date over an old one loses the old one.
+    const retitled = args.title !== undefined && args.title !== todo.title;
+    const redated = args.dueOn !== undefined && !!todo.dueOn && args.dueOn !== todo.dueOn;
+    const kind = args.delete || retitled || redated ? "delete" : "write";
+    const removes = [args.delete || retitled ? todo.title : "", redated ? `Due ${todo.dueOn}` : ""].filter(Boolean).join("\n");
+    const adds = args.delete ? "" : [retitled ? args.title : "", redated && args.dueOn ? `Due ${args.dueOn}` : ""].filter(Boolean).join("\n");
+    return change(kind, args.delete ? "Deleted a todo" : "Updated a todo", `${args.delete ? "Delete" : "Change"} a todo`, async () => {
+      if (args.delete) deleteTodo(todo.id);
+      else {
+        if (args.title !== undefined || args.dueOn !== undefined) updateTodo(todo.id, { ...args.title !== undefined && { title: args.title }, ...args.dueOn !== undefined && { dueOn: args.dueOn || undefined } });
+        if (args.done !== undefined) completeTodo(todo.id, args.done);
+      }
+      return "Done.";
+    }, { removes: removes || undefined, adds: adds || (args.delete ? undefined : args.title), target: { todos: true } });
   }),
 
   tool("open", "Show the user something: a module's note (headingRef jumps to a section), a file (page) or a question.",

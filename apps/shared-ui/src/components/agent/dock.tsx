@@ -40,7 +40,10 @@ function Enabled() {
   useCommand({ ...action("agent.toggle"), icon: MessageSquare, keywords: ["claude", "codex", "assistant", "ai"], run });
   useEffect(() => {
     const listen = (event: KeyboardEvent) => {
-      if (event.repeat || !matchesShortcut(event, action("agent.toggle").keys)) return;
+      if (event.repeat || event.defaultPrevented || !matchesShortcut(event, action("agent.toggle").keys)) return;
+      // The same keys justify text in the Word and slides editors, and a dialog keeps its own.
+      if (event.target instanceof Element && event.target.closest(".word-editor, .presentation-editor")) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       event.preventDefault();
       toggle();
     };

@@ -173,27 +173,42 @@ export function MentionNavigation({ editor, moduleId, ready }: { editor: Editor 
   return null;
 }
 /** A mention outside a note keeps `fallback` as text once its target is gone. */
-export function MentionLink({ target, fallback }: { target: Target | null; fallback?: string }) {
+export function MentionLink({ target, fallback, inline }: { target: Target | null; fallback?: string; inline?: boolean }) {
   const catalog = useCatalog();
   const open = useOpenReference();
   const { isNative } = useEditorHost();
   const label = target ? mentionLabel(catalog.notes, catalog.files, target, catalog.bankItems) : undefined;
   if (!label && fallback && !catalog.loading) return <span>@{fallback}</span>;
   const shown = label ?? fallback ?? (catalog.loading ? "Loading…" : "Reference unavailable");
-  return <button type="button"
-    data-mention={isNative ? "" : undefined} data-target={isNative ? JSON.stringify(target) : undefined}
-    disabled={!label} onMouseDown={event => event.preventDefault()} onClick={event => {
+  const follow = (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) => {
     if (isNative || !target || !label) return;
     const fullScreen = IS_MAC ? event.metaKey : event.ctrlKey;
     const moduleId = event.currentTarget.closest<HTMLElement>("[data-pdf-note]")?.dataset.pdfNote;
     const assigned = catalog.files.some(file => file.id === target.id && file.moduleId !== null);
     open(target, fullScreen || !assigned ? undefined : moduleId);
-  }} title={shown}>@{shown}</button>;
+  };
+  const props = {
+    "data-mention": isNative ? "" : undefined, "data-target": isNative ? JSON.stringify(target) : undefined,
+    onMouseDown: (event: React.MouseEvent) => event.preventDefault(), onClick: follow, title: shown,
+  };
+  if (inline) return <span {...props} role="button" tabIndex={label ? 0 : -1} aria-disabled={label ? undefined : true} onKeyDown={event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    follow(event);
+  }}>@{shown}</span>;
+  return <button type="button" {...props} disabled={!label}>@{shown}</button>;
 }
 function MentionChip({ node }: NodeViewProps) {
   return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><MentionLink target={mentionTarget(node.attrs.target)} /></NodeViewWrapper>;
 }
 export const MentionView = Mention.extend({ addNodeView: () => ReactNodeViewRenderer(MentionChip) });
+
+function InlineMentionChip({ node }: NodeViewProps) {
+  return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><MentionLink inline target={mentionTarget(node.attrs.target)} /></NodeViewWrapper>;
+}
+/** The message box's mentions, which wrap with the text. */
+export const InlineMentionView = Mention.extend({ addNodeView: () => ReactNodeViewRenderer(InlineMentionChip, { as: "span" }) });
 
 function insertMention(editor: Editor, range: Range, target: MentionTarget) {
   editor.chain().focus().insertContentAt(range, [

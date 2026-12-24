@@ -6,6 +6,7 @@ import { listChats, readChat, titleFrom, writeChat, type ChatMeta } from "./hist
 import type { Approval, Step, StepEnd } from "./mcp.ts";
 import { partsText, type Part } from "./mention-parts.ts";
 import { referenceBlock } from "./references.ts";
+import { newTurn } from "./tools.ts";
 import type { JSONContent } from "@tiptap/core";
 import type { AgentHost, OpenTarget, ToolKind } from "./tools.ts";
 import { windowViewStorage } from "../backend.ts";
@@ -238,7 +239,7 @@ function ensureSession() {
 }
 
 function contextBlock() {
-  return `<context>What the user is looking at now (use get_context to refresh): ${JSON.stringify(host.context())}</context>`;
+  return `<context>What the user is looking at now (use get_context to refresh): ${JSON.stringify(host.context()).replace(/</g, "\\u003c")}</context>`;
 }
 
 /** What was mentioned comes back into the context. */
@@ -252,6 +253,7 @@ export async function send(message: string | Part[]) {
   const parts = typeof message === "string" ? undefined : message;
   const text = typeof message === "string" ? message : partsText(message);
   if (chat.state.status !== "idle" || !text.trim()) return;
+  newTurn();
   const agent = shownAgent();
   const current = generation;
   if (!meta) {
@@ -320,7 +322,8 @@ function leave() {
   void flush();
   meta = undefined;
   saved = undefined;
-  chat.setState(state => ({ ...blank(), history: state.history, view: state.view }));
+  // What was being typed stays in the box.
+  chat.setState(state => ({ ...blank(), history: state.history, view: state.view, draft: state.draft }));
 }
 
 export function newChat() {
@@ -430,6 +433,8 @@ export async function deleteChat(id: string) {
 /** Turning the feature off ends the process; the history stays. */
 function shutDown() {
   leave();
+  // Other windows' agents too, whether or not their chat has noticed yet.
+  void runtime.stopAll?.().catch(() => {});
   restored = false;
 }
 

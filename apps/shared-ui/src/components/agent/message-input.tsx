@@ -4,7 +4,7 @@ import { Extension } from "@tiptap/core";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useSelector } from "@tanstack/react-store";
-import { MentionSuggest, MentionView, useCatalog } from "@/components/mentions";
+import { InlineMentionView, MentionSuggest, useCatalog } from "@/components/mentions";
 import { docParts, type Part } from "@/lib/agent/mention-parts";
 import { chat } from "@/lib/agent/chat";
 import { mentionLabel } from "@/lib/mention-index";
@@ -21,7 +21,7 @@ export function MessageInput({ ref, moduleId, onSubmit, onEmpty }: { ref: Ref<Me
       blockquote: false, bold: false, bulletList: false, code: false, codeBlock: false, dropcursor: false, gapcursor: false, heading: false,
       horizontalRule: false, italic: false, link: false, listItem: false, listKeymap: false, orderedList: false, strike: false, trailingNode: false, underline: false,
     }),
-    MentionView,
+    InlineMentionView,
     MentionSuggest.configure({ moduleId: () => current.current.moduleId ?? "" }),
     // Below the suggestion list, which takes Enter while it is open.
     Extension.create({ name: "send", addKeyboardShortcuts: () => ({ Enter: ({ editor }) => {
@@ -49,7 +49,11 @@ export function MessageInput({ ref, moduleId, onSubmit, onEmpty }: { ref: Ref<Me
   useEffect(() => { onEmpty(blank); }, [blank]);
   useImperativeHandle(ref, () => ({
     // At once: the editor's own focus command waits a frame and would take focus back from the tabs.
-    focus: () => editor?.view.focus(),
+    // After a reload the box can be asked for focus before its editor is on the page.
+    focus: () => {
+      if (editor?.isInitialized) editor.view.focus();
+      else editor?.once("create", () => editor.view.focus());
+    },
     parts: () => editor ? docParts(editor.getJSON(), target => mentionLabel(catalog.notes, catalog.files, target, catalog.bankItems) ?? "Reference unavailable") : [],
     clear: () => editor?.commands.clearContent(true),
   }), [editor, catalog]);
