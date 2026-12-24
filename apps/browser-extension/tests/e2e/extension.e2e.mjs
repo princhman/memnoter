@@ -120,9 +120,15 @@ test("references and saves a page separately, and the snapshot renders offline",
   await popup.selectOption("#group", "g2");
   assert.match(await popup.textContent("#quote"), /^Spacing reviews over days/);
   await popup.click("#reference");
-  await popup.locator("#result", { hasText: "Added the selection to ebbinghaus1885 in Machine Learning." }).waitFor();
+  await popup.locator("#result", { hasText: "Added the selection to “Spacing works” in Machine Learning." }).waitFor();
+  await popup.locator("#copy-status", { hasText: "Page copy saved." }).waitFor();
+  // Referencing again captures nothing; "Update copy" does.
+  await popup.click("#reference");
+  await popup.locator("#copy-status", { hasText: "Page copy already saved." }).waitFor();
+  await popup.locator("#update-copy").click();
+  await popup.locator("#copy-status", { hasText: "Page copy saved." }).waitFor();
   await popup.click("#save-page");
-  await popup.locator("#result", { hasText: "Saved the page to Files in Machine Learning." }).waitFor().catch(async (error) => {
+  await popup.locator("#copy-status", { hasText: "Page saved." }).waitFor().catch(async (error) => {
     console.log("RESULT", await popup.textContent("#result"));
     throw error;
   });
@@ -178,3 +184,41 @@ test("references and saves a page separately, and the snapshot renders offline",
     await offline.close();
   }
 });
+
+test("the bubble references and highlights a selection, and stays out of fields", async () => {
+  const article = await context.newPage();
+  await article.goto(`${pageUrl}?bubble`);
+  const bubble = article.locator("memnoter-bubble");
+  await article.locator("#typed").selectText();
+  await article.locator("#typed").dispatchEvent("mouseup");
+  await article.waitForTimeout(300);
+  assert.equal(await bubble.count(), 0);
+
+  // The shadow root is closed, so press the buttons where they are.
+  const press = async (offset) => {
+    await article.locator("#typed").blur();
+    await article.locator(".styled").selectText();
+    await article.locator(".styled").dispatchEvent("mouseup");
+    await bubble.waitFor({ state: "attached" });
+    const rect = await article.evaluate(() => {
+      const rects = getSelection().getRangeAt(0).getClientRects();
+      return rects[rects.length - 1].toJSON();
+    });
+    await article.waitForTimeout(100);
+    await article.mouse.click(rect.right + offset, rect.bottom + 24);
+  };
+  const before = mock.references.length;
+  await press(-40);
+  await until(() => mock.references.length > before && mock.references.at(-1).snapshotHtml);
+  // The bubble and its mark style are ours, not part of the saved page.
+  assert.doesNotMatch(mock.references.at(-1).snapshotHtml, /memnoter-bubble|::highlight\(memnoter\)/);
+  assert.match(mock.references.at(-1).text, /^Spacing reviews over days/);
+  assert.equal(await article.evaluate(() => CSS.highlights.get("memnoter").size), 1);
+});
+
+async function until(done) {
+  for (let tries = 0; !done(); tries++) {
+    assert.ok(tries < 200, "timed out");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}

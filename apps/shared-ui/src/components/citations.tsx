@@ -13,8 +13,8 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { surfaceClass } from "./ui/surface";
-import { CITE_PREFIX, citationContent, citationKey, citationRuns, noteFormatter, quoteContent, setCitationLibrary, setLocator, type CitationRun } from "@/lib/citations";
-import { createCitationFormatter } from "@/lib/references";
+import { CITE_PREFIX, citationContent, citationKey, citationRuns, listedId, noteFormatter, quoteContent, setCitationLibrary, setLocator, type CitationRun } from "@/lib/citations";
+import { indexLibrary, searchLibrary } from "@/lib/references/search";
 import { useReferences, type ReferenceLibrary } from "@/lib/references/library";
 import { appStore } from "@/lib/store";
 import { useDocuments } from "@/lib/use-documents";
@@ -27,41 +27,32 @@ function splitQuery(query: string) {
   return { filter: (found ? query.slice(0, found.index) : query).trim(), locator: found?.[1] ?? "" };
 }
 
-/** The module's references in Files order, each followed by its quotes. */
+const indexes = new WeakMap<ReferenceLibrary, ReturnType<typeof indexLibrary>>();
+
 function pickerItems(library: ReferenceLibrary, query: string): InsertItem[] {
   const { filter, locator } = splitQuery(query);
-  const terms = filter.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (text: string) => terms.every(term => text.toLocaleLowerCase().includes(term));
-  const formatter = createCitationFormatter(library.references.map(reference => ({ ...reference.csl, id: reference.id })));
-  const groups = [...library.groups, { id: null, name: library.groups.length ? "No group" : "References" }];
-  return groups.flatMap(group => library.references.filter(reference => reference.group_id === group.id).flatMap(reference => {
-    const title = reference.csl.title || "Untitled";
-    const label = formatter.label(reference.id);
-    const detail = locator ? `${label}, p. ${locator}` : label;
-    const text = `${title} ${label} ${reference.citation_key} ${reference.csl.author?.map(name => name.family ?? name.literal).join(" ")}`;
-    const shared = { group: group.name, keywords: [], hint: "", detail };
-    const items: InsertItem[] = [];
-    if (matches(text)) items.push({
+  let index = indexes.get(library);
+  if (!index) indexes.set(library, index = indexLibrary(library));
+  return searchLibrary(index, filter).map(({ reference, quote, title, group, label }) => {
+    const shared = { group, keywords: [], hint: "", detail: locator ? `${label}, p. ${locator}` : label };
+    return quote ? {
+      ...shared, id: quote.id, title: quote.text, icon: QuoteIcon,
+      label: <span className="block max-w-[min(20rem,50vw)] truncate text-muted-foreground">{quote.text}</span>,
+      run: (editor, range) => {
+        const content = quoteContent(editor.state.doc, library.references, reference.id, quote.text, locator, appStore.state.citationStyle);
+        if (!content) return;
+        // The caret goes on to a new line, out of the quote.
+        editor.chain().focus().insertContentAt(range, [content, { type: "paragraph" }]).run();
+      },
+    } : {
       ...shared, id: reference.id, title, icon: BookText,
       label: <span className="block max-w-[min(20rem,50vw)] truncate">{title}</span>,
       run: (editor, range) => {
         const content = citationContent(editor.state.doc, library.references, reference.id, locator, appStore.state.citationStyle);
         if (content) editor.chain().focus().insertContentAt(range, [content, { type: "text", text: " " }]).run();
       },
-    });
-    for (const quote of library.quotes) {
-      if (quote.reference_id !== reference.id || !matches(`${text} ${quote.text}`)) continue;
-      items.push({
-        ...shared, id: quote.id, title: quote.text, icon: QuoteIcon,
-        label: <span className="block max-w-[min(20rem,50vw)] truncate text-muted-foreground">{quote.text}</span>,
-        run: (editor, range) => {
-          const content = quoteContent(editor.state.doc, library.references, reference.id, quote.text, locator, appStore.state.citationStyle);
-          if (content) editor.chain().focus().insertContentAt(range, content).run();
-        },
-      });
-    }
-    return items;
-  }));
+    };
+  });
 }
 
 /** Typing "[@" picks one of the module's references. */
@@ -140,7 +131,7 @@ function CitationPopover({ editor, library, open, onClose }: {
   const run = useEditorState({ editor, selector: ({ editor }) => citationRuns(editor.state.doc)
     .filter(run => run.key === open.key)
     .sort((a, b) => Math.abs(a.from - open.from) - Math.abs(b.from - open.from))[0] });
-  const reference = library.references.find(reference => reference.id === run?.id);
+  const reference = run && library.references.find(reference => reference.id === listedId(library.references, run.id));
   const style = useSelector(appStore, state => state.citationStyle);
   const entry = useMemo(() => reference && noteFormatter(editor.state.doc, library.references, style, reference.id)
     .entries.find(entry => entry.id === reference.id), [editor, library, reference, style]);

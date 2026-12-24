@@ -83,10 +83,12 @@ test("a numbered style renumbers citations and the bibliography when one is cite
 
 test("an inserted quote is an ordinary blockquote and citation, which released builds keep", () => {
   const content = quoteContent(schema.topNodeType.createAndFill(), library, "v", "First line.\nSecond line.", "3");
-  const doc = schema.nodeFromJSON({ type: "doc", content });
+  const doc = schema.nodeFromJSON({ type: "doc", content: [content] });
   doc.check();
-  assert.deepEqual(doc.content.content.map(node => node.type.name), ["blockquote", "paragraph"]);
+  assert.deepEqual(doc.content.content.map(node => node.type.name), ["blockquote"]);
   assert.equal(doc.child(0).childCount, 2);
+  // The citation ends the last quoted paragraph.
+  assert.equal(doc.child(0).child(1).textContent, "Second line. (Vaswani, 2017, p. 3)");
   assert.equal(citationRuns(doc)[0].content, "(Vaswani, 2017, p. 3)");
   assert.equal(hasUnknownContent(prosemirrorJSONToYDoc(schema, doc.toJSON(), "default").getXmlFragment("default"), schema), false);
 });

@@ -16,6 +16,7 @@ import { FileCreateMenuItems } from "@/components/file-create-menu";
 import { MiddleTruncate } from "./middle-truncate";
 import { rowClass, rowFocus } from "./file-row";
 import { ReferencesPlace } from "./references-place";
+import { useReferences } from "@/lib/references/library";
 import { useSelector } from "@tanstack/react-store";
 import { appStore } from "@/lib/store";
 import { NameDialog } from "@/components/name-dialog";
@@ -262,10 +263,13 @@ export function FileBrowser({
 }: FileBrowserProps) {
   const referencesEnabled = useSelector(appStore, state => state.references);
   const showReferences = references && referencesEnabled;
+  const { data: library } = useReferences(moduleId ?? "", showReferences && !!moduleId);
   const native = isNativeHost();
   const canChangeOwner = useDocumentOwnershipMoves();
   const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
   const { data: modules = [] } = useModules();
+  // Across all modules the References rows are content; in one, its references.
+  const hasReferences = showReferences && (moduleId ? !!library?.references.length : modules.length > 0);
   const docs = moduleId ? allDocs.filter(doc => doc.moduleId === moduleId) : allDocs;
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
@@ -880,10 +884,16 @@ export function FileBrowser({
         <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
           {problem && <p role="alert" className="text-center text-sm text-destructive [overflow-wrap:anywhere]">{problem.message}</p>}
           {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
-          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <div className="flex flex-col items-center gap-2 px-2 py-4 text-center text-sm text-muted-foreground">
-            <p>{canCreate && isTauri() ? "Drop files here" : "No files yet"}</p>
-            {canCreate && isTauri() && <Button variant="ghost" className="text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>}
-          </div>}
+          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && (hasReferences
+            // Something is already here, so the invitation stays out of its way.
+            ? canCreate && isTauri() && <div className="flex flex-wrap items-center gap-2 px-2 text-sm text-muted-foreground">
+              <Button variant="ghost" size="sm" className="-ml-2.5 text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>
+              <span>or drop them here</span>
+            </div>
+            : <div className="flex flex-col items-center gap-2 px-2 py-4 text-center text-sm text-muted-foreground">
+              <p>{canCreate && isTauri() ? "Drop files here" : "No files yet"}</p>
+              {canCreate && isTauri() && <Button variant="ghost" className="text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>}
+            </div>)}
           <div className="relative">
             {moduleId ? <div className="relative">
               {showReferences && <ReferencesPlace onOpenPage={onOpen} moduleId={moduleId} moduleName={modules.find(module => module.id === moduleId)?.name || "Untitled module"} />}

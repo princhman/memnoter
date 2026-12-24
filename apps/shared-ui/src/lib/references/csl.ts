@@ -13,6 +13,7 @@ export type CslItem = {
   author?: CslName[];
   editor?: CslName[];
   issued?: CslDate;
+  accessed?: CslDate;
   "container-title"?: string;
   publisher?: string;
   "publisher-place"?: string;

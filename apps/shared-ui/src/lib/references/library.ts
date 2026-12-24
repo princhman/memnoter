@@ -15,11 +15,14 @@ export type Reference = {
   saved_page_file_id: string | null;
   created_at: number;
   updated_at: number;
+  /** Duplicates made on another device while apart, shown as this one. */
+  aliases?: string[];
 };
 export type ReferenceGroup = { id: string; module_id: string; name: string; created_at: number; updated_at: number };
 /** Text selected on a web page; `url` opens the page at it. */
 export type Quote = { id: string; module_id: string; reference_id: string; text: string; url: string; created_at: number; updated_at: number };
-export type ReferenceLibrary = { groups: ReferenceGroup[]; references: Reference[]; quotes: Quote[] };
+/** `highlights` are marks on pages that need no reference. */
+export type ReferenceLibrary = { groups: ReferenceGroup[]; references: Reference[]; quotes: Quote[]; highlights: Quote[] };
 export type NewReference = { csl: CslItem; citationKey?: string; savedPageFileId?: string };
 
 // Under the documents key, so sync and other windows refresh it with Files.
@@ -47,7 +50,7 @@ export const deleteReferenceGroup = (id: string) => write<null>("delete_referenc
 export const deleteQuote = (id: string) => write<null>("delete_reference_quote", { id });
 /** "Reference" on a saved page: the whole page, or `text` as a quote of it. */
 export const referenceFromSavedPage = (documentId: string, text: string) =>
-  write<{ reference_id: string; citation_key: string; quote_id: string | null }>("reference_from_saved_page", { documentId, text });
+  write<{ reference_id: string; title: string; quote_id: string | null }>("reference_from_saved_page", { documentId, text });
 
 /** Saves the references as a .bib file the reader chooses a place for. */
 export async function exportBibtex(name: string, references: Reference[]) {

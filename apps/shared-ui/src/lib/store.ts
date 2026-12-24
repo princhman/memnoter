@@ -22,6 +22,11 @@ export type ModuleView = {
 type ModuleNavigationPreference = "sidebarSections" | "foldableBlocksInOutline";
 type ModuleNavigationOverrides = Record<string, Partial<Record<ModuleNavigationPreference, boolean>>>;
 
+export type ReferenceDestinations = {
+  reference?: { moduleId: string; groupId?: string };
+  page?: { moduleId: string; folderId?: string };
+};
+
 type appState = {
   openedModuleId: string | null;
   modulePageByModule: Record<string, ModulePage>;
@@ -45,6 +50,8 @@ type appState = {
   references: boolean;
   // How this device writes citations and bibliographies.
   citationStyle: CitationStyle;
+  // Where the browser extension saves on this device; absent means last used.
+  referenceDestinations: ReferenceDestinations;
 };
 
 declare global {
@@ -56,6 +63,7 @@ const RECENT_LIMIT = 20;
 const STORAGE_KEY = "app-state";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const CITATION_STYLE_KEY = "app-preference:citationStyle";
+const DESTINATIONS_KEY = "app-preference:referenceDestinations";
 const SAVE_DEBOUNCE_MS = 250;
 const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "references"] as const;
 type Preference = typeof preferenceNames[number];
@@ -78,6 +86,7 @@ const defaultState: appState = {
   swipeToNavigate: true,
   references: false,
   citationStyle: "apa",
+  referenceDestinations: {},
 };
 
 function normalizeState(value: Partial<appState> | null): appState {
@@ -112,6 +121,8 @@ function loadState(): appState {
     }
     const style = localStorage.getItem(CITATION_STYLE_KEY);
     view.citationStyle = isCitationStyle(style) ? style : mainState.citationStyle;
+    const destinations = localStorage.getItem(DESTINATIONS_KEY);
+    view.referenceDestinations = destinations ? JSON.parse(destinations) ?? {} : mainState.referenceDestinations;
     const navigation = localStorage.getItem(MODULE_NAVIGATION_KEY);
     view.moduleNavigation = navigation ? JSON.parse(navigation) ?? {} : mainState.moduleNavigation;
     return view;
@@ -225,6 +236,11 @@ if (isTauri()) {
       appStore.setState(state => ({ ...state, moduleNavigation }));
       return;
     }
+    if (event.key === DESTINATIONS_KEY && event.newValue) {
+      const referenceDestinations = JSON.parse(event.newValue) as ReferenceDestinations;
+      appStore.setState(state => ({ ...state, referenceDestinations }));
+      return;
+    }
     if (event.key === CITATION_STYLE_KEY && isCitationStyle(event.newValue)) {
       const citationStyle = event.newValue;
       appStore.setState(state => ({ ...state, citationStyle }));
@@ -264,6 +280,13 @@ export function setSwipeToNavigate(enabled: boolean) {
 
 export function setReferences(enabled: boolean) {
   setPreference("references", enabled);
+}
+
+export function setReferenceDestinations(referenceDestinations: ReferenceDestinations) {
+  if (isTauri()) {
+    try { localStorage.setItem(DESTINATIONS_KEY, JSON.stringify(referenceDestinations)); } catch { /* Storage may be unavailable. */ }
+  }
+  appStore.setState(state => ({ ...state, referenceDestinations }));
 }
 
 export function setCitationStyle(citationStyle: CitationStyle) {

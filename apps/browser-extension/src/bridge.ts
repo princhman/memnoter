@@ -1,5 +1,5 @@
 // Client for the desktop app's localhost bridge. The contract is BRIDGE.md.
-import type { CslItem, Module } from "./types.ts";
+import type { Added, CslItem, Destinations, Group, Module } from "./types.ts";
 
 export const PORTS = [47113, 47114, 47115, 47116, 47117];
 export const MAX_PAGE_BYTES = 50 * 1024 * 1024;
@@ -89,18 +89,43 @@ export class Bridge {
     throw new BridgeError("bad_request");
   }
 
-  async modules(): Promise<Module[]> {
-    return (await this.request<{ modules: Module[] }>("/v1/modules")).modules;
+  async modules() {
+    return this.request<{ modules: Module[]; destinations: Destinations | null }>("/v1/modules");
   }
 
-  /** "Reference": the page's copy is left out where it can't be captured. */
-  addReference(reference: { moduleId: string; groupId?: string; csl: CslItem; url: string; text?: string } & Partial<PageCopy>) {
-    return this.post<{ referenceId: string; citationKey: string; quoteId: string | null }>("/v1/references", reference);
+  /** "Reference". The page's copy follows with `copyReference` unless `hasCopy`. */
+  reference(reference: { moduleId: string; groupId?: string; csl: CslItem; url: string; text?: string }) {
+    return this.post<{ referenceId: string; title: string; quoteId: string | null; created: boolean; quoted: boolean; hasCopy: boolean }>(
+      "/v1/references",
+      reference,
+    );
+  }
+
+  async copyReference(referenceId: string, page: PageCopy & { url: string; csl?: CslItem }) {
+    await this.post("/v1/references/copy", { referenceId, ...page });
+  }
+
+  /** The saved page Files already holds for `url`, so it needn't be captured. */
+  async findPage(place: { moduleId: string; folderId?: string; url: string }) {
+    return (await this.post<{ documentId: string | null }>("/v1/pages/find", place)).documentId;
   }
 
   /** "Save page": a file, with no reference. */
-  async addPage(page: { moduleId: string; csl: CslItem; url: string } & PageCopy) {
-    await this.post("/v1/pages", page);
+  async addPage(page: { moduleId: string; folderId?: string; update?: boolean; csl: CslItem; url: string } & PageCopy) {
+    return (await this.post<{ documentId: string }>("/v1/pages", page)).documentId;
+  }
+
+  /** `documentId` is null while the page is not saved yet. */
+  highlight(highlight: { moduleId: string; folderId?: string; url: string; text: string }) {
+    return this.post<{ highlightId: string; created: boolean; documentId: string | null }>("/v1/highlights", highlight);
+  }
+
+  createGroup(moduleId: string, name: string) {
+    return this.post<Group>("/v1/groups", { moduleId, name });
+  }
+
+  async undo(added: Added) {
+    await this.post("/v1/undo", added);
   }
 
   private async post<T>(path: string, value: object): Promise<T> {

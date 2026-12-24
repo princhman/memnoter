@@ -3939,6 +3939,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_work_referenced_on_two_offline_devices_shows_once_with_no_stray_copy() {
+        let (a_dir, a, module) = quote_device();
+        let (b_dir, b) = todo_device();
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let call = |core: &crate::Core, command: &str, args: serde_json::Value| {
+            serde_json::from_str::<serde_json::Value>(
+                &crate::dispatch(core, command, &args.to_string()).unwrap(),
+            )
+            .unwrap()
+        };
+        let mut seq = 0;
+        let mut merge = |from: &crate::Core, to: &crate::Core| {
+            transfer(&from.db.lock().unwrap(), &mut to.db.lock().unwrap(), &mut seq)
+        };
+        merge(&a, &b);
+        let module_id = module.as_str().unwrap().to_owned();
+        let reference = |core: &crate::Core, dir: &std::path::Path, text: &str| {
+            let csl = serde_json::json!({ "type": "webpage", "title": "Paper", "URL": "https://a.test/x" });
+            let citing = crate::saved_pages::Citing {
+                module_id: module_id.clone(),
+                group_id: None,
+                csl,
+                text: text.into(),
+                url: "https://a.test/x".into(),
+            };
+            let (done, _) = crate::saved_pages::reference_page(dir, &core.db, citing).unwrap();
+            let page = crate::saved_pages::Page {
+                snapshot_html: "<!DOCTYPE html><p>x</p>".into(),
+                reader_html: String::new(),
+                byline: String::new(),
+                title: "Paper".into(),
+                url: "https://a.test/x".into(),
+                csl: None,
+            };
+            crate::saved_pages::set_reference_page(dir, &core.db, &done.reference_id, page).unwrap();
+            done.reference_id
+        };
+        let first = reference(&a, &a_dir, "shared words");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = reference(&b, &b_dir, "shared words");
+        merge(&a, &b);
+        merge(&b, &a);
+        let library = |core: &crate::Core| {
+            call(core, "references", serde_json::json!({ "moduleId": module }))
+        };
+        assert_eq!(library(&a), library(&b));
+        assert_eq!(library(&a)["references"].as_array().unwrap().len(), 1);
+        assert_eq!(library(&a)["references"][0]["id"], first.as_str());
+        assert_eq!(library(&a)["references"][0]["aliases"], serde_json::json!([second]));
+        assert_eq!(library(&a)["quotes"].as_array().unwrap().len(), 1);
+        for core in [&a, &b] {
+            let documents = call(core, "list_documents", serde_json::json!({}));
+            let documents = documents.as_array().unwrap();
+            assert_eq!(documents.len(), 2);
+            assert!(documents.iter().all(|doc| !doc["referenceId"].is_null()), "{documents:?}");
+        }
+        call(&a, "delete_reference", serde_json::json!({ "id": first }));
+        merge(&a, &b);
+        for core in [&a, &b] {
+            assert_eq!(library(core)["references"], serde_json::json!([]));
+            assert_eq!(call(core, "list_documents", serde_json::json!({})), serde_json::json!([]));
+        }
+        for dir in [a_dir, b_dir] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     fn todo_device() -> (std::path::PathBuf, crate::Core) {
         let dir = std::env::temp_dir().join(format!("todos-{}", uuid::Uuid::new_v4()));
         let core = crate::Core::open(&dir).unwrap();

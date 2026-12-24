@@ -27,6 +27,11 @@ export function linkTarget(href: string, pageUrl: string, systemBrowser: boolean
 }
 
 function rewriteLinks(root: ParentNode, pageUrl: string, systemBrowser: boolean) {
+  // Text shows before a long page's pictures are decoded.
+  for (const image of root.querySelectorAll("img")) {
+    image.setAttribute("loading", "lazy");
+    image.setAttribute("decoding", "async");
+  }
   for (const link of root.querySelectorAll("a, area")) {
     for (const name of ["href", "xlink:href"]) {
       const href = link.getAttribute(name);
@@ -62,6 +67,9 @@ export function frameDocument(html: string, pageUrl: string, systemBrowser: bool
   const charset = page.createElement("meta");
   charset.setAttribute("charset", "utf-8");
   page.head.prepend(charset, policy, base);
+  const marks = page.createElement("style");
+  marks.textContent = "::highlight(memnoter) { background-color: rgb(92 72 230 / 22%); }";
+  page.head.append(marks);
   return `<!DOCTYPE html>${page.documentElement.outerHTML}`;
 }
 

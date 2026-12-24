@@ -46,14 +46,27 @@ Answered even when references are off.
       "groups": [
         { "id": "g1", "name": "Transformers" },
         { "id": "g2", "name": "Attention", "parentId": "g1" }
-      ]
+      ],
+      "folders": [{ "id": "f1", "name": "Papers" }]
     }
-  ]
+  ],
+  "destinations": {
+    "reference": { "moduleId": "...", "groupId": "g2" },
+    "page": { "moduleId": "...", "folderId": "f1" }
+  }
 }
 ```
 
 `groups` are the module's reference groups in display order. `parentId` is
-absent or null for a top-level group.
+absent or null for a top-level group. `folders` are its file folders.
+`destinations` holds the places fixed in the app's References settings; it, or
+either entry, is null for "Last used", which the extension remembers itself. A
+place that no longer exists counts as "Last used".
+
+### `POST /v1/groups`
+
+`{ "moduleId": "...", "name": "Week 1" }` adds a reference group. Reply:
+`{ "id": "...", "name": "Week 1" }`.
 
 ### `POST /v1/references` ("Reference")
 
@@ -63,11 +76,7 @@ absent or null for a top-level group.
   "groupId": "g2",
   "csl": { "type": "article-journal", "title": "..." },
   "url": "https://...",
-  "text": "The selected text,\none line per paragraph.",
-  "snapshotHtml": "<!DOCTYPE html>...",
-  "readerHtml": "<div>...</div>",
-  "byline": "Ada Lovelace",
-  "title": "..."
+  "text": "The selected text,\none line per paragraph."
 }
 ```
 
@@ -78,17 +87,31 @@ reference to `groupId` when given and fills fields it lacks, keeping the ones it
 has.
 
 `text`, when present, is kept as a quote of the reference, with a text fragment
-(`#:~:text=`) added to `url`. The same text twice makes one quote.
-
-`snapshotHtml`, `readerHtml`, `byline` and `title` are the reference's local
-copy of the page; it replaces the previous one and is not listed in Files. They
-are left out when the page can't be copied, as with a PDF. Reply:
+(`#:~:text=`) added to `url`. The same text twice makes one quote. Reply:
 
 ```json
-{ "referenceId": "...", "citationKey": "vaswani2017", "quoteId": "..." }
+{ "referenceId": "...", "title": "...", "citationKey": "vaswani2017",
+  "quoteId": "...", "created": true, "quoted": true, "hasCopy": false }
 ```
 
-`quoteId` is null without `text`.
+`quoteId` is null without `text`. `created` and `quoted` say whether this call
+added the reference and the quote. `hasCopy` is true when the reference has a
+page copy, taking one from the module's saved page of the same address if
+needed; only when it is false, or the user asks to update the copy, does the
+extension capture the page.
+
+### `POST /v1/references/copy`
+
+`{ "referenceId": "...", "url": "...", "csl": {...}, ...page }` keeps the page
+as the reference's local copy, replacing any previous one. It is not listed in
+Files. Reply: `{}`.
+
+### `POST /v1/pages/find`
+
+`{ "moduleId": "...", "folderId": "f1", "url": "..." }` replies
+`{ "documentId": "..." }` when Files has, or can make from a reference's page
+copy, the module's saved page of that address, and `{ "documentId": null }`
+when the page has to be captured.
 
 ### `POST /v1/pages` ("Save page")
 
@@ -98,6 +121,8 @@ keeps `csl` with the file, so it can be referenced later.
 ```json
 {
   "moduleId": "...",
+  "folderId": "f1",
+  "update": false,
   "csl": { "type": "webpage", "title": "..." },
   "url": "https://...",
   "snapshotHtml": "<!DOCTYPE html>...",
@@ -107,7 +132,25 @@ keeps `csl` with the file, so it can be referenced later.
 }
 ```
 
-A request body is at most 50 MiB (52,428,800 bytes). Reply: `{}`.
+With `update`, the module's saved page of the same address is replaced.
+`folderId` is optional. Reply: `{ "documentId": "..." }`.
+
+### `POST /v1/highlights`
+
+`{ "moduleId": "...", "folderId": "f1", "url": "...", "text": "..." }` marks the
+text on the module's saved page of that address. Reply:
+`{ "highlightId": "...", "created": true, "documentId": "..." }`. A null
+`documentId` asks the extension to save the page with `POST /v1/pages`.
+
+### `POST /v1/undo`
+
+`{ "referenceId": "...", "quoteId": "...", "documentId": "..." }`, each
+optional, takes back what one action added: the reference with its quotes and
+copy; else the quote or highlight; and the saved page.
+
+### The page in a request
+
+A request body is at most 50 MiB (52,428,800 bytes).
 
 - `snapshotHtml` is one self-contained document: no scripts, event handlers or
   iframes; images, CSS and fonts as data URLs; a Content-Security-Policy that

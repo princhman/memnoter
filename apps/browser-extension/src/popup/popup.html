@@ -32,17 +32,28 @@
         <label>Module <select id="module"></select></label>
         <label>Group <select id="group"></select></label>
       </div>
+      <div id="new-group" class="new-group" hidden>
+        <input id="group-name" aria-label="New group name" placeholder="Group name" autocomplete="off" />
+        <button type="button" id="create-group">Create</button>
+        <button type="button" id="cancel-group" class="ghost">Cancel</button>
+      </div>
+      <p id="change" class="hint" hidden></p>
 
       <section id="selection" hidden>
         <h2>Selection</h2>
         <blockquote id="quote"></blockquote>
       </section>
 
-      <div class="actions">
+      <div class="actions pair">
         <button type="button" id="reference">Reference</button>
         <button type="button" id="save-page" class="outline">Save page</button>
       </div>
+      <p id="page-place" class="hint" hidden></p>
       <p id="result" class="result" role="status" hidden></p>
+      <div id="copy" class="summary" hidden>
+        <p id="copy-status" class="hint" role="status"></p>
+        <button type="button" id="update-copy" class="ghost" hidden>Update copy</button>
+      </div>
 
       <div class="summary">
         <p id="summary" class="hint"></p>

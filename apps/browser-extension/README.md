@@ -1,9 +1,14 @@
 # Memnoter browser extension
 
-Manifest V3, for Chrome, Edge and Brave. Two actions, through the
-[localhost bridge](BRIDGE.md) into the desktop app. "Reference" adds the page to
-a module's references, with a local copy and any selected text as a quote.
-"Save page" puts an offline snapshot and reader copy in the module's Files.
+Manifest V3, for Chrome, Edge and Brave, saving into the desktop app through
+the [localhost bridge](BRIDGE.md).
+
+- **Reference** adds the page to a module's references, with any selected text
+  as a quote. The reply comes first; the page copy is captured afterwards, and
+  only when the reference has none ("Update copy" takes a new one).
+- **Save page** puts an offline snapshot and reader copy in the module's Files.
+- **The selection bubble** on any page offers Reference and Highlight, saving
+  to the places set in the app's References settings.
 
 ## Run it
 

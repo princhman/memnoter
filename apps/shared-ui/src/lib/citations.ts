@@ -24,7 +24,11 @@ export const BIBLIOGRAPHY = "bibliography";
 export type CiteData = { id: string; key: string; locator: string; text: string };
 export type CitationRun = CiteData & { from: number; to: number };
 /** The part of a stored reference citations need. */
-export type CitedReference = { id: string; csl: CslItem };
+export type CitedReference = { id: string; csl: CslItem; aliases?: string[] };
+
+/** The id a citation's reference is listed under, once duplicates are merged. */
+export const listedId = (references: CitedReference[], id: string) =>
+  references.find(reference => reference.id === id || reference.aliases?.includes(id))?.id ?? id;
 
 export function citeHref({ id, key, locator, text }: CiteData) {
   const params = new URLSearchParams({ k: key, ...(locator ? { p: locator } : {}), t: text });
@@ -70,8 +74,8 @@ export const isBibliography = (node: Node) => node.type.name === "codeBlock" && 
 /** Formats the works this note cites, which decides 2024a, initials and numbers. */
 export function noteFormatter(doc: Node, references: CitedReference[], style: CitationStyle = "apa", also?: string) {
   // In the order first cited, which numbers them in IEEE and Vancouver.
-  const cited = new Set(citationRuns(doc).map(run => run.id));
-  if (also) cited.add(also);
+  const cited = new Set(citationRuns(doc).map(run => listedId(references, run.id)));
+  if (also) cited.add(listedId(references, also));
   const items = references.filter(reference => cited.has(reference.id)).map(reference => ({ ...reference.csl, id: reference.id }));
   const formatter = createCitationFormatter(items, { style, order: [...cited] });
   return { formatter, entries: formatter.bibliography() };
@@ -88,7 +92,7 @@ export function refreshCitations(state: EditorState, references: CitedReference[
   const tr = state.tr;
   // Backwards, so earlier positions stay true.
   for (const run of [...runs].reverse()) {
-    const next = formatter.cite([{ id: run.id, locator: run.locator }]);
+    const next = formatter.cite([{ id: listedId(references, run.id), locator: run.locator }]);
     const start = run.content.indexOf(run.text);
     if (!next || start < 0) continue;
     // Two devices updating one citation at once leaves it written twice.
@@ -124,21 +128,24 @@ export function setCitationLibrary(view: EditorView, next: CitationState) {
 }
 
 export function citationContent(doc: Node, references: CitedReference[], id: string, locator: string, style?: CitationStyle) {
-  const text = noteFormatter(doc, references, style, id).formatter.cite([{ id, locator }]);
+  const text = noteFormatter(doc, references, style, id).formatter.cite([{ id: listedId(references, id), locator }]);
   if (!text) return null;
   const href = citeHref({ id, key: crypto.randomUUID().slice(0, 8), locator, text });
   return { type: "text", text, marks: [{ type: "link", attrs: { href } }] };
 }
 
-/** A quote as a blockquote, then its citation on the line after it. */
+/** A quote as a blockquote, its citation ending the last paragraph. */
 export function quoteContent(doc: Node, references: CitedReference[], id: string, quote: string, locator: string, style?: CitationStyle) {
   const citation = citationContent(doc, references, id, locator, style);
   if (!citation) return null;
-  const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
-  return [
-    { type: "blockquote", content: quote.split("\n").filter(Boolean).map(paragraph) },
-    { type: "paragraph", content: [citation, { type: "text", text: " " }] },
-  ];
+  const lines = quote.split("\n").filter(Boolean);
+  return {
+    type: "blockquote",
+    content: lines.map((text, index) => ({
+      type: "paragraph",
+      content: index < lines.length - 1 ? [{ type: "text", text }] : [{ type: "text", text: `${text} ` }, citation],
+    })),
+  };
 }
 
 export function bibliographyContent(doc: Node, references: CitedReference[], style?: CitationStyle) {
@@ -150,7 +157,7 @@ export function bibliographyContent(doc: Node, references: CitedReference[], sty
 export function setLocator(view: EditorView, run: CitationRun, references: CitedReference[], locator: string) {
   const { state } = view;
   const { link } = state.schema.marks;
-  const text = noteFormatter(state.doc, references, citationKey.getState(state)?.style).formatter.cite([{ id: run.id, locator }]);
+  const text = noteFormatter(state.doc, references, citationKey.getState(state)?.style).formatter.cite([{ id: listedId(references, run.id), locator }]);
   if (!text) return;
   const mark = link.create({ href: citeHref({ ...run, locator, text }) });
   const marks = state.doc.resolve(run.from + 1).marks().filter(each => each.type !== link);

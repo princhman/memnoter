@@ -10,7 +10,7 @@ const out = `${root}/dist`;
 await rm(out, { recursive: true, force: true });
 await mkdir(`${out}/icons`, { recursive: true });
 const shared = { bundle: true, outdir: out, target: "chrome116", charset: "utf8", legalComments: "eof", absWorkingDir: root };
-await build({ ...shared, format: "iife", entryPoints: { content: "src/content.ts" } });
+await build({ ...shared, format: "iife", entryPoints: { content: "src/content.ts", bubble: "src/bubble/bubble.ts" } });
 await build({
   ...shared,
   format: "esm",

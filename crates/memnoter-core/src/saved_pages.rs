@@ -2,6 +2,7 @@
 //! or a reference's own copy.
 //! The snapshot is the document itself; the reader copy and what the viewer
 //! shows above it travel in a trailing comment, so both sync together.
+use crate::file_folders::FileFolderItem;
 use crate::{add_document_bytes, db_err, documents, references, CommandResult, Db};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -52,18 +53,79 @@ fn fits(bytes: &[u8]) -> bool {
     documents::validate_size(bytes.len() as u64).is_ok()
 }
 
+/// Where "Save page" puts a file.
+pub struct Place {
+    pub module_id: String,
+    pub folder_id: Option<String>,
+}
+
 /// "Save page": a file in the module's Files. None when it is too large.
-pub fn save_page(
-    data_dir: &Path,
-    db: &Db,
-    module_id: String,
-    page: Page,
-) -> CommandResult<Option<String>> {
+pub fn save_page(data_dir: &Path, db: &Db, place: &Place, page: Page) -> CommandResult<Option<String>> {
     let bytes = compose(&page)?;
     if !fits(&bytes) {
         return Ok(None);
     }
-    add_page(data_dir, db, &module_id, &page.title, bytes).map(Some)
+    add_file(data_dir, db, place, &page.title, &page.url, bytes).map(Some)
+}
+
+fn add_file(data_dir: &Path, db: &Db, place: &Place, title: &str, url: &str, bytes: Vec<u8>) -> CommandResult<String> {
+    let id = add_page(data_dir, db, &place.module_id, title, bytes)?;
+    references::record_page(db, &id, &place.module_id, None, url)?;
+    if let Some(folder_id) = &place.folder_id {
+        let item = FileFolderItem::Placement {
+            id: id.clone(),
+            folder_id: Some(folder_id.clone()),
+            sort_order: chrono::Utc::now().timestamp_millis(),
+        };
+        crate::file_folders::save_file_folder_item(db, item)?;
+    }
+    Ok(id)
+}
+
+fn exists(db: &Db, id: &str) -> CommandResult<bool> {
+    db.lock()?
+        .query_row("select exists(select 1 from documents where id = ?1)", [id], |row| row.get(0))
+        .map_err(db_err)
+}
+
+/// None while the file is gone or not yet downloaded.
+fn bytes_of(data_dir: &Path, db: &Db, document_id: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let content = documents::read_document_content(data_dir, db, document_id.to_owned()).ok()?;
+    base64::engine::general_purpose::STANDARD.decode(content.base64).ok()
+}
+
+/// The module's saved page of `url` in Files, made from a reference's copy of
+/// it when there is only that. None when the page has to be captured.
+pub fn existing_page(data_dir: &Path, db: &Db, place: &Place, url: &str) -> CommandResult<Option<String>> {
+    for id in references::saved_page_ids(db, &place.module_id, url)? {
+        if exists(db, &id)? {
+            return Ok(Some(id));
+        }
+    }
+    let Some(bytes) = references::copy_at(db, &place.module_id, url)?.and_then(|copy| bytes_of(data_dir, db, &copy)) else {
+        return Ok(None);
+    };
+    let title = trailer(&bytes).map(|trailer| trailer.title).unwrap_or_default();
+    add_file(data_dir, db, place, &title, url, bytes).map(Some)
+}
+
+/// "Update copy" of a saved page: the new capture takes the place of the old.
+/// None when it is too large.
+pub fn update_page(data_dir: &Path, db: &Db, mut place: Place, page: Page) -> CommandResult<Option<String>> {
+    let old = references::saved_page_ids(db, &place.module_id, &page.url)?;
+    let folder = crate::file_folders::file_folder_items(db)?.into_iter().find_map(|item| match item {
+        FileFolderItem::Placement { id, folder_id, .. } if old.contains(&id) => folder_id,
+        _ => None,
+    });
+    place.folder_id = folder.or(place.folder_id);
+    let Some(id) = save_page(data_dir, db, &place, page)? else {
+        return Ok(None);
+    };
+    for previous in old {
+        documents::delete_page_copy(data_dir, db, previous)?;
+    }
+    Ok(Some(id))
 }
 
 /// Replaces the reference's page copy with `bytes`.
@@ -73,9 +135,11 @@ fn keep_copy(
     module_id: &str,
     reference_id: &str,
     title: &str,
+    url: &str,
     bytes: Vec<u8>,
 ) -> CommandResult<()> {
     let copy = add_page(data_dir, db, module_id, title, bytes)?;
+    references::record_page(db, &copy, module_id, Some(reference_id), url)?;
     match references::set_page(db, reference_id, copy.clone()) {
         Ok(Some(previous)) => documents::delete_page_copy(data_dir, db, previous),
         Ok(None) => Ok(()),
@@ -86,30 +150,37 @@ fn keep_copy(
     }
 }
 
-/// What the extension sends for "Reference". `page` is absent where the
-/// browser can't copy one, as with a PDF.
+/// Keeps the captured `page` as the reference's copy. False when it is too large.
+pub fn set_reference_page(data_dir: &Path, db: &Db, reference_id: &str, page: Page) -> CommandResult<bool> {
+    let bytes = compose(&page)?;
+    if !fits(&bytes) {
+        return Ok(false);
+    }
+    let reference = references::find_reference(db, reference_id)?;
+    keep_copy(data_dir, db, &reference.module_id, &reference.id, &page.title, &page.url, bytes)?;
+    Ok(true)
+}
+
+/// Whether the reference's page copy is there to reuse.
+fn has_copy(db: &Db, reference_id: &str) -> CommandResult<bool> {
+    match references::find_reference(db, reference_id)?.saved_page_file_id {
+        Some(copy) => exists(db, &copy),
+        None => Ok(false),
+    }
+}
+
+/// What the extension sends for "Reference".
 pub struct Citing {
     pub module_id: String,
     pub group_id: Option<String>,
     pub csl: serde_json::Value,
     pub text: String,
     pub url: String,
-    pub page: Option<Page>,
 }
 
-/// None when the page is too large.
-pub fn reference_page(
-    data_dir: &Path,
-    db: &Db,
-    citing: Citing,
-) -> CommandResult<Option<references::Referenced>> {
-    let copy = match &citing.page {
-        Some(page) => Some((page.title.clone(), compose(page)?)),
-        None => None,
-    };
-    if copy.as_ref().is_some_and(|(_, bytes)| !fits(bytes)) {
-        return Ok(None);
-    }
+/// References the work, and says whether it has a page copy: its own, or one
+/// taken now from the module's saved page of the same address.
+pub fn reference_page(data_dir: &Path, db: &Db, citing: Citing) -> CommandResult<(references::Referenced, bool)> {
     let done = references::upsert(
         db,
         &citing.module_id,
@@ -118,10 +189,15 @@ pub fn reference_page(
         &citing.text,
         &citing.url,
     )?;
-    if let Some((title, bytes)) = copy {
-        keep_copy(data_dir, db, &citing.module_id, &done.reference_id, &title, bytes)?;
+    if has_copy(db, &done.reference_id)? {
+        return Ok((done, true));
     }
-    Ok(Some(done))
+    let saved = references::saved_page_ids(db, &citing.module_id, &citing.url)?;
+    let Some(bytes) = saved.iter().find_map(|id| bytes_of(data_dir, db, id)) else {
+        return Ok((done, false));
+    };
+    keep_copy(data_dir, db, &citing.module_id, &done.reference_id, &done.title, &citing.url, bytes)?;
+    Ok((done, true))
 }
 
 #[derive(Deserialize)]
@@ -132,6 +208,15 @@ struct Trailer {
     csl: Option<serde_json::Value>,
 }
 
+fn trailer(bytes: &[u8]) -> CommandResult<Trailer> {
+    String::from_utf8_lossy(bytes)
+        .rsplit_once(TRAILER)
+        .and_then(|(_, rest)| rest.trim_end().strip_suffix("-->"))
+        .ok_or("This file has no page details")
+        .map_err(str::to_owned)
+        .and_then(|json| serde_json::from_str(json).map_err(|error| error.to_string()))
+}
+
 /// "Reference" in the app's page viewer, from the metadata captured with the
 /// page. `text` is the selection, "" for the whole page.
 pub fn reference_saved_page(
@@ -140,36 +225,31 @@ pub fn reference_saved_page(
     document_id: String,
     text: String,
 ) -> CommandResult<references::Referenced> {
-    use base64::Engine;
     let (module_id, reference_id): (Option<String>, Option<String>) = db
         .lock()?
         .query_row(
-            "select module_id, (select id from reference_items
-                 where saved_page_file_id = documents.id and not deleted)
+            "select module_id, coalesce((select reference_id from reference_quotes
+                 where id = documents.id and kind = 'copy'), (select id from reference_items
+                 where saved_page_file_id = documents.id and not deleted))
              from documents where id = ?1",
             [&document_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(db_err)?;
     let module_id = module_id.ok_or("Move this page to a module first")?;
-    let content = documents::read_document_content(data_dir, db, document_id)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(content.base64)
-        .map_err(db_err)?;
-    let trailer: Trailer = String::from_utf8_lossy(&bytes)
-        .rsplit_once(TRAILER)
-        .and_then(|(_, rest)| rest.trim_end().strip_suffix("-->"))
-        .ok_or("This file has no page details")
-        .map_err(str::to_owned)
-        .and_then(|json| serde_json::from_str(json).map_err(|error| error.to_string()))?;
+    let bytes = bytes_of(data_dir, db, &document_id).ok_or("This page isn't downloaded yet")?;
+    let trailer = trailer(&bytes)?;
     // A reference's own copy: quote it, and keep the page open as it is.
     if let Some(id) = reference_id {
+        let id = references::find_reference(db, &id)?.id;
         return references::quote_reference(db, &id, &text, &trailer.url);
     }
     let csl = trailer.csl.unwrap_or_else(|| {
         serde_json::json!({ "type": "webpage", "title": trailer.title, "URL": trailer.url })
     });
     let done = references::upsert(db, &module_id, None, csl, &text, &trailer.url)?;
-    keep_copy(data_dir, db, &module_id, &done.reference_id, &trailer.title, bytes)?;
+    if !has_copy(db, &done.reference_id)? {
+        keep_copy(data_dir, db, &module_id, &done.reference_id, &trailer.title, &trailer.url, bytes)?;
+    }
     Ok(done)
 }

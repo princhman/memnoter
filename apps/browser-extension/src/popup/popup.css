@@ -80,10 +80,15 @@ button.icon svg { display: block; width: 16px; height: 16px; fill: none; stroke:
 .notice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 
 .actions { align-items: stretch; margin-top: 4px; }
+.actions.pair { display: grid; grid-template-columns: 1fr 1fr; }
+.new-group { display: flex; gap: 6px; }
+.new-group input { flex: 1; }
+.new-group button { flex: none; }
 h2 { margin: 0 0 3px; font: inherit; font-weight: 500; }
 blockquote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin: 0; padding: 6px 9px; border-radius: 0.625rem; background: var(--muted); color: var(--muted-foreground); white-space: pre-line; overflow-wrap: anywhere; }
 .summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .summary p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#copy p { white-space: normal; }
 .summary button { flex: none; height: 26px; padding: 0 8px; }
 .result { overflow-wrap: anywhere; }
 .result.error { color: var(--destructive); }

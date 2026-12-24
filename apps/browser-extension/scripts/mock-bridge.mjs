@@ -12,18 +12,20 @@ export const MODULES = [
   {
     id: "m1",
     name: "Machine Learning",
+    folders: [{ id: "f1", name: "Papers" }],
     groups: [
       { id: "g1", name: "Transformers" },
       { id: "g2", name: "Attention", parentId: "g1" },
       { id: "g3", name: "Optimisation" },
     ],
   },
-  { id: "m2", name: "Modern History", groups: [] },
+  { id: "m2", name: "Modern History", groups: [], folders: [] },
 ];
 
-export function createMockBridge({ token = "dev-token", out, referencesEnabled = true } = {}) {
+export function createMockBridge({ token = "dev-token", out, referencesEnabled = true, destinations = null } = {}) {
   const references = [];
   const pages = [];
+  let written = 0;
   const server = createServer(async (request, response) => {
     const send = (status, body) => {
       response.writeHead(status, { "Content-Type": "application/json" });
@@ -36,7 +38,7 @@ export function createMockBridge({ token = "dev-token", out, referencesEnabled =
     const route = `${request.method} ${request.url}`;
     if (route === "GET /v1/status") return send(200, { app: "memnoter", version: "0.0.0-mock", referencesEnabled });
     if (!referencesEnabled) return fail(403, "references_disabled");
-    if (route === "GET /v1/modules") return send(200, { modules: MODULES });
+    if (route === "GET /v1/modules") return send(200, { modules: MODULES, destinations });
 
     const chunks = [];
     let size = 0;
@@ -51,26 +53,56 @@ export function createMockBridge({ token = "dev-token", out, referencesEnabled =
     } catch {
       return fail(400, "bad_request");
     }
-    if (route === "POST /v1/references" || route === "POST /v1/pages") {
-      const module = MODULES.find((item) => item.id === body.moduleId);
-      if (!module || (body.groupId && !module.groups.some((group) => group.id === body.groupId))) return fail(404, "not_found");
+    const module = MODULES.find((item) => item.id === body.moduleId);
+    const keep = async () => {
+      if (!out || !body.snapshotHtml) return;
+      const name = `${out}/page-${++written}`;
+      await mkdir(out, { recursive: true });
+      await writeFile(`${name}-snapshot.html`, body.snapshotHtml);
+      await writeFile(`${name}-reader.html`, body.readerHtml);
+    };
+    const address = (url) => url.split("#")[0].replace(/\/$/, "");
+    const savedPage = () => pages.findIndex((page) => page.moduleId === body.moduleId && address(page.url) === address(body.url));
+    const documentId = () => (savedPage() < 0 ? null : `d${savedPage() + 1}`);
+    if (route === "POST /v1/references/copy") {
+      const reference = references[Number(body.referenceId.slice(1)) - 1];
+      if (!reference) return fail(404, "not_found");
+      Object.assign(reference, { snapshotHtml: body.snapshotHtml, readerHtml: body.readerHtml });
+      await keep();
+      console.log(`page copy: ${(size / 1024).toFixed(0)} KB from ${body.url}`);
+      return send(200, {});
+    }
+    if (route === "POST /v1/undo") {
+      console.log("undo", body);
+      return send(200, {});
+    }
+    if (!module || (body.groupId && !module.groups.some((group) => group.id === body.groupId))) return fail(404, "not_found");
+    if (route === "POST /v1/groups") {
+      const group = { id: `g${module.groups.length + 10}`, name: body.name };
+      module.groups.push(group);
+      return send(200, group);
+    }
+    if (route === "POST /v1/pages/find") return send(200, { documentId: documentId() });
+    if (route === "POST /v1/highlights") {
+      console.log(`highlight "${body.text}" on ${body.url}`);
+      return send(200, { highlightId: "h1", created: true, documentId: documentId() });
+    }
+    if (route === "POST /v1/pages") {
       if (!body.csl?.type) return fail(400, "bad_request");
-      if (out && body.snapshotHtml) {
-        const name = `${out}/page-${references.length + pages.length + 1}`;
-        await mkdir(out, { recursive: true });
-        await writeFile(`${name}-snapshot.html`, body.snapshotHtml);
-        await writeFile(`${name}-reader.html`, body.readerHtml);
-      }
-      if (route === "POST /v1/pages") {
-        pages.push(body);
-        console.log(`page for ${body.moduleId}: ${(size / 1024).toFixed(0)} KB from ${body.url}`);
-        return send(200, {});
-      }
-      const family = body.csl.author?.[0]?.family ?? body.csl.author?.[0]?.literal ?? "ref";
-      const citationKey = `${family.normalize("NFKD").replace(/[^a-z]/gi, "").toLowerCase()}${body.csl.issued?.["date-parts"][0][0] ?? ""}`;
-      references.push(body);
-      console.log(`reference ${citationKey}: ${body.csl.title}${body.text ? `, quoting "${body.text}"` : ""}`);
-      return send(200, { referenceId: `r${references.length}`, citationKey, quoteId: body.text ? `q${references.length}` : null });
+      await keep();
+      pages.push(body);
+      console.log(`page for ${body.moduleId}: ${(size / 1024).toFixed(0)} KB from ${body.url}`);
+      return send(200, { documentId: `d${pages.length}` });
+    }
+    if (route === "POST /v1/references") {
+      if (!body.csl?.type) return fail(400, "bad_request");
+      const found = references.findIndex((item) => item.moduleId === body.moduleId && address(item.url) === address(body.url));
+      const at = found < 0 ? references.push(body) - 1 : found;
+      console.log(`reference: ${body.csl.title}${body.text ? `, quoting "${body.text}"` : ""}`);
+      return send(200, {
+        referenceId: `r${at + 1}`, title: body.csl.title ?? "Untitled", quoteId: body.text ? `q${at + 1}` : null,
+        created: found < 0, quoted: !!body.text, hasCopy: !!references[at].snapshotHtml,
+      });
     }
     return fail(404, "not_found");
   });

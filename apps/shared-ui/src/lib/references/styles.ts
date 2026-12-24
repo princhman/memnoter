@@ -1,8 +1,8 @@
 /** How each citation style writes an entry and an in-text citation. */
-import type { CslItem, CslName } from "./csl.ts";
+import { cslYear, type CslItem, type CslName } from "./csl.ts";
 import {
   close, creators, dateParts, dated, doiName, familyName, initialList, initials, isChapter, linkOf, list, ordinal,
-  pageLocator, pageRange, pagesText, quoted, sentence, standalone, titleOf, type Run,
+  pageLocator, pageRange, pagesText, quoted, retrieved, isWeb, sentence, standalone, titleOf, type Run,
 } from "./text.ts";
 
 export type CitationStyle = "apa" | "mla" | "chicago" | "harvard" | "ieee" | "vancouver";
@@ -135,7 +135,9 @@ function apaSource(item: CslItem): Run[] {
     const author = item.author?.length === 1 ? familyName(item.author[0]) : "";
     if (source && source !== author) runs.push({ text: sentence(source) });
   }
-  const link = linkOf(item);
+  let link = linkOf(item);
+  const read = !cslYear(item) && retrieved(item);
+  if (read) link = `Retrieved ${read.month} ${read.day}, ${read.year}, from ${link}`;
   if (link) runs.push({ text: runs.length ? ` ${link}` : link });
   return runs;
 }
@@ -204,7 +206,10 @@ const mla: Style = {
       pages,
     ]);
     const link = linkOf(item);
-    return spaced(author ? [{ text: sentence(author) }] : [], title, source, link ? [{ text: sentence(link) }] : []);
+    const read = !cslYear(item) && retrieved(item);
+    const month = read && mlaMonths[Number(item.accessed?.["date-parts"]?.[0]?.[1]) - 1];
+    return spaced(author ? [{ text: sentence(author) }] : [], title, source, link ? [{ text: sentence(link) }] : [],
+      read ? [{ text: `Accessed ${read.day} ${month} ${read.year}.` }] : []);
   },
   cite(cited, narrative) {
     const parts = cited.map(work => {
@@ -248,7 +253,9 @@ const chicago: Style = {
       source = clause([edition(item), item.type === "thesis" && (item.genre ?? "Thesis"), item.publisher]);
     }
     const link = linkOf(item);
-    return spaced(...head, source, link ? [{ text: sentence(link) }] : []);
+    const read = !year && retrieved(item);
+    return spaced(...head, source, read ? [{ text: `Accessed ${read.month} ${read.day}, ${read.year}.` }] : [],
+      link ? [{ text: sentence(link) }] : []);
   },
   cite: authorYear({ and: "and", limit: 3, comma: "" }),
 };
@@ -284,7 +291,8 @@ const harvard: Style = {
       entry = clause([head, container ? italic(container) : item.publisher, issue, pages]);
     }
     const link = linkOf(item);
-    return link ? join(entry, ` Available at: ${link}`) : entry;
+    const read = (isWeb(item) || !year) && retrieved(item);
+    return link ? join(entry, ` Available at: ${link}${read ? ` (Accessed: ${read.day} ${read.month} ${read.year}).` : ""}`) : entry;
   },
   cite: authorYear({ and: "and", limit: 4, comma: "," }),
 };
@@ -319,7 +327,9 @@ const ieee: Style = {
     const short = month && (month.length > 4 ? `${month.slice(0, month === "September" ? 4 : 3)}.` : month);
     const date = year && [short, short && day && dated.has(item.type ?? "") ? `${day},` : "", year].filter(Boolean).join(" ");
     const pages = item.page ? pagesText(pageRange(String(item.page))) : "";
-    const link = item.DOI ? `doi: ${doiName(item.DOI)}.` : item.URL ? `[Online]. Available: ${item.URL}` : "";
+    const read = (isWeb(item) || !year) && retrieved(item);
+    const accessed = read ? `Accessed: ${read.month.length > 4 ? `${read.month.slice(0, read.month === "September" ? 4 : 3)}.` : read.month} ${read.day}, ${read.year}. ` : "";
+    const link = item.DOI ? `doi: ${doiName(item.DOI)}.` : item.URL ? `${accessed}[Online]. Available: ${item.URL}` : "";
     const opening = join(`[${number}] `, author && `${author}, `);
     let body: Run[];
     if (own) {
@@ -373,7 +383,9 @@ const vancouver: Style = {
       const journal = container || item.publisher;
       source = [journal && sentence(journal), published && sentence(published)].filter(Boolean).join(" ");
     }
-    const link = item.DOI ? `doi: ${doiName(item.DOI)}` : item.URL ? `Available from: ${item.URL}` : "";
+    const read = (web || !year) && retrieved(item);
+    const cited = read ? `[cited ${read.year} ${read.month.slice(0, 3)} ${read.day}]. ` : "";
+    const link = item.DOI ? `doi: ${doiName(item.DOI)}` : item.URL ? `${cited}Available from: ${item.URL}` : "";
     return [{ text: [`${number}.`, author, title, source, link].filter(Boolean).join(" ") }];
   },
   cite: numbered("(", ")", 3),

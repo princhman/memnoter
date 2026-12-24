@@ -5,7 +5,7 @@ use crate::{db_err, sync, CommandResult, Db};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
 
@@ -23,6 +23,10 @@ pub struct Reference {
     pub updated_at: i64,
     #[serde(default)]
     pub deleted: bool,
+    /// Later references to the same work, made on another device while apart.
+    /// They are shown as this one, and citations of them resolve to it.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,12 +40,20 @@ pub struct ReferenceGroup {
     pub deleted: bool,
 }
 
-/// Text selected on a web page, kept on its reference.
+/// A row about a web page. `kind` says which:
+/// - `quote`: text selected on the page, kept on its reference;
+/// - `highlight`: text marked on a page, without a reference;
+/// - `page`: the file `id` is the module's saved page of `url`;
+/// - `copy`: the file `id` is a page copy of the reference, so it never shows
+///   in Files, even if the reference came to point at another copy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Quote {
     pub id: String,
     pub module_id: String,
+    /// Empty for `highlight` and `page`.
     pub reference_id: String,
+    #[serde(default = "quote_kind")]
+    pub kind: String,
     /// One line per paragraph of the selection.
     pub text: String,
     /// The page's address with a text fragment pointing at the quote.
@@ -52,12 +64,18 @@ pub struct Quote {
     pub deleted: bool,
 }
 
-/// A module's live references, groups and quotes, in the order they were added.
+fn quote_kind() -> String {
+    "quote".into()
+}
+
+/// A module's live references, groups, quotes and highlights, in the order they
+/// were added.
 #[derive(Debug, Serialize)]
 pub struct ReferenceLibrary {
     pub groups: Vec<ReferenceGroup>,
     pub references: Vec<Reference>,
     pub quotes: Vec<Quote>,
+    pub highlights: Vec<Quote>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,10 +117,23 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
             url TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
-            deleted INTEGER NOT NULL DEFAULT 0
+            deleted INTEGER NOT NULL DEFAULT 0,
+            kind TEXT NOT NULL DEFAULT 'quote'
         );",
     )
-    .map_err(db_err)
+    .map_err(db_err)?;
+    let has_kind: bool = conn
+        .query_row(
+            "select exists(select 1 from pragma_table_info('reference_quotes') where name = 'kind')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !has_kind {
+        conn.execute("alter table reference_quotes add column kind TEXT NOT NULL DEFAULT 'quote'", [])
+            .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 const REFERENCE_COLUMNS: &str =
@@ -122,6 +153,7 @@ fn reference_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reference> {
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
         deleted: row.get(8)?,
+        aliases: Vec::new(),
     })
 }
 
@@ -219,7 +251,7 @@ pub(crate) fn read_quotes(
 ) -> CommandResult<Vec<Quote>> {
     let mut stmt = conn
         .prepare(
-            "select id, module_id, reference_id, text, url, created_at, updated_at, deleted
+            "select id, module_id, reference_id, text, url, created_at, updated_at, deleted, kind
              from reference_quotes where ?1 is null or module_id = ?1 order by created_at, id",
         )
         .map_err(db_err)?;
@@ -234,6 +266,7 @@ pub(crate) fn read_quotes(
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
                 deleted: row.get(7)?,
+                kind: row.get(8)?,
             })
         })
         .map_err(db_err)?;
@@ -243,12 +276,12 @@ pub(crate) fn read_quotes(
 pub(crate) fn store_quote(conn: &Connection, quote: &Quote) -> CommandResult<bool> {
     conn.execute(
         "insert into reference_quotes
-         (id, module_id, reference_id, text, url, created_at, updated_at, deleted)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         (id, module_id, reference_id, text, url, created_at, updated_at, deleted, kind)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          on conflict(id) do update set module_id = ?2, reference_id = ?3, text = ?4, url = ?5,
-             created_at = ?6, updated_at = ?7, deleted = ?8
+             created_at = ?6, updated_at = ?7, deleted = ?8, kind = ?9
          where module_id is not ?2 or reference_id is not ?3 or text is not ?4 or url is not ?5
-             or created_at is not ?6 or updated_at is not ?7 or deleted is not ?8",
+             or created_at is not ?6 or updated_at is not ?7 or deleted is not ?8 or kind is not ?9",
         params![
             quote.id,
             quote.module_id,
@@ -258,6 +291,7 @@ pub(crate) fn store_quote(conn: &Connection, quote: &Quote) -> CommandResult<boo
             quote.created_at,
             quote.updated_at,
             quote.deleted,
+            quote.kind,
         ],
     )
     .map(|count| count > 0)
@@ -281,10 +315,12 @@ fn library(conn: &Connection, module_id: &str) -> CommandResult<ReferenceLibrary
     let group_ids: HashSet<&str> = groups.iter().map(|group| group.id.as_str()).collect();
     let mut references = read_references(conn, Some(module_id))?;
     references.retain(|reference| !reference.deleted);
-    // Two devices can pick the same key while offline. The older reference
-    // keeps it, and every device suffixes the others the same way.
-    let mut taken = HashSet::new();
-    for reference in &mut references {
+    // Two devices can reference the same work while apart. The older reference
+    // stands for both, the same way on every device and without rewriting rows.
+    let mut canonical: HashMap<(String, String), usize> = HashMap::new();
+    let mut merged: HashMap<String, String> = HashMap::new();
+    let mut shown: Vec<Reference> = Vec::new();
+    for mut reference in references {
         // A deleted group releases its references without rewriting them.
         if reference
             .group_id
@@ -293,17 +329,60 @@ fn library(conn: &Connection, module_id: &str) -> CommandResult<ReferenceLibrary
         {
             reference.group_id = None;
         }
+        match work(&reference.csl).map(|work| *canonical.entry(work).or_insert(shown.len())) {
+            Some(index) if index < shown.len() => {
+                let first = &mut shown[index];
+                merged.insert(reference.id.clone(), first.id.clone());
+                first.aliases.push(reference.id);
+                first.saved_page_file_id = first.saved_page_file_id.take().or(reference.saved_page_file_id);
+                first.group_id = first.group_id.take().or(reference.group_id);
+            }
+            _ => shown.push(reference),
+        }
+    }
+    // Two devices can pick the same key while offline. The older reference
+    // keeps it, and every device suffixes the others the same way.
+    let mut taken = HashSet::new();
+    for reference in &mut shown {
         reference.citation_key = unused_key(&reference.citation_key, &taken);
         taken.insert(reference.citation_key.to_lowercase());
     }
-    let ids: HashSet<&str> = references.iter().map(|reference| reference.id.as_str()).collect();
-    let mut quotes = read_quotes(conn, Some(module_id))?;
-    quotes.retain(|quote| !quote.deleted && ids.contains(quote.reference_id.as_str()));
+    let ids: HashSet<&str> = shown.iter().map(|reference| reference.id.as_str()).collect();
+    let (mut quotes, mut highlights, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
+    for mut quote in read_quotes(conn, Some(module_id))? {
+        if quote.deleted {
+            continue;
+        }
+        if let Some(id) = merged.get(&quote.reference_id) {
+            quote.reference_id = id.clone();
+        }
+        let (list, work) = match quote.kind.as_str() {
+            "quote" if ids.contains(quote.reference_id.as_str()) => (&mut quotes, quote.reference_id.clone()),
+            "highlight" => (&mut highlights, page_address(&quote.url)),
+            _ => continue,
+        };
+        if seen.insert((quote.kind.clone(), work, quote.text.clone())) {
+            list.push(quote);
+        }
+    }
     Ok(ReferenceLibrary {
         groups,
-        references,
+        references: shown,
         quotes,
+        highlights,
     })
+}
+
+/// What makes two references the same work: the DOI or address, and the title.
+fn work(csl: &Value) -> Option<(String, String)> {
+    let place = doi(csl).or_else(|| address(csl))?;
+    let title = csl.get("title").and_then(Value::as_str).unwrap_or_default();
+    Some((place, title.trim().to_lowercase()))
+}
+
+/// An address without its fragment or trailing slash.
+fn page_address(url: &str) -> String {
+    url.split('#').next().unwrap_or_default().trim_end_matches('/').to_owned()
 }
 
 pub fn references(db: &Db, module_id: String) -> CommandResult<ReferenceLibrary> {
@@ -435,6 +514,7 @@ fn insert_references(
                 created_at: now + index as i64,
                 updated_at: now,
                 deleted: false,
+                aliases: Vec::new(),
             };
             save_reference(tx, &reference)?;
             Ok(reference)
@@ -452,9 +532,7 @@ fn doi(csl: &Value) -> Option<String> {
 }
 
 fn address(csl: &Value) -> Option<String> {
-    let url = csl.get("URL")?.as_str()?.trim();
-    let url = url.split('#').next().unwrap_or_default().trim_end_matches('/');
-    Some(url.to_owned()).filter(|url| !url.is_empty())
+    Some(page_address(csl.get("URL")?.as_str()?.trim())).filter(|url| !url.is_empty())
 }
 
 /// The module's reference for the same work: the same DOI, else the same
@@ -516,7 +594,24 @@ fn text_fragment(url: &str, text: &str) -> String {
 pub struct Referenced {
     pub reference_id: String,
     pub citation_key: String,
+    pub title: String,
     pub quote_id: Option<String>,
+    /// Whether this call added the reference, and the quote: what Undo removes.
+    pub created: bool,
+    pub quoted: bool,
+}
+
+fn referenced(reference: Reference, quote: Option<(String, bool)>, created: bool) -> Referenced {
+    let title = reference.csl.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_owned();
+    let quoted = quote.as_ref().is_some_and(|(_, new)| *new);
+    Referenced {
+        reference_id: reference.id,
+        citation_key: reference.citation_key,
+        title,
+        quote_id: quote.map(|(id, _)| id),
+        created,
+        quoted,
+    }
 }
 
 /// One line per paragraph, without stray whitespace.
@@ -528,31 +623,106 @@ fn quote_text(text: &str) -> String {
         .join("\n")
 }
 
-/// Keeps `text` on the reference; selecting the same words again adds nothing.
-fn keep_quote(conn: &Connection, reference: &Reference, text: &str, url: &str) -> CommandResult<Option<String>> {
+/// A row of `kind` with this text, added unless there is one: its id, and
+/// whether it is new.
+fn keep_text(
+    conn: &Connection,
+    module_id: &str,
+    reference_id: &str,
+    kind: &str,
+    text: &str,
+    url: &str,
+) -> CommandResult<Option<(String, bool)>> {
     let text = quote_text(text);
     if text.is_empty() {
         return Ok(None);
     }
-    let same = read_quotes(conn, Some(&reference.module_id))?
-        .into_iter()
-        .find(|quote| !quote.deleted && quote.reference_id == reference.id && quote.text == text);
+    let same = read_quotes(conn, Some(module_id))?.into_iter().find(|quote| {
+        !quote.deleted
+            && quote.kind == kind
+            && quote.reference_id == reference_id
+            && quote.text == text
+            && (kind == "quote" || page_address(&quote.url) == page_address(url))
+    });
     if let Some(quote) = same {
-        return Ok(Some(quote.id));
+        return Ok(Some((quote.id, false)));
     }
+    let id = uuid::Uuid::new_v4().to_string();
+    add_row(conn, &id, module_id, reference_id, kind, &text, &text_fragment(url, &text))?;
+    Ok(Some((id, true)))
+}
+
+fn add_row(
+    conn: &Connection,
+    id: &str,
+    module_id: &str,
+    reference_id: &str,
+    kind: &str,
+    text: &str,
+    url: &str,
+) -> CommandResult<()> {
     let now = chrono::Utc::now().timestamp_millis();
-    let quote = Quote {
-        id: uuid::Uuid::new_v4().to_string(),
-        module_id: reference.module_id.clone(),
-        reference_id: reference.id.clone(),
-        url: text_fragment(url, &text),
-        text,
-        created_at: now,
-        updated_at: now,
-        deleted: false,
-    };
-    save_quote(conn, &quote)?;
-    Ok(Some(quote.id))
+    save_quote(
+        conn,
+        &Quote {
+            id: id.to_owned(),
+            module_id: module_id.to_owned(),
+            reference_id: reference_id.to_owned(),
+            kind: kind.to_owned(),
+            text: text.to_owned(),
+            url: url.to_owned(),
+            created_at: now,
+            updated_at: now,
+            deleted: false,
+        },
+    )
+}
+
+/// Records that the file `id` is the saved page of `url`, or with a reference,
+/// a copy of it.
+pub(crate) fn record_page(db: &Db, id: &str, module_id: &str, reference_id: Option<&str>, url: &str) -> CommandResult<()> {
+    write(db, |tx| {
+        let kind = if reference_id.is_some() { "copy" } else { "page" };
+        add_row(tx, id, module_id, reference_id.unwrap_or_default(), kind, "", url)
+    })
+}
+
+/// The module's saved pages of `url` in Files, newest first; some may be gone.
+pub(crate) fn saved_page_ids(db: &Db, module_id: &str, url: &str) -> CommandResult<Vec<String>> {
+    let address = page_address(url);
+    let mut rows = read_quotes(&*db.lock()?, Some(module_id))?;
+    rows.retain(|row| !row.deleted && row.kind == "page" && page_address(&row.url) == address);
+    Ok(rows.into_iter().rev().map(|row| row.id).collect())
+}
+
+/// Marks `text` on the module's page at `url`: the highlight and whether it is new.
+pub fn highlight(db: &Db, module_id: &str, text: &str, url: &str) -> CommandResult<(String, bool)> {
+    write(db, |tx| {
+        require_module(tx, module_id)?;
+        keep_text(tx, module_id, "", "highlight", text, url)?.ok_or_else(|| "Select some text first".into())
+    })
+}
+
+/// The reference shown for `id`: itself, or the older one it was merged into.
+pub(crate) fn find_reference(db: &Db, id: &str) -> CommandResult<Reference> {
+    let conn = db.lock()?;
+    let stored = live_reference(&conn, id)?;
+    Ok(library(&conn, &stored.module_id)?
+        .references
+        .into_iter()
+        .find(|reference| reference.id == id || reference.aliases.iter().any(|alias| alias == id))
+        .unwrap_or(stored))
+}
+
+/// The page copy of the module's reference to the page at `url`.
+pub(crate) fn copy_at(db: &Db, module_id: &str, url: &str) -> CommandResult<Option<String>> {
+    let conn = db.lock()?;
+    let wanted = page_address(url);
+    Ok(library(&conn, module_id)?
+        .references
+        .into_iter()
+        .filter(|reference| address(&reference.csl).as_deref() == Some(wanted.as_str()))
+        .find_map(|reference| reference.saved_page_file_id))
 }
 
 /// Creates or updates the module's reference for this work, with `text` as a
@@ -569,6 +739,7 @@ pub(crate) fn upsert(
     write(db, |tx| {
         require_module(tx, module_id)?;
         require_group(tx, module_id, group_id)?;
+        let mut created = false;
         let reference = match matching_reference(tx, module_id, &csl)? {
             Some(mut reference) => {
                 let mut changed = false;
@@ -590,24 +761,14 @@ pub(crate) fn upsert(
                 }
                 reference
             }
-            None => insert_references(
-                tx,
-                module_id,
-                group_id,
-                vec![NewReference {
-                    csl,
-                    citation_key: None,
-                    saved_page_file_id: None,
-                }],
-            )?
-            .remove(0),
+            None => {
+                created = true;
+                let entry = NewReference { csl, citation_key: None, saved_page_file_id: None };
+                insert_references(tx, module_id, group_id, vec![entry])?.remove(0)
+            }
         };
-        let quote_id = keep_quote(tx, &reference, text, url)?;
-        Ok(Referenced {
-            reference_id: reference.id,
-            citation_key: reference.citation_key,
-            quote_id,
-        })
+        let quote = keep_text(tx, module_id, &reference.id, "quote", text, url)?;
+        Ok(referenced(reference, quote, created))
     })
 }
 
@@ -615,12 +776,8 @@ pub(crate) fn upsert(
 pub(crate) fn quote_reference(db: &Db, id: &str, text: &str, url: &str) -> CommandResult<Referenced> {
     write(db, |tx| {
         let reference = live_reference(tx, id)?;
-        let quote_id = keep_quote(tx, &reference, text, url)?;
-        Ok(Referenced {
-            reference_id: reference.id,
-            citation_key: reference.citation_key,
-            quote_id,
-        })
+        let quote = keep_text(tx, &reference.module_id, &reference.id, "quote", text, url)?;
+        Ok(referenced(reference, quote, false))
     })
 }
 
@@ -635,17 +792,38 @@ pub(crate) fn set_page(db: &Db, id: &str, file_id: String) -> CommandResult<Opti
     })
 }
 
+/// The ids of the reference shown for `id`, its aliases included.
+fn cluster(conn: &Connection, module_id: &str, id: &str) -> CommandResult<Vec<String>> {
+    Ok(library(conn, module_id)?
+        .references
+        .into_iter()
+        .map(|reference| [vec![reference.id], reference.aliases].concat())
+        .find(|ids| ids.iter().any(|each| each == id))
+        .unwrap_or_else(|| vec![id.to_owned()]))
+}
+
+/// Removes a quote or highlight, with the copies of it another device made.
 pub fn delete_quote(db: &Db, id: String) -> CommandResult<()> {
     write(db, |tx| {
-        let Some(mut quote) = read_quotes(tx, None)?
-            .into_iter()
-            .find(|quote| quote.id == id && !quote.deleted)
-        else {
+        let rows = read_quotes(tx, None)?;
+        let Some(wanted) = rows.iter().find(|quote| quote.id == id && !quote.deleted) else {
             return Err("This quote no longer exists".into());
         };
-        quote.deleted = true;
-        quote.updated_at = chrono::Utc::now().timestamp_millis();
-        save_quote(tx, &quote)
+        let ids = cluster(tx, &wanted.module_id, &wanted.reference_id)?;
+        for quote in &rows {
+            let same = quote.module_id == wanted.module_id
+                && quote.kind == wanted.kind
+                && quote.text == wanted.text
+                && ids.contains(&quote.reference_id)
+                && (wanted.kind == "quote" || page_address(&quote.url) == page_address(&wanted.url));
+            if !quote.deleted && same {
+                let mut quote = quote.clone();
+                quote.deleted = true;
+                quote.updated_at = chrono::Utc::now().timestamp_millis();
+                save_quote(tx, &quote)?;
+            }
+        }
+        Ok(())
     })
 }
 
@@ -685,22 +863,37 @@ pub fn move_reference(db: &Db, id: String, group_id: Option<String>) -> CommandR
     })
 }
 
+/// Removes the reference, its quotes and page copies.
 pub fn delete_reference(data_dir: &Path, db: &Db, id: String) -> CommandResult<()> {
-    let page = write(db, |tx| {
-        let mut reference = live_reference(tx, &id)?;
-        reference.deleted = true;
-        reference.updated_at = chrono::Utc::now().timestamp_millis();
-        save_reference(tx, &reference)?;
-        for mut quote in read_quotes(tx, Some(&reference.module_id))? {
-            if quote.reference_id == reference.id && !quote.deleted {
-                quote.deleted = true;
-                quote.updated_at = reference.updated_at;
-                save_quote(tx, &quote)?;
-            }
+    let pages = write(db, |tx| {
+        let module_id = live_reference(tx, &id)?.module_id;
+        let ids = cluster(tx, &module_id, &id)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut pages = Vec::new();
+        for id in &ids {
+            let mut reference = live_reference(tx, id)?;
+            reference.deleted = true;
+            reference.updated_at = now;
+            save_reference(tx, &reference)?;
+            pages.extend(reference.saved_page_file_id);
         }
-        Ok(reference.saved_page_file_id)
+        for mut quote in read_quotes(tx, Some(&module_id))? {
+            if quote.deleted || !ids.contains(&quote.reference_id) {
+                continue;
+            }
+            // The rows naming page copies stay, so a copy arriving late from
+            // another device still doesn't show in Files.
+            if quote.kind == "copy" {
+                pages.push(quote.id);
+                continue;
+            }
+            quote.deleted = true;
+            quote.updated_at = now;
+            save_quote(tx, &quote)?;
+        }
+        Ok(pages)
     })?;
-    if let Some(page) = page {
+    for page in pages {
         crate::documents::delete_page_copy(data_dir, db, page)?;
     }
     Ok(())

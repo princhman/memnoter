@@ -12,5 +12,8 @@
     "default_popup": "popup.html",
     "default_icon": { "32": "icons/32.png", "128": "icons/128.png" }
   },
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["bubble.js"], "run_at": "document_idle" }
+  ],
   "icons": { "32": "icons/32.png", "128": "icons/128.png" }
 }

@@ -60,6 +60,18 @@ export function dateParts(item: CslItem) {
   return { year: cslYear(item), month: months[Number(month) - 1], day: day ? Number(day) : undefined };
 }
 
+/**
+ * The day a web source was read, which styles cite when the address is all
+ * there is to find it by: no DOI, and often no date.
+ */
+export function retrieved(item: CslItem) {
+  const [year, month, day] = item.accessed?.["date-parts"]?.[0] ?? [];
+  const name = months[Number(month) - 1];
+  return !item.DOI && item.URL && year && name && day ? { year: String(year), month: name, day: Number(day) } : undefined;
+}
+
+export const isWeb = (item: CslItem) => item.type === "webpage" || item.type === "post-weblog";
+
 /** Works whose title is the thing itself, set in italics. */
 export const standalone = new Set(["book", "webpage", "post-weblog", "report", "thesis", "manuscript", "document"]);
 export const dated = new Set(["webpage", "post-weblog", "article-magazine", "article-newspaper"]);

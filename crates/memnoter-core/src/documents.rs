@@ -221,7 +221,8 @@ fn add_document_bytes_named(
 // Keep the string fields on the command boundary for native library decoders.
 const SELECT_DOCUMENT: &str =
     "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at,d.kind,coalesce(d.content_id,d.id),
-    (select r.id from reference_items r where r.saved_page_file_id=d.id order by r.deleted limit 1)
+    coalesce((select q.reference_id from reference_quotes q where q.id=d.id and q.kind='copy'),
+    (select r.id from reference_items r where r.saved_page_file_id=d.id order by r.deleted limit 1))
     from documents d left join modules m on m.id=d.module_id";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {

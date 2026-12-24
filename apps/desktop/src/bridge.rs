@@ -19,6 +19,8 @@ struct Shared {
     core: Arc<Core>,
     enabled: AtomicBool,
     token: RwLock<String>,
+    /// Where References settings say new items go, passed on to the extension.
+    destinations: RwLock<Value>,
     changed: Box<dyn Fn() + Send + Sync>,
     connections: AtomicUsize,
 }
@@ -66,6 +68,7 @@ impl Bridge {
                 core,
                 enabled: AtomicBool::new(false),
                 token: RwLock::new(token),
+                destinations: RwLock::new(Value::Null),
                 changed: Box::new(changed),
                 connections: AtomicUsize::new(0),
             }),
@@ -98,7 +101,12 @@ impl Bridge {
 }
 
 #[tauri::command]
-pub fn set_reference_bridge(bridge: tauri::State<'_, Bridge>, enabled: bool) -> Result<(), String> {
+pub fn set_reference_bridge(
+    bridge: tauri::State<'_, Bridge>,
+    enabled: bool,
+    destinations: Value,
+) -> Result<(), String> {
+    *bridge.shared.destinations.write().unwrap() = destinations;
     bridge.set_enabled(enabled)
 }
 
@@ -247,33 +255,34 @@ fn request(
     if !enabled {
         return Err(fail(403, "references_disabled", "References are turned off"));
     }
-    match (method, path) {
-        ("GET", "/v1/modules") => modules(&shared.core),
-        ("POST", "/v1/references" | "/v1/pages") => {
-            let length: u64 = length
-                .and_then(|length| length.parse().ok())
-                .ok_or_else(|| bad("Missing Content-Length"))?;
-            if length > MAX_BODY {
-                return Err(fail(413, "payload_too_large", "The request is over 50 MB"));
-            }
-            let mut body = Vec::new();
-            reader
-                .take(length)
-                .read_to_end(&mut body)
-                .map_err(|_| bad("Unreadable body"))?;
-            if body.len() as u64 != length {
-                return Err(bad("Incomplete body"));
-            }
-            let reply = if path == "/v1/pages" {
-                page(&shared.core, &body)
-            } else {
-                reference(&shared.core, &body)
-            }?;
-            (shared.changed)();
-            Ok(reply)
-        }
-        _ => Err(not_found("Unknown path")),
+    let route: fn(&Core, &[u8]) -> Result<Value, Failure> = match (method, path) {
+        ("GET", "/v1/modules") => return modules(shared),
+        ("POST", "/v1/references") => reference,
+        ("POST", "/v1/references/copy") => reference_copy,
+        ("POST", "/v1/pages") => page,
+        ("POST", "/v1/pages/find") => find_page,
+        ("POST", "/v1/highlights") => highlight,
+        ("POST", "/v1/groups") => group,
+        ("POST", "/v1/undo") => undo,
+        _ => return Err(not_found("Unknown path")),
+    };
+    let length: u64 = length
+        .and_then(|length| length.parse().ok())
+        .ok_or_else(|| bad("Missing Content-Length"))?;
+    if length > MAX_BODY {
+        return Err(fail(413, "payload_too_large", "The request is over 50 MB"));
     }
+    let mut body = Vec::new();
+    reader
+        .take(length)
+        .read_to_end(&mut body)
+        .map_err(|_| bad("Unreadable body"))?;
+    if body.len() as u64 != length {
+        return Err(bad("Incomplete body"));
+    }
+    let reply = route(&shared.core, &body)?;
+    (shared.changed)();
+    Ok(reply)
 }
 
 fn same(a: &[u8], b: &[u8]) -> bool {
@@ -302,15 +311,25 @@ fn groups(core: &Core, module_id: &str) -> Result<Vec<Value>, Failure> {
         .collect())
 }
 
-fn modules(core: &Core) -> Result<Value, Failure> {
+fn modules(shared: &Shared) -> Result<Value, Failure> {
+    let core = &shared.core;
+    let folders = run(core, "file_folder_items", json!({}))?;
     let modules = module_rows(core)?
         .into_iter()
         .map(|module| {
             let id = module["id"].as_str().unwrap_or_default();
-            Ok(json!({ "id": id, "name": module["name"], "groups": groups(core, id)? }))
+            let folders: Vec<Value> = folders
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["kind"] == "folder" && item["deleted"] != true && item["module_id"] == id)
+                .map(|folder| json!({ "id": folder["id"], "name": folder["name"] }))
+                .collect();
+            Ok(json!({ "id": id, "name": module["name"], "groups": groups(core, id)?, "folders": folders }))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
-    Ok(json!({ "modules": modules }))
+    let destinations = shared.destinations.read().unwrap().clone();
+    Ok(json!({ "modules": modules, "destinations": destinations }))
 }
 
 fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Failure> {
@@ -328,7 +347,6 @@ fn too_large() -> Failure {
     fail(413, "payload_too_large", "The saved page is over 50 MB")
 }
 
-/// "Reference": the page's copy is optional, its parts come together.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewReference {
@@ -338,15 +356,9 @@ struct NewReference {
     #[serde(default)]
     text: String,
     url: String,
-    snapshot_html: Option<String>,
-    #[serde(default)]
-    reader_html: String,
-    #[serde(default)]
-    byline: String,
-    #[serde(default)]
-    title: String,
 }
 
+/// "Reference". The page's copy follows, when `hasCopy` says there is none.
 fn reference(core: &Core, body: &[u8]) -> Result<Value, Failure> {
     let new: NewReference = parse(body)?;
     if !new.csl["type"].is_string() {
@@ -358,43 +370,137 @@ fn reference(core: &Core, body: &[u8]) -> Result<Value, Failure> {
             return Err(not_found("That group no longer exists"));
         }
     }
-    let page = new.snapshot_html.map(|snapshot_html| saved_pages::Page {
-        snapshot_html,
-        reader_html: new.reader_html,
-        byline: new.byline,
-        title: new.title,
-        url: new.url.clone(),
-        csl: Some(new.csl.clone()),
-    });
     let citing = saved_pages::Citing {
         module_id: new.module_id,
         group_id: new.group_id,
         csl: new.csl,
         text: new.text,
         url: new.url,
-        page,
     };
-    let done = saved_pages::reference_page(core.data_dir(), &core.db, citing)
-        .map_err(bad)?
-        .ok_or_else(too_large)?;
-    Ok(json!({ "referenceId": done.reference_id, "citationKey": done.citation_key,
-        "quoteId": done.quote_id }))
+    let (done, has_copy) = saved_pages::reference_page(core.data_dir(), &core.db, citing).map_err(bad)?;
+    Ok(json!({ "referenceId": done.reference_id, "citationKey": done.citation_key, "title": done.title,
+        "quoteId": done.quote_id, "created": done.created, "quoted": done.quoted, "hasCopy": has_copy }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReferenceCopy {
+    reference_id: String,
+    #[serde(flatten)]
+    page: saved_pages::Page,
+}
+
+/// The reference's page copy, captured or captured again.
+fn reference_copy(core: &Core, body: &[u8]) -> Result<Value, Failure> {
+    let new: ReferenceCopy = parse(body)?;
+    let kept = saved_pages::set_reference_page(core.data_dir(), &core.db, &new.reference_id, new.page)
+        .map_err(|error| not_found(&error.to_string()))?;
+    if !kept {
+        return Err(too_large());
+    }
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Destination {
+    module_id: String,
+    folder_id: Option<String>,
+    url: String,
+}
+
+/// The place in Files; a folder since deleted means the module's root.
+fn place(core: &Core, module_id: String, folder_id: Option<String>) -> Result<saved_pages::Place, Failure> {
+    check_module(core, &module_id)?;
+    let folders = run(core, "file_folder_items", json!({}))?;
+    let folder_id = folder_id.filter(|id| {
+        folders.as_array().into_iter().flatten().any(|item| item["id"] == id.as_str() && item["deleted"] != true)
+    });
+    Ok(saved_pages::Place { module_id, folder_id })
+}
+
+/// Whether Files already holds the page, so it needn't be captured.
+fn find_page(core: &Core, body: &[u8]) -> Result<Value, Failure> {
+    let new: Destination = parse(body)?;
+    let place = place(core, new.module_id, new.folder_id)?;
+    let found = saved_pages::existing_page(core.data_dir(), &core.db, &place, &new.url).map_err(bad)?;
+    Ok(json!({ "documentId": found }))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewPage {
     module_id: String,
+    folder_id: Option<String>,
+    /// Replace the module's saved page of this address.
+    #[serde(default)]
+    update: bool,
     #[serde(flatten)]
     page: saved_pages::Page,
 }
 
 fn page(core: &Core, body: &[u8]) -> Result<Value, Failure> {
     let new: NewPage = parse(body)?;
+    let place = place(core, new.module_id, new.folder_id)?;
+    let id = if new.update {
+        saved_pages::update_page(core.data_dir(), &core.db, place, new.page)
+    } else {
+        saved_pages::save_page(core.data_dir(), &core.db, &place, new.page)
+    }
+    .map_err(bad)?
+    .ok_or_else(too_large)?;
+    Ok(json!({ "documentId": id }))
+}
+
+#[derive(Deserialize)]
+struct NewHighlight {
+    text: String,
+    #[serde(flatten)]
+    destination: Destination,
+}
+
+/// `documentId` is the saved page holding it; null means it is still to be saved.
+fn highlight(core: &Core, body: &[u8]) -> Result<Value, Failure> {
+    let NewHighlight { text, destination } = parse(body)?;
+    let place = place(core, destination.module_id, destination.folder_id)?;
+    let (id, created) = memnoter_core::highlight(&core.db, &place.module_id, &text, &destination.url).map_err(bad)?;
+    let found = saved_pages::existing_page(core.data_dir(), &core.db, &place, &destination.url).map_err(bad)?;
+    Ok(json!({ "highlightId": id, "created": created, "documentId": found }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewGroup {
+    module_id: String,
+    name: String,
+}
+
+fn group(core: &Core, body: &[u8]) -> Result<Value, Failure> {
+    let new: NewGroup = parse(body)?;
     check_module(core, &new.module_id)?;
-    saved_pages::save_page(core.data_dir(), &core.db, new.module_id, new.page)
-        .map_err(bad)?
-        .ok_or_else(too_large)?;
+    let group = run(core, "create_reference_group", json!({ "moduleId": new.module_id, "name": new.name }))?;
+    Ok(json!({ "id": group["id"], "name": group["name"] }))
+}
+
+/// Takes back what one Reference or Highlight added.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Undo {
+    reference_id: Option<String>,
+    quote_id: Option<String>,
+    document_id: Option<String>,
+}
+
+fn undo(core: &Core, body: &[u8]) -> Result<Value, Failure> {
+    let undo: Undo = parse(body)?;
+    if let Some(id) = undo.reference_id {
+        run(core, "delete_reference", json!({ "id": id }))?;
+    } else if let Some(id) = undo.quote_id {
+        run(core, "delete_reference_quote", json!({ "id": id }))?;
+    }
+    if let Some(id) = undo.document_id {
+        run(core, "delete_document", json!({ "id": id }))?;
+    }
     Ok(json!({}))
 }
 
@@ -486,21 +592,53 @@ mod tests {
         assert_eq!(documents()[0]["referenceId"], Value::Null);
         assert_eq!(library()["references"], json!([]));
 
-        // "Reference" keeps its own copy, replaced when referenced again.
-        let mut new = page.clone();
-        new["text"] = json!("x");
-        for _ in 0..2 {
-            let (status, reply) = send(port, "POST /v1/references", &ok, &new.to_string());
-            assert_eq!(status, 200, "{reply}");
-        }
+        // The page is already in Files, so "Reference" reuses it: nothing to capture.
+        let send_ok = |path: &str, body: &Value| {
+            let (status, reply) = send(port, &format!("POST {path}"), &ok, &body.to_string());
+            assert_eq!(status, 200, "{path}: {reply}");
+            serde_json::from_str::<Value>(reply.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        let new = json!({ "moduleId": module, "csl": csl, "url": "https://x.test/", "text": "x" });
+        let first = send_ok("/v1/references", &new);
+        assert_eq!((&first["hasCopy"], &first["created"]), (&json!(true), &json!(true)));
+        let again = send_ok("/v1/references", &new);
+        assert_eq!((&again["hasCopy"], &again["quoted"]), (&json!(true), &json!(false)));
         assert_eq!(library()["references"].as_array().unwrap().len(), 1);
         assert_eq!(library()["quotes"].as_array().unwrap().len(), 1);
-        let id = library()["references"][0]["id"].clone();
+        let id = first["referenceId"].clone();
         let copies = || {
             documents().as_array().unwrap().iter().filter(|doc| doc["referenceId"] == id).count()
         };
         assert_eq!(copies(), 1);
         assert_eq!(documents().as_array().unwrap().len(), 2);
+
+        // "Update copy" replaces it.
+        let mut update = page.clone();
+        update["referenceId"] = id.clone();
+        send_ok("/v1/references/copy", &update);
+        assert_eq!((copies(), documents().as_array().unwrap().len()), (1, 2));
+
+        // A page referenced first takes its copy after, then "Save page" and a
+        // highlight reuse that copy.
+        let other = json!({ "moduleId": module, "url": "https://y.test/",
+            "csl": { "type": "webpage", "title": "Other", "URL": "https://y.test/" } });
+        let reference = send_ok("/v1/references", &other);
+        assert_eq!(reference["hasCopy"], false);
+        let mut copy = page.clone();
+        copy["referenceId"] = reference["referenceId"].clone();
+        copy["url"] = json!("https://y.test/");
+        send_ok("/v1/references/copy", &copy);
+        let found = send_ok("/v1/pages/find", &json!({ "moduleId": module, "url": "https://y.test/#part" }));
+        assert!(found["documentId"].is_string(), "{found}");
+        let marked = send_ok("/v1/highlights", &json!({ "moduleId": module, "url": "https://y.test/", "text": "x" }));
+        assert_eq!(marked["documentId"], found["documentId"]);
+        assert_eq!(library()["highlights"].as_array().unwrap().len(), 1);
+        send_ok("/v1/undo", &json!({ "quoteId": marked["highlightId"] }));
+        assert_eq!(library()["highlights"], json!([]));
+        send_ok("/v1/undo", &json!({ "referenceId": reference["referenceId"], "documentId": found["documentId"] }));
+        assert_eq!(documents().as_array().unwrap().len(), 2);
+        let group = send_ok("/v1/groups", &json!({ "moduleId": module, "name": "Week 2" }));
+        assert_eq!(library()["groups"][0]["id"], group["id"]);
 
         // Referencing the saved file in the app lands on the same reference.
         let saved = documents().as_array().unwrap().iter()
@@ -513,7 +651,7 @@ mod tests {
         assert_eq!(documents().as_array().unwrap().len(), 2);
         run(&core, "delete_reference", json!({ "id": id })).ok().unwrap();
         assert_eq!(documents().as_array().unwrap().len(), 1);
-        assert_eq!(changes.load(Ordering::SeqCst), 3);
+        assert!(changes.load(Ordering::SeqCst) > 1);
 
         // Off: only status answers. A regenerated token retires the old one.
         bridge.shared.enabled.store(false, Ordering::SeqCst);

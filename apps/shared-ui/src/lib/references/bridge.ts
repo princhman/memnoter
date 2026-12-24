@@ -9,15 +9,16 @@ async function invoke<T>(command: string, args?: Record<string, unknown>) {
   return tauri.invoke<T>(command, args);
 }
 
-let applied: boolean | undefined;
+let applied: string | undefined;
 let starting: Promise<void> = Promise.resolve();
 
 /** Tells the app whether to answer the extension. */
 function apply(): Promise<void> {
-  const enabled = appStore.state.references;
-  if (enabled !== applied) {
-    applied = enabled;
-    starting = invoke<void>("set_reference_bridge", { enabled }).catch(error => {
+  const args = { enabled: appStore.state.references, destinations: appStore.state.referenceDestinations };
+  const next = JSON.stringify(args);
+  if (next !== applied) {
+    applied = next;
+    starting = invoke<void>("set_reference_bridge", args).catch(error => {
       applied = undefined;
       throw error;
     });

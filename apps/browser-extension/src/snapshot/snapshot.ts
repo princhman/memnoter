@@ -94,6 +94,8 @@ function cloneNode(live: Node, out: Document, context: Context, pending: Promise
   if (live.nodeType !== Node.ELEMENT_NODE) return null;
   const element = live as Element;
   const tag = element.localName;
+  // The selection bubble is ours, not part of the page.
+  if (tag === "memnoter-bubble" || element.hasAttribute("data-memnoter")) return null;
 
   if (tag === "style" || (tag === "link" && /(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? ""))) {
     const owner = element as Element & { sheet?: CSSStyleSheet | null; disabled?: boolean };

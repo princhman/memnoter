@@ -103,3 +103,17 @@ test("a preprint names where it is posted in every style", () => {
     assert.match(createCitationFormatter([preprint], style).bibliography()[0].text, /arXiv/, style);
   }
 });
+
+test("an undated or web source says when it was read, as each style asks", () => {
+  const page = { id: "w", type: "webpage", title: "The illustrated transformer", author: [{ family: "Alammar", given: "Jay" }],
+    URL: "https://jalammar.github.io/x/", accessed: { "date-parts": [[2026, 12, 24]] } };
+  const entry = style => createCitationFormatter([page], style).bibliography()[0].text;
+  assert.match(entry("apa"), /\(n\.d\.\).*Retrieved December 24, 2026, from https:/);
+  assert.match(entry("mla"), /Accessed 24 Dec\. 2026\./);
+  assert.match(entry("chicago"), /n\.d\..*Accessed December 24, 2026\./);
+  assert.match(entry("harvard"), /Available at: \S+ \(Accessed: 24 December 2026\)\./);
+  assert.match(entry("ieee"), /Accessed: Dec\. 24, 2026\. \[Online\]/);
+  assert.match(entry("vancouver"), /\[cited 2026 Dec 24\]\. Available from:/);
+  // A dated journal paper with a DOI needs none.
+  assert.doesNotMatch(createCitationFormatter([{ ...paper, accessed: page.accessed }]).bibliography()[0].text, /Retrieved/);
+});
