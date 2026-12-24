@@ -57,7 +57,18 @@ impl MemnoterCore {
             .set_outbox_callback(Arc::new(move || observer.outbox_changed()));
     }
     pub fn dispatch(&self, command: String, args_json: String) -> Result<String, MemnoterError> {
-        memnoter_core::dispatch(&self.core, &command, &args_json).map_err(Into::into)
+        let result = memnoter_core::dispatch(&self.core, &command, &args_json)?;
+        // The iPhone and iPad hosts have no References yet, so they don't list
+        // the pages saved with them. The files still sync and download.
+        if command != "list_documents" {
+            return Ok(result);
+        }
+        let mut documents: Vec<serde_json::Value> =
+            serde_json::from_str(&result).map_err(|error| MemnoterError::Storage {
+                message: error.to_string(),
+            })?;
+        documents.retain(|document| document["kind"] != "webpage");
+        Ok(serde_json::Value::from(documents).to_string())
     }
     /// A synchronous launch-time check; the host owns the background executor.
     pub fn daily_backup(&self) -> Result<(), MemnoterError> {

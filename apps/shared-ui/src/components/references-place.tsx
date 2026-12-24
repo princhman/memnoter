@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { BookText, ChevronRight, Download, Folder, FolderInput, FolderPlus, FolderX, Library, Pencil, Plus, Trash2 } from "lucide-react";
+import { BookText, ChevronRight, Download, Folder, FolderInput, FolderPlus, FolderX, Globe, Library, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { FileRowActions } from "@/components/document-actions";
 import { rowClass, rowFocus } from "@/components/file-row";
@@ -9,7 +9,10 @@ import { NameDialog } from "@/components/name-dialog";
 import { ReferenceDialog, type ReferenceDialogState } from "@/components/reference-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ToolButton } from "@/components/ui/tool-button";
+import type { DocumentRecord } from "@/lib/documents";
 import { createCitationFormatter } from "@/lib/references";
+import { useDocuments } from "@/lib/use-documents";
 import {
   createReferenceGroup, deleteReference, deleteReferenceGroup, exportBibtex, moveReference, referencesKey,
   renameReferenceGroup, useReferences, type Reference, type ReferenceGroup,
@@ -42,8 +45,11 @@ type Dialogs =
 const report = (error: unknown) => toast.error(error instanceof Error ? error.message : String(error));
 
 /** A module's References row in the Files view: its groups, then the ungrouped references. */
-export function ReferencesPlace({ moduleId, moduleName }: { moduleId: string; moduleName: string }) {
+export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
+  moduleId: string; moduleName: string; onOpenPage: (doc: DocumentRecord) => void;
+}) {
   const client = useQueryClient();
+  const { data: documents = [] } = useDocuments();
   const [open, setOpen] = useFold(moduleId, false);
   const { data, error } = useReferences(moduleId, true);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
@@ -69,8 +75,10 @@ export function ReferencesPlace({ moduleId, moduleName }: { moduleId: string; mo
 
   const row = (reference: Reference, indent: number) => {
     const title = reference.csl.title || "Untitled";
+    const page = documents.find(doc => doc.id === reference.saved_page_file_id);
     return <li key={reference.id} style={{ paddingInlineStart: `min(${indent}px, 30%)` }}>
       <FileRowActions name={title} disabled={false} items={(Item, Separator) => <>
+        {page && <Item onClick={() => onOpenPage(page)}><Globe />Open saved page</Item>}
         <Item onClick={() => openDialog({ kind: "edit", reference })}><Pencil />Edit</Item>
         {groups.length > 0 && <Item onClick={() => openDialog({ kind: "move", reference })}><FolderInput />Move to…</Item>}
         <Separator />
@@ -81,6 +89,7 @@ export function ReferencesPlace({ moduleId, moduleName }: { moduleId: string; mo
           <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
           <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground @max-[18rem]/file-row:sr-only">{formatter.label(reference.id)}</span>
         </button>
+        {page && <ToolButton label="Open saved page" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={() => onOpenPage(page)}><Globe /></ToolButton>}
       </FileRowActions>
     </li>;
   };

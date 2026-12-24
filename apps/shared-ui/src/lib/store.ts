@@ -1,3 +1,4 @@
+import { isCitationStyle, type CitationStyle } from "./references/styles.ts";
 import type { NativeViewState } from "../editor-host/protocol";
 import { capabilities, postNativeEvent, isSecondaryWindow, isTauri, listen, windowViewStorage } from "./backend.ts";
 import { createStore, useSelector } from "@tanstack/react-store";
@@ -42,6 +43,8 @@ type appState = {
   swipeToNavigate: boolean;
   // The References feature: nothing about it shows while this is off.
   references: boolean;
+  // How this device writes citations and bibliographies.
+  citationStyle: CitationStyle;
 };
 
 declare global {
@@ -52,6 +55,7 @@ const RECENT_LIMIT = 20;
 
 const STORAGE_KEY = "app-state";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
+const CITATION_STYLE_KEY = "app-preference:citationStyle";
 const SAVE_DEBOUNCE_MS = 250;
 const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "references"] as const;
 type Preference = typeof preferenceNames[number];
@@ -73,11 +77,13 @@ const defaultState: appState = {
   autoCorrectPastedImages: false,
   swipeToNavigate: true,
   references: false,
+  citationStyle: "apa",
 };
 
 function normalizeState(value: Partial<appState> | null): appState {
   const state = { ...defaultState, ...value };
   state.autoCorrectPastedImages = state.autoCorrectPastedImages === true;
+  if (!isCitationStyle(state.citationStyle)) state.citationStyle = "apa";
   const pages = state.modulePageByModule;
   state.modulePageByModule = pages && typeof pages === "object" && !Array.isArray(pages)
     ? Object.fromEntries(Object.entries(pages).filter(([, page]) => page === "notes" || page === "questions"))
@@ -104,6 +110,8 @@ function loadState(): appState {
       const stored = localStorage.getItem(preferenceKey(name));
       view[name] = stored === null ? mainState[name] : stored === "true";
     }
+    const style = localStorage.getItem(CITATION_STYLE_KEY);
+    view.citationStyle = isCitationStyle(style) ? style : mainState.citationStyle;
     const navigation = localStorage.getItem(MODULE_NAVIGATION_KEY);
     view.moduleNavigation = navigation ? JSON.parse(navigation) ?? {} : mainState.moduleNavigation;
     return view;
@@ -217,6 +225,11 @@ if (isTauri()) {
       appStore.setState(state => ({ ...state, moduleNavigation }));
       return;
     }
+    if (event.key === CITATION_STYLE_KEY && isCitationStyle(event.newValue)) {
+      const citationStyle = event.newValue;
+      appStore.setState(state => ({ ...state, citationStyle }));
+      return;
+    }
     const name = preferenceNames.find(name => preferenceKey(name) === event.key);
     if (name && event.newValue !== null) {
       const value = event.newValue === "true";
@@ -251,6 +264,13 @@ export function setSwipeToNavigate(enabled: boolean) {
 
 export function setReferences(enabled: boolean) {
   setPreference("references", enabled);
+}
+
+export function setCitationStyle(citationStyle: CitationStyle) {
+  if (isTauri()) {
+    try { localStorage.setItem(CITATION_STYLE_KEY, citationStyle); } catch { /* Storage may be unavailable. */ }
+  }
+  appStore.setState(state => ({ ...state, citationStyle }));
 }
 
 export function setAutoCorrectPastedImages(autoCorrectPastedImages: boolean) {

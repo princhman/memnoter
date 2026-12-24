@@ -4549,6 +4549,9 @@ mod tests {
         if kind == "latex" {
             return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap();
         }
+        if kind == "webpage" {
+            return format!("<!DOCTYPE html><p>{text}</p>\n<!--memnoter-page:{{}}-->\n").into_bytes();
+        }
         if kind == "handwriting" {
             let manifest = br#"{"version":1,"layout":"whiteboard","paper":"grid","originX":0,"originY":0}"#;
             let mut bytes = b"MNINK001".to_vec();

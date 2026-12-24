@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Memnoter",
+  "version": "0.1.0",
+  "description": "Save citations and offline copies of web pages into Memnoter.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_title": "Save to Memnoter",
+    "default_popup": "popup.html",
+    "default_icon": { "32": "icons/32.png", "128": "icons/128.png" }
+  },
+  "icons": { "32": "icons/32.png", "128": "icons/128.png" }
+}

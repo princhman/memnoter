@@ -1,10 +1,9 @@
-import { createCitationFormatter, cslYear, type CitationFormatter, type CslItem } from "@/lib/references/index.ts";
+import { createCitationFormatter, cslYear, type CitationStyle, type CslItem } from "@/lib/references/index.ts";
 
-/** The styles Settings → References offers; APA 7 is the default. */
-export type CitationStyle = "apa" | "mla" | "chicago" | "harvard" | "ieee" | "vancouver";
+export type { CitationStyle };
 export const isNumericStyle = (style: CitationStyle) => style === "ieee" || style === "vancouver";
-// Typed for every style; the core formatter falls back to APA for one it lacks.
-const formatter = createCitationFormatter as unknown as (items: CslItem[], style?: CitationStyle) => CitationFormatter;
+// Numbered styles number works in `order`, their first appearance in the document.
+const formatter = (items: CslItem[], style: CitationStyle) => createCitationFormatter(items, { style, order: items.flatMap(item => item.id ? [item.id] : []) });
 
 export const issuedYear = (item: CslItem) => cslYear(item) ?? "n.d.";
 // The formatter names works by id; Word's own sources have only their tag.

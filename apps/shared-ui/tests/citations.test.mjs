@@ -1,72 +1,82 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import JSZip from 'jszip';
-import { CANONICAL_DOCX_PARSE_OPTIONS, openOwnedCanonicalDocx } from '@stll/folio-core/docx/canonicalSessionInput';
-import { createCanonicalSessionTaking } from '@stll/folio-core/canonical/canonicalSession';
-import { serializeCanonicalSave } from '@stll/folio-core/docx/canonicalSave';
-import { citationDocx } from './support/citation-docx.mjs';
-import { citationInstruction, citationTags, parseWordSources, readWordSources, withWordSources, wordSource } from '../src/lib/word-bibliography.ts';
-import { formatCitation } from '../src/lib/reference-format.ts';
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as Y from "yjs";
+import { Node } from "@tiptap/pm/model";
+import { EditorState } from "@tiptap/pm/state";
+import { prosemirrorJSONToYDoc, yDocToProsemirrorJSON } from "@tiptap/y-tiptap";
+import { noteSchema } from "../src/lib/editor-schema.ts";
+import { hasUnknownContent } from "../src/lib/schema-compatibility.ts";
+import { bibliographyContent, citationContent, citationRuns, parseCiteHref, refreshCitations } from "../src/lib/citations.ts";
 
-const lee = { id: 'r2', citationKey: 'lee2019', csl: { type: 'article-journal', title: 'Spacing effects', author: [{ family: 'Lee', given: 'Min' }, { family: 'Park', given: 'Ji-woo' }], issued: { 'date-parts': [[2019]] }, 'container-title': 'Memory', volume: 12, issue: 3, page: '1-9', DOI: '10.1/xyz' } };
+const schema = noteSchema();
+const reference = (id, family, year) => ({ id, csl: { type: "book", title: `${family} on things`,
+  author: [{ family, given: "Ada" }], issued: { "date-parts": [[year]] } } });
+const library = [reference("v", "Vaswani", 2017), reference("h", "Hinton", 2015)];
 
-async function repack(bytes) {
-  const parsed = await openOwnedCanonicalDocx(bytes.buffer, { ...CANONICAL_DOCX_PARSE_OPTIONS });
-  if (parsed.isErr()) throw parsed.error;
-  const session = createCanonicalSessionTaking(parsed.value.document, parsed.value.document.package.styles);
-  if (session.isErr()) throw session.error;
-  const saved = await serializeCanonicalSave({ snapshot: session.value.captureSaveSnapshot(), featureFlags: { selectiveSave: false } });
-  return JSZip.loadAsync(saved.buffer);
+const paragraph = (...content) => ({ type: "paragraph", content });
+const text = value => ({ type: "text", text: value });
+function note() {
+  const empty = schema.topNodeType.createAndFill();
+  const citation = citationContent(empty, library, "v", "3");
+  const before = schema.nodeFromJSON({ type: "doc", content: [paragraph(text("See "), citation, text("."))] });
+  return schema.nodeFromJSON({ type: "doc", content: [...before.toJSON().content, bibliographyContent(before, library)] });
 }
+const refreshed = (doc, references) => refreshCitations(EditorState.create({ doc }), references)?.doc ?? doc;
 
-test('Word citations, bibliography and sources survive a full repack', async () => {
-  const zip = await repack(await citationDocx());
-  const xml = await zip.file('word/document.xml').async('string');
-  assert.match(xml, /<w:sdtPr><w:id w:val="-1001"\/><w:citation\/><\/w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"\/><\/w:r><w:r><w:instrText xml:space="preserve"> CITATION Smi20 \\l 1033 <\/w:instrText>/);
-  assert.match(xml, /<w:docPartGallery w:val="Bibliographies"\/>[\s\S]*<w:bibliography\/>[\s\S]*BIBLIOGRAPHY [\s\S]*Oxford University Press\.[\s\S]*w:fldCharType="end"/);
-  const sources = parseWordSources(await zip.file('customXml/item1.xml').async('string'));
-  assert.equal(sources.get('Smi20').author[0].family, 'Smith');
-  assert.ok(zip.file('customXml/itemProps1.xml'));
+test("a citation and a bibliography survive a Yjs round trip with nothing new to the schema", () => {
+  const doc = note();
+  const source = prosemirrorJSONToYDoc(schema, doc.toJSON(), "default");
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(source));
+  // Only a link mark and a code block, so released builds keep both.
+  assert.equal(hasUnknownContent(copy.getXmlFragment("default"), schema), false);
+  const restored = Node.fromJSON(schema, yDocToProsemirrorJSON(copy, "default"));
+  assert.deepEqual(restored.toJSON(), doc.toJSON());
+  assert.equal(restored.child(0).textContent, "See (Vaswani, 2017, p. 3).");
+  const [run] = citationRuns(restored);
+  assert.deepEqual([run.id, run.locator], ["v", "3"]);
+  assert.equal(restored.child(1).attrs.language, "bibliography");
+  assert.equal(restored.child(1).textContent, "Vaswani, A. (2017). Vaswani on things.");
 });
 
-test('saving adds the sources our citations name and keeps Word\'s own', async () => {
-  const zip = await JSZip.loadAsync(await citationDocx());
-  const xml = await zip.file('word/document.xml').async('string');
-  zip.file('word/document.xml', xml.replace('Tail paragraph</w:t></w:r>', `Tail paragraph</w:t></w:r><w:fldSimple w:instr="${citationInstruction(['lee2019'])}"><w:r><w:t>(Lee &amp; Park, 2019)</w:t></w:r></w:fldSimple>`));
-  const bytes = await zip.generateAsync({ type: 'arraybuffer' });
-  const once = await withWordSources(bytes, [lee]);
-  const sources = await readWordSources(once);
-  assert.deepEqual([...sources.keys()], ['Smi20', 'lee2019']);
-  assert.equal(sources.get('lee2019')['container-title'], 'Memory');
-  assert.equal(await withWordSources(once, [lee]), once, 'a second save adds nothing');
-
-  const sourcesXml = async bytes => (await JSZip.loadAsync(bytes)).file('customXml/item1.xml').async('string');
-  const ieee = await withWordSources(once, [lee], 'ieee');
-  assert.match(await sourcesXml(ieee), /<b:Sources SelectedStyle="\\IEEE2006OfficeOnline\.xsl" StyleName="IEEE" Version="2006" xmlns:b=/, "Word's style follows the chosen one");
-  assert.equal(await withWordSources(ieee, [lee], 'ieee'), ieee, 'a matching style is left alone');
-  assert.equal(await withWordSources(ieee, [lee], 'vancouver'), ieee, 'Word has no Vancouver, so its style stays');
+test("editing a reference rewrites what cites it, once", () => {
+  const edited = [reference("v", "Vaswani", 2018), library[1]];
+  const updated = refreshed(note(), edited);
+  assert.equal(updated.child(0).textContent, "See (Vaswani, 2018, p. 3).");
+  assert.equal(updated.child(1).textContent, "Vaswani, A. (2018). Vaswani on things.");
+  assert.equal(parseCiteHref(citationRuns(updated)[0].href).text, "(Vaswani, 2018, p. 3)");
+  assert.equal(refreshCitations(EditorState.create({ doc: updated }), edited), null);
+  // A deleted reference leaves its citation as written.
+  assert.equal(refreshed(note(), [library[1]]).child(0).textContent, "See (Vaswani, 2017, p. 3).");
 });
 
-test('a package without sources gets a bibliography part Word can find', async () => {
-  const zip = new JSZip();
-  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>');
-  zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:fldSimple w:instr="${citationInstruction(['lee2019', 'Other'])}"/></w:p></w:body></w:document>`);
-  const out = await JSZip.loadAsync(await withWordSources(await zip.generateAsync({ type: 'arraybuffer' }), [lee]));
-  assert.match(await out.file('customXml/itemProps1.xml').async('string'), /schemaRef ds:uri="http:\/\/schemas.openxmlformats.org\/officeDocument\/2006\/bibliography"/);
-  assert.match(await out.file('word/_rels/document.xml.rels').async('string'), /relationships\/customXml" Target="..\/customXml\/item1.xml"/);
-  assert.match(await out.file('[Content_Types].xml').async('string'), /\/customXml\/itemProps1.xml/);
-  assert.deepEqual([...parseWordSources(await out.file('customXml/item1.xml').async('string')).keys()], ['lee2019']);
+test("text a released build typed against a citation is kept, and a doubled update collapses", () => {
+  const citation = citationContent(schema.topNodeType.createAndFill(), library, "v", "");
+  const [{ marks }] = [citation];
+  const linked = value => ({ type: "text", text: value, marks });
+  const doc = content => schema.nodeFromJSON({ type: "doc", content: [paragraph(linked(content))] });
+
+  const typed = refreshed(doc(`${citation.text} and more`), library);
+  assert.equal(typed.textContent, "(Vaswani, 2017) and more");
+  assert.equal(citationRuns(typed)[0].content, "(Vaswani, 2017)");
+
+  assert.equal(refreshed(doc(citation.text.repeat(2)), library).textContent, "(Vaswani, 2017)");
+  // Edited by hand: no longer what the app wrote, so left alone.
+  assert.equal(refreshed(doc("(Vaswani, 2O17)"), library).textContent, "(Vaswani, 2O17)");
 });
 
-test('citation instructions and APA text', () => {
-  assert.deepEqual(citationTags(citationInstruction(['a', 'b'])), ['a', 'b']);
-  assert.equal(formatCitation([lee.csl]), '(Lee & Park, 2019)');
-  assert.match(wordSource('lee2019', lee.csl), /<b:SourceType>JournalArticle<\/b:SourceType>[\s\S]*<b:JournalName>Memory<\/b:JournalName>/);
-});
+test("a numbered style renumbers citations and the bibliography when one is cited earlier", () => {
+  const refreshedIn = (doc, style) => refreshCitations(EditorState.create({ doc }), library, style)?.doc ?? doc;
+  const ieee = refreshedIn(note(), "ieee");
+  assert.equal(ieee.child(0).textContent, "See [1, p. 3].");
+  assert.match(ieee.child(1).textContent, /^\[1\] A\. Vaswani/);
 
-test('module references become a .bib that \\cite can use', async () => {
-  const { referencesBib } = await import('../src/lib/latex/module-references.ts');
-  const bib = referencesBib([{ id: 'r3', citationKey: 'who2020', csl: { type: 'report', title: 'Sleep', author: [{ literal: 'World Health Organization' }], issued: { 'date-parts': [[2020]] } } }, lee]);
-  assert.match(bib, /^% Written by Memnoter[\s\S]*@article\{lee2019,[\s\S]*@techreport\{who2020,/);
-  assert.doesNotMatch(bib, /r3|r2/, 'storage ids stay out of the .bib');
+  const earlier = citationContent(ieee, library, "h", "", "ieee");
+  const added = schema.nodeFromJSON({ type: "doc", content: [paragraph(earlier), ...ieee.toJSON().content] });
+  const renumbered = refreshedIn(added, "ieee");
+  assert.deepEqual(citationRuns(renumbered).map(run => run.content), ["[1]", "[2, p. 3]"]);
+  assert.match(renumbered.child(2).textContent, /^\[1\] A\. Hinton[^]*\n\n\[2\] A\. Vaswani/);
+  assert.equal(refreshCitations(EditorState.create({ doc: renumbered }), library, "ieee"), null);
+
+  assert.deepEqual(citationRuns(refreshedIn(renumbered, "apa")).map(run => run.content), ["(Hinton, 2015)", "(Vaswani, 2017, p. 3)"]);
 });

@@ -1,4 +1,4 @@
-/** References without any app state: types, APA formatting, BibTeX and DOI lookup. */
+/** References without any app state: types, citation formatting, BibTeX and DOI lookup. */
 export * from "./csl.ts";
 export * from "./format.ts";
 export * from "./bibtex.ts";

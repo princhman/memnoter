@@ -11,8 +11,8 @@ export type ModuleReference = { id: string; citationKey: string; csl: CslItem };
 
 export function useReferencesEnabled() { return useSelector(appStore, state => state.references); }
 
-// The style picked in Settings → References (feat/references-polish), APA until then.
-const styleOf = (state: object): CitationStyle => (state as { citationStyle?: CitationStyle }).citationStyle ?? "apa";
+// The style picked in Settings → References.
+const styleOf = (state: { citationStyle: CitationStyle }) => state.citationStyle;
 export const citationStyle = () => styleOf(appStore.state);
 export function useCitationStyle() { return useSelector(appStore, styleOf); }
 

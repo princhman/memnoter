@@ -78,6 +78,7 @@ pub(crate) mod assets {
             "select exists(select 1 from shared_image_refs where file_id = ?1)
             or exists(select 1 from documents where id = ?1)
             or exists(select 1 from document_assets where content_id = ?1)
+            or exists(select 1 from reference_items where saved_page_file_id = ?1 and not deleted)
             or exists(select 1 from files where id = ?1 and file_type = 'application/pdf')
             or exists(select 1 from cards where kind = 'occlusion'
             and (json_extract(front, '$.fileId') = ?1 or json_extract(back, '$.fileId') = ?1))",
@@ -136,7 +137,8 @@ pub(crate) mod assets {
             let exists: bool = conn
                 .query_row(
                     "select exists(select 1 from files where id = ?1) or exists(select 1 from documents where id = ?1)
-            or exists(select 1 from document_assets where content_id = ?1)",
+            or exists(select 1 from document_assets where content_id = ?1)
+            or exists(select 1 from reference_items where saved_page_file_id = ?1 and not deleted)",
                     [&id],
                     |r| r.get(0),
                 )
