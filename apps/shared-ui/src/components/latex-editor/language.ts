@@ -6,7 +6,7 @@ import { searchLatex } from "@/lib/latex-symbols";
 import { projectKeys } from "@/lib/latex/source";
 import type { LatexProject } from "@/lib/latex/project";
 import { projectReferences } from "@/lib/latex/module-references";
-import { citationLabel } from "@/lib/reference-adapter";
+import { citationLabel } from "@/lib/reference-format";
 const environments = ["document", "equation", "align", "figure", "table", "tabular", "itemize", "enumerate", "abstract", "tikzpicture", "theorem", "proof", "verbatim"];
 const commands = ["section", "subsection", "subsubsection", "chapter", "textbf", "textit", "emph", "label", "ref", "eqref", "cite", "input", "includegraphics", "caption", "begin", "end", "item", "footnote", "href", "title", "author"];
 export function latexCompletions(project: LatexProject) {
