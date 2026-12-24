@@ -15,7 +15,8 @@ import { registerFlusher } from "../write-lifecycle.ts";
 export type Message =
   | { id: number; type: "user"; text: string; parts?: Part[] }
   | { id: number; type: "assistant"; text: string }
-  | { id: number; type: "error"; text: string }
+  /** `retry`: the turn it ended changed nothing, so it can be sent again. */
+  | { id: number; type: "error"; text: string; retry?: boolean }
   | { id: number; type: "notice"; text: string }
   | { id: number; type: "step"; label: string; kind: ToolKind; state: "running" | "done" | "failed"; failed?: string; target?: OpenTarget }
   | ({ id: number; type: "approval"; state: "pending" | "allowed" | "denied" } & Approval);
@@ -160,25 +161,62 @@ function probeProblem(agent: AgentId, probe: Probe) {
   if (probe.state === "node-missing") return "Node.js 22 or newer with npm is needed. Install it and try again.";
 }
 
+// What the adapters send. Both use -32000 for signed out and -32003 for a used-up
+// plan; other failed turns carry Claude's `errorKind` or Codex's `codexErrorInfo`.
+type Failure = {
+  code?: number; message?: string;
+  data?: { errorKind?: string; codexErrorInfo?: string | Record<string, { httpStatusCode?: number | null }>; resetsAt?: string | number; rateLimit?: { resetsAt?: number }; message?: string; details?: string } | string;
+};
+
+const QUOTAS = ["usageLimitExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded"];
+const LIMIT_TEXT = /usage[ _]?limit|quota exceeded|hit your (?:[\w-]+ ){0,3}limit/i;
+
+function classify(failure: Failure): "signed-out" | "limit" | "busy" | "offline" | undefined {
+  const data = typeof failure.data === "object" && failure.data ? failure.data : {};
+  const info = data.codexErrorInfo;
+  const kind = typeof info === "string" ? info : info && Object.keys(info)[0];
+  const status = typeof info === "object" ? Object.values(info)[0]?.httpStatusCode : undefined;
+  const all = `${failure.message ?? ""} ${typeof failure.data === "string" ? failure.data : JSON.stringify(failure.data ?? "")}`;
+  if (failure.code === -32000 || data.errorKind === "authentication_failed" || kind === "unauthorized" || status === 401) return "signed-out";
+  if (failure.code === -32003 || (kind && QUOTAS.includes(kind))) return "limit";
+  // Claude also reports a used-up plan as `rate_limit` when it names no window.
+  if (LIMIT_TEXT.test(all)) return "limit";
+  if (data.errorKind === "rate_limit" || data.errorKind === "overloaded" || kind === "rateLimitExceeded" || kind === "serverOverloaded" || status === 429 || status === 529) return "busy";
+  if (kind === "httpConnectionFailed" || kind === "responseStreamConnectionFailed" || kind === "responseStreamDisconnected") return "offline";
+  if (/authentication|not logged in|please (run )?\/?log ?in|\b401\b|auth required/i.test(all)) return "signed-out";
+  if (/overloaded|too many requests|\b429\b|\b529\b|rate[ _]?limit/i.test(all)) return "busy";
+  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|network|fetch failed|offline|stream disconnected|connection error/i.test(all)) return "offline";
+}
+
+/** When a used-up plan can be used again, in this computer's time. */
+function resets(failure: Failure) {
+  const data = typeof failure.data === "object" && failure.data ? failure.data : {};
+  const value = data.resetsAt ?? data.rateLimit?.resetsAt;
+  const date = new Date(typeof value === "number" ? value * 1000 : value ?? Number.NaN);
+  if (Number.isNaN(date.getTime())) return " Try again after it resets.";
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (date.toDateString() === new Date().toDateString()) return ` It resets at ${time}.`;
+  return ` It resets on ${date.toLocaleDateString([], { weekday: "long", day: "numeric", month: "short" })} at ${time}.`;
+}
+
 export function errorMessage(agent: AgentId, error: unknown) {
   const name = AGENT_NAMES[agent];
   if (error instanceof AgentExit) {
     const tail = error.stderr.trim().split("\n").slice(-3).join("\n");
     return `${name} stopped unexpectedly. Send your message again to restart it.${tail ? `\n\n${tail}` : ""}`;
   }
-  const failure = error as { code?: number; message?: string; data?: unknown } | string;
-  const message = typeof failure === "string" ? failure : failure.message ?? String(failure);
-  const data = typeof failure === "string" || failure.data === undefined ? "" : typeof failure.data === "string" ? failure.data : JSON.stringify(failure.data);
-  const all = `${message} ${data}`;
-  const detail = (typeof failure !== "string" && (failure.data as { message?: string; details?: string })?.message) || (failure as { data?: { details?: string } }).data?.details || message;
-  if (/usage limit|usageLimit|rate limit|quota|hit your (\w+ )?limit/i.test(all)) return `${name} has reached its usage limit. ${detail}`;
-  if ((typeof failure !== "string" && failure.code === -32000) || /authentication|not logged in|please (run )?\/?log ?in|\b401\b|auth required/i.test(all)) {
-    return `${name} is signed out. Run \`${signInCommand[agent]}\` in a terminal and sign in, then try again.`;
+  // Our own words, such as a missing CLI, arrive as a string.
+  if (typeof error === "string") return error;
+  const failure = error as Failure;
+  switch (classify(failure)) {
+    case "signed-out": return `${name} is signed out. Run \`${signInCommand[agent]}\` in a terminal and sign in, then try again.`;
+    case "limit": return `${name} has reached its usage limit.${resets(failure)}`;
+    case "busy": return `${name} is busy, try again in a moment.`;
+    case "offline": return `Could not reach ${agent === "claude" ? "Anthropic" : "OpenAI"}. Check your connection and try again.`;
   }
-  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|network|fetch failed|offline|stream disconnected|connection error/i.test(all)) {
-    return `Could not reach ${agent === "claude" ? "Anthropic" : "OpenAI"}. Check your connection and try again.`;
-  }
-  return `${name}: ${detail}`;
+  const data = typeof failure.data === "object" ? failure.data : undefined;
+  const detail = data?.message || data?.details || failure.message || String(error);
+  return `${name}: ${detail.split(" \u00b7 ").join(". ")}`;
 }
 
 const FORGOTTEN = (agent: AgentId) => `${AGENT_NAMES[agent]} no longer has this conversation. A new message starts without earlier memory.`;
@@ -255,7 +293,6 @@ export async function send(message: string | Part[]) {
   if (chat.state.status !== "idle" || !text.trim()) return;
   newTurn();
   const agent = shownAgent();
-  const current = generation;
   if (!meta) {
     meta = { id: crypto.randomUUID(), title: titleFrom(text), agent, createdAt: Date.now(), updatedAt: Date.now() };
     keepLast(meta.id);
@@ -264,6 +301,31 @@ export async function send(message: string | Part[]) {
   meta.updatedAt = Date.now();
   if (parts) include(parts);
   push({ type: "user", text, ...parts?.some(part => typeof part !== "string") && { parts } });
+  await answerTurn(agent, text, parts);
+}
+
+/** Sends the last message again, after a turn that failed without changing anything. */
+export async function retry() {
+  const messages = chat.state.messages, last = messages[messages.length - 1];
+  const at = lastAsked(messages);
+  const asked = messages[at];
+  if (chat.state.status !== "idle" || last?.type !== "error" || !last.retry || asked?.type !== "user") return;
+  newTurn();
+  change(() => messages.slice(0, at + 1));
+  await answerTurn(shownAgent(), asked.text, asked.parts);
+}
+
+const lastAsked = (messages: Message[]) => messages.reduce((at, message, index) => message.type === "user" ? index : at, -1);
+
+// A change may have happened even if its step then failed.
+const changedSomething = () => chat.state.messages
+  .slice(lastAsked(chat.state.messages))
+  .some(message => message.type === "step" && message.kind !== "read");
+
+const fail = (text: string) => push({ type: "error", text, ...!changedSomething() && { retry: true } });
+
+async function answerTurn(agent: AgentId, text: string, parts?: Part[]) {
+  const current = generation;
   patch({ status: "starting", view: "chat" });
   try {
     await ensureSession();
@@ -276,10 +338,14 @@ export async function send(message: string | Part[]) {
     if (current !== generation || turn.signal.aborted || !session) return;
     const reason = await session.prompt(contextBlock() + references, text);
     if (current !== generation) return;
-    if (reason === "refusal") push({ type: "error", text: `${AGENT_NAMES[agent]} declined to answer that.` });
-    else if (reason !== "cancelled" && chat.state.messages.length === replies) push({ type: "error", text: `${AGENT_NAMES[agent]} returned no answer. Try again.` });
+    if (reason === "refusal") fail(`${AGENT_NAMES[agent]} declined to answer that.`);
+    else if (reason !== "cancelled" && chat.state.messages.length === replies) fail(`${AGENT_NAMES[agent]} returned no answer. Try again.`);
   } catch (error) {
-    if (current === generation && !turn?.signal.aborted) push({ type: "error", text: errorMessage(agent, error) });
+    if (current === generation && !turn?.signal.aborted) {
+      fail(errorMessage(agent, error));
+      // A sign-in since then is only seen by a new process, which resumes the chat.
+      if (!(error instanceof AgentExit) && typeof error === "object" && classify(error as Failure) === "signed-out") void closeSession();
+    }
   } finally {
     if (current === generation) {
       turn?.abort();

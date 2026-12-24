@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { ArrowUpRight, CircleAlert, FileSearch, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowUpRight, CircleAlert, FileSearch, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { answer, chat, type Message as Entry } from "@/lib/agent/chat";
+import { answer, chat, retry, type Message as Entry } from "@/lib/agent/chat";
 import { MentionLink } from "@/components/mentions";
 import { openTarget } from "./host";
 import { ReplyMarkdown } from "./markdown";
@@ -101,7 +101,17 @@ function Confirmation({ entry }: { entry: ApprovalEntry }) {
   </div>;
 }
 
-function Reply({ entries, live, waiting }: { entries: Entry[]; live: boolean; waiting: string }) {
+function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; again: boolean }) {
+  return <div className="flex flex-col items-start gap-2">
+    <p role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
+      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{withCode(entry.text)}</span>
+    </p>
+    {again && entry.retry && <Button size="sm" variant="outline" onClick={() => void retry()}><RotateCcw />Try again</Button>}
+  </div>;
+}
+
+/** `retryFrom` is the id of the chat's last message while nothing is running. */
+function Reply({ entries, live, waiting, retryFrom }: { entries: Entry[]; live: boolean; waiting: string; retryFrom?: number }) {
   const reads = entries.filter((entry): entry is StepEntry => entry.type === "step" && entry.kind === "read" && entry.state !== "failed");
   const last = entries[entries.length - 1];
   // Something in the list already moves while it works.
@@ -115,9 +125,7 @@ function Reply({ entries, live, waiting }: { entries: Entry[]; live: boolean; wa
             if (entry.kind === "read" && entry.state !== "failed") return entry === reads[0] ? <Looked key={entry.id} steps={reads} live={live} /> : null;
             return <Change key={entry.id} step={entry} />;
           case "approval": return <Confirmation key={entry.id} entry={entry} />;
-          case "error": return <p key={entry.id} role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
-            <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{withCode(entry.text)}</span>
-          </p>;
+          case "error": return <Failed key={entry.id} entry={entry} again={entry.id === retryFrom} />;
           case "notice": return <p key={entry.id} className="text-muted-foreground">{entry.text}</p>;
           default: return null;
         }
@@ -163,7 +171,7 @@ export function Conversation() {
                 </MessageContent></Message>
               </MessageScrollerItem>,
               (turn.reply.length > 0 || live) && <MessageScrollerItem key={`reply-${turn.id}`} messageId={`reply-${turn.id}`}>
-                <Reply entries={turn.reply} live={live} waiting={progress ?? "Thinking"} />
+                <Reply entries={turn.reply} live={live} waiting={progress ?? "Thinking"} retryFrom={status === "idle" ? messages[messages.length - 1]?.id : undefined} />
               </MessageScrollerItem>,
             ];
           })}

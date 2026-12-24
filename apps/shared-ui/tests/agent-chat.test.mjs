@@ -22,7 +22,7 @@ globalThis.window = {
   },
 };
 
-const { answer, chat, chooseAgent, newChat, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
+const { answer, chat, chooseAgent, errorMessage, newChat, retry, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
 const { agentPanel, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
 const { closePanel } = await import("../src/lib/side-panel.ts");
 
@@ -83,6 +83,11 @@ function fakeAgent(calls, { kept = new Set(), chats = chatFiles() } = {}) {
               if (name === "ours") {
                 write({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call", toolCallId: "m", title: "memnoter", rawInput: { server: "memnoter" } } } });
                 fake.results.push(await ask("session/request_permission", { sessionId: "s1", _meta: { is_mcp_tool_approval: true }, toolCall: { toolCallId: "m" }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] }));
+                continue;
+              }
+              if (name === "fail") {
+                // Until `args.while` says the cause is gone.
+                if (args.while?.() ?? true) return write({ id: message.id, error: args.error });
                 continue;
               }
               if (name === "permission") {
@@ -340,4 +345,70 @@ test("a date that is not one is refused", async () => {
   const { fake, asked } = await run("all", [["add_todo", { title: "x", dueOn: "2027-02-30" }]], () => {});
   assert.equal(asked, 0);
   assert.match(fake.results[0], /YYYY-MM-DD/);
+});
+
+// As claude-agent-acp 0.119.2 and codex-acp 2.17.0 send them.
+const signedOut = { code: -32000, message: "Authentication required: Not logged in \u00b7 Please run /login" };
+const resetsAt = new Date(2027, 0, 6, 15, 30);
+const usedUp = { code: -32003, message: "You've hit your 5-hour limit \u00b7 resets 3pm", data: { poolId: "p", meterId: "m", resetsAt: resetsAt.toISOString(), errorKind: "rate_limit", rateLimit: { status: "rejected", rateLimitType: "five_hour", resetsAt: resetsAt.getTime() / 1000 } } };
+const lost = text => ({ code: -32603, message: "Internal error", data: { message: "Codex turn failed.", codexErrorInfo: text } });
+
+test("an agent's failure says what happened and what to do", () => {
+  const time = resetsAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  assert.equal(errorMessage("claude", signedOut), "Claude Code is signed out. Run `claude` in a terminal and sign in, then try again.");
+  assert.equal(errorMessage("codex", { code: -32000, message: "Authentication required" }), "Codex is signed out. Run `codex login` in a terminal and sign in, then try again.");
+  const limit = errorMessage("claude", usedUp);
+  assert.ok(limit.startsWith("Claude Code has reached its usage limit. It resets on ") && limit.endsWith(` at ${time}.`), limit);
+  assert.ok(!limit.includes("\u00b7"));
+  assert.equal(errorMessage("claude", { code: -32603, message: "Internal error: You've hit your weekly limit \u00b7 resets Monday", data: { errorKind: "rate_limit" } }), "Claude Code has reached its usage limit. Try again after it resets.");
+  assert.equal(errorMessage("codex", { code: -32003, message: "You've hit your usage limit.", data: { poolId: "codex" } }), "Codex has reached its usage limit. Try again after it resets.");
+  for (const busy of [
+    { code: -32603, message: "Internal error: API Error: 429 Too many requests", data: { errorKind: "rate_limit" } },
+    { code: -32603, message: "Internal error: API Error: 529", data: { errorKind: "overloaded" } },
+  ]) assert.equal(errorMessage("claude", busy), "Claude Code is busy, try again in a moment.");
+  assert.equal(errorMessage("codex", lost("serverOverloaded")), "Codex is busy, try again in a moment.");
+  assert.equal(errorMessage("codex", lost({ responseTooManyFailedAttempts: { httpStatusCode: 429 } })), "Codex is busy, try again in a moment.");
+  assert.equal(errorMessage("claude", { code: -32603, message: "Internal error: API Error: Connection error.", data: { errorKind: "unknown" } }), "Could not reach Anthropic. Check your connection and try again.");
+  assert.equal(errorMessage("codex", lost({ httpConnectionFailed: { httpStatusCode: null } })), "Could not reach OpenAI. Check your connection and try again.");
+});
+
+test("a missing or old CLI is named as it is", async () => {
+  for (const [probe, expected] of [
+    [{ state: "cli-missing" }, "Claude Code is not installed. Install it, sign in from a terminal, then try again."],
+    [{ state: "cli-old", version: "2.0.0", minimum: "2.1.327" }, "Claude Code 2.0.0 is too old. Update to 2.1.327 or newer."],
+  ]) {
+    newChat();
+    const fake = fakeAgent([]);
+    setAgentRuntime({ ...fake.runtime, probe: async () => probe });
+    await send("hello");
+    assert.equal(chat.state.messages.at(-1).text, expected);
+  }
+});
+
+test("Try again resends once, and works after signing in without a restart", async () => {
+  newChat();
+  setAgentSettings({ enabled: true, approval: "never" });
+  let out = true;
+  const fake = fakeAgent([["fail", { error: signedOut, while: () => out }], ["list_modules", {}]]);
+  setAgentRuntime(fake.runtime);
+  const file = { kind: "file", id: "f1", nodeId: null, locator: null };
+  await send(["Read ", { target: file, label: "Lecture" }]);
+  assert.equal(chat.state.messages.at(-1).retry, true);
+  await until(() => fake.stopped === 1);
+
+  out = false;
+  await retry();
+  assert.equal(fake.started, 2, "a new process, which sees the sign-in");
+  assert.ok(fake.resume, "and resumes the chat");
+  assert.deepEqual(fake.prompts, ["Read @Lecture", "Read @Lecture"]);
+  assert.match(fake.contexts[1], /<references>/);
+  assert.deepEqual(chat.state.messages.map(message => message.type), ["user", "step"]);
+});
+
+test("a turn that changed something offers no Try again", async () => {
+  const { fake } = await run("never", [create, ["fail", { error: usedUp }]], () => {});
+  assert.equal(chat.state.messages.at(-1).type, "error");
+  assert.equal(chat.state.messages.at(-1).retry, undefined);
+  await retry();
+  assert.equal(fake.prompts.length, 1);
 });
