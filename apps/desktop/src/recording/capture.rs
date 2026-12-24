@@ -4,7 +4,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Meter {
@@ -13,7 +13,12 @@ pub struct Meter {
     /// Set while nothing but digital silence has arrived, as when macOS
     /// withholds the microphone.
     pub silent: AtomicBool,
+    /// Set while audio arrives but cannot be written, as on a full disk.
+    pub unwritten: AtomicBool,
 }
+
+/// A working microphone delivers many times a second.
+const STALLED: Duration = Duration::from_secs(3);
 
 /// Averages input frames down to 16 kHz mono.
 struct Resampler {
@@ -139,6 +144,7 @@ fn record(writer: &mut Writer, meter: &Meter, started: Sender<Result<(), String>
     let mut resampler = Resampler::new(input.rate);
     let mut heard = false;
     let mut out = Vec::new();
+    let mut last = Instant::now();
     while !meter.stop.load(Ordering::SeqCst) {
         if input.failed.load(Ordering::SeqCst) {
             // A headset was unplugged or the device changed: carry on with the default.
@@ -154,16 +160,26 @@ fn record(writer: &mut Writer, meter: &Meter, started: Sender<Result<(), String>
                 }
             }
         }
-        let Ok(frames) = input.frames.recv_timeout(Duration::from_millis(200)) else { continue };
+        let Ok(frames) = input.frames.recv_timeout(Duration::from_millis(200)) else {
+            if last.elapsed() > STALLED {
+                meter.silent.store(true, Ordering::SeqCst);
+                input.failed.store(true, Ordering::SeqCst);
+                last = Instant::now();
+            }
+            continue;
+        };
+        last = Instant::now();
         out.clear();
         resampler.push(&frames, &mut out);
         heard |= out.iter().any(|&s| s != 0);
         if let Err(error) = writer.write(&out) {
             // Most likely a full disk. What is already written is kept.
-            eprintln!("Writing the recording: {error}");
-            meter.silent.store(true, Ordering::SeqCst);
+            if !meter.unwritten.swap(true, Ordering::SeqCst) {
+                eprintln!("Writing the recording: {error}");
+            }
             continue;
         }
+        meter.unwritten.store(false, Ordering::SeqCst);
         let total = meter.samples.fetch_add(out.len() as u64, Ordering::SeqCst) + out.len() as u64;
         meter.silent.store(!heard && total > 3 * RATE as u64, Ordering::SeqCst);
     }

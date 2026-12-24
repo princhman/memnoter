@@ -73,6 +73,7 @@ struct Active {
     module_id: String,
     seconds: u64,
     silent: bool,
+    unwritten: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -83,6 +84,7 @@ pub struct Status {
     voices: ModelStatus,
     active: Option<Active>,
     pending: Vec<String>,
+    unsaved: Vec<store::Unsaved>,
 }
 
 impl Recorder {
@@ -119,13 +121,15 @@ impl Recorder {
             module_id: recording.module_id.clone(),
             seconds: recording.meter.samples.load(Ordering::SeqCst) / store::RATE as u64,
             silent: recording.meter.silent.load(Ordering::SeqCst),
+            unwritten: recording.meter.unwritten.load(Ordering::SeqCst),
         });
         let pending = std::fs::read_dir(self.root())
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
-        Status { enabled: settings.enabled, model: settings.model, models, voices, active, pending }
+        let unsaved = store::unsaved(&self.root(), &self.failed.lock().unwrap());
+        Status { enabled: settings.enabled, model: settings.model, models, voices, active, pending, unsaved }
     }
 
     fn download(self: &Arc<Self>, app: &tauri::AppHandle, id: &str) -> Result<(), String> {
@@ -257,10 +261,8 @@ impl Recorder {
         if !self.settings.lock().unwrap().enabled || !model.is_file() {
             return Ok(false);
         }
-        let urgent = || {
-            self.live.lock().unwrap().is_some()
-                || std::fs::read_dir(self.root()).is_ok_and(|mut dirs| dirs.next().is_some())
-        };
+        let failed = self.failed.lock().unwrap().clone();
+        let urgent = || self.live.lock().unwrap().is_some() || store::has_work(&self.root(), &failed);
         if urgent() {
             return Ok(false);
         }
@@ -274,7 +276,9 @@ impl Recorder {
     fn work(self: &Arc<Self>, app: &tauri::AppHandle) {
         let mut loaded: Option<model::Loaded> = None;
         let mut busy = Instant::now();
-        store::discard_partial_decodes(&self.root());
+        if let Err(error) = store::recover_folders(&self.core, &self.root(), &self.live) {
+            eprintln!("Recovering recordings: {error}");
+        }
         // Keeps a hidden window's work at full speed. The display may sleep.
         let mut awake = None;
         let mut cut_retry = HashMap::new();
@@ -289,7 +293,7 @@ impl Recorder {
             let before = self.failed.lock().unwrap().clone();
             let mut failed = before.clone();
             let needed = self.live.lock().unwrap().is_some()
-                || std::fs::read_dir(self.root()).is_ok_and(|mut dirs| dirs.next().is_some())
+                || store::has_work(&self.root(), &failed)
                 || memnoter_core::untranscribed_recordings(self.core.data_dir(), &self.core.db)
                     .is_ok_and(|pending| pending.iter().any(|(id, _)| !failed.contains(id)));
             let retry = self.broken.lock().unwrap().is_none_or(|at| at.elapsed() > Duration::from_secs(30));
@@ -365,6 +369,7 @@ impl Drop for Awake {
 pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(recorder) = app.try_state::<Arc<Recorder>>() {
         recorder.stop();
+        store::release_guards(recorder.core.data_dir());
         // Otherwise curl outlives the app and a retry writes the same file.
         recorder.cancel_download();
     }

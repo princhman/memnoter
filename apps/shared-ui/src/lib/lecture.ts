@@ -23,9 +23,11 @@ export type LectureStatus = {
   models: LectureModel[];
   /** The speaker model, which comes with any speech model. */
   voices?: LectureModel;
-  active: { id: string; moduleId: string; seconds: number; silent: boolean } | null;
+  active: { id: string; moduleId: string; seconds: number; silent: boolean; unwritten?: boolean } | null;
   /** Recordings whose audio is still being filed or transcribed. */
   pending: string[];
+  /** Captured recordings that could not be put in Files. */
+  unsaved?: { id: string; name: string }[];
 };
 
 const statusKey = ["lecture-status"];

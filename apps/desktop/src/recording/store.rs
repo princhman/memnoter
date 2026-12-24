@@ -113,8 +113,34 @@ fn text(error: impl std::fmt::Display) -> String {
 
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), String> {
     let partial = path.with_extension("partial");
-    fs::write(&partial, serde_json::to_vec(value).map_err(text)?).map_err(text)?;
+    let mut file = File::create(&partial).map_err(text)?;
+    file.write_all(&serde_json::to_vec(value).map_err(text)?).map_err(text)?;
+    // Otherwise a power cut can leave the new name over an empty file.
+    file.sync_all().map_err(text)?;
     fs::rename(partial, path).map_err(text)
+}
+
+/// What to put back in a file if the app is quit while the speaker model runs.
+/// The marks stop audio that crashes the model from being tried again, and a
+/// clean quit is not a crash.
+static GUARDS: std::sync::Mutex<Vec<(PathBuf, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+fn guarded<T>(path: &Path, before: Vec<u8>, run: impl FnOnce() -> T) -> T {
+    GUARDS.lock().unwrap().push((path.into(), before));
+    let result = run();
+    GUARDS.lock().unwrap().retain(|(other, _)| other != path);
+    result
+}
+
+/// Called when quitting.
+pub fn release_guards(data_dir: &Path) {
+    for (path, before) in GUARDS.lock().unwrap().iter() {
+        if path.starts_with(data_dir) {
+            if let Err(error) = fs::write(path, before) {
+                eprintln!("Clearing {}: {error}", path.display());
+            }
+        }
+    }
 }
 
 pub struct Writer {
@@ -213,11 +239,19 @@ fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     }
     header.extend_from_slice(b"data");
     header.extend_from_slice(&size.to_le_bytes());
-    let mut file = File::create(&wav).map_err(text)?;
-    file.write_all(&header).and_then(|()| file.write_all(&pcm)).map_err(text)?;
+    let written = File::create(&wav).and_then(|mut file| {
+        file.write_all(&header)?;
+        file.write_all(&pcm)
+    });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&wav);
+        return Err(text(error));
+    }
     let m4a = dir.join("audio.m4a");
-    afconvert(&["-f", "m4af", "-d", "aac", "-b", "32000", "-s", "0"], &wav, &m4a)?;
+    let converted = afconvert(&["-f", "m4af", "-d", "aac", "-b", "32000", "-s", "0"], &wav, &m4a);
+    // Gone either way: after a failure it would only fill the disk further.
     fs::remove_file(wav).map_err(text)?;
+    converted?;
     fs::read(m4a).map_err(text)
 }
 
@@ -332,13 +366,14 @@ fn separate(core: &Core, dir: &Path, id: &str, model: &mut dyn Transcriber) -> R
     let mut progress = read_progress(dir);
     let Some(name) = progress.saved.clone() else { return Ok(()) };
     if !progress.separating {
+        let before = serde_json::to_vec(&progress).map_err(text)?;
         progress.separating = true;
         write_json(&dir.join("lines.json"), &progress)?;
         let result = (|| -> Result<(), String> {
             let bytes = fs::read(dir.join("audio.pcm")).map_err(text)?;
             let samples = samples(&bytes);
             drop(bytes);
-            let turns = model.turns(&samples)?;
+            let turns = guarded(&dir.join("lines.json"), before, || model.turns(&samples))?;
             let Some(voices) = voices::analyse(&progress.words, &turns, &samples) else { return Ok(()) };
             for (word, voice) in progress.words.iter_mut().zip(voices.words) {
                 word.voice = Some(voice);
@@ -471,8 +506,10 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
     let Some(model) = model else { return Ok(done) };
     // The lecture being recorded goes first, so a backlog never delays its text.
     let mut queue: Vec<String> = current.iter().cloned().collect();
+    // Without its metadata a directory is not known to be whole.
+    let ids: Vec<String> = ids.into_iter().filter(|id| read_meta(&root.join(id)).is_some()).collect();
     let waiting_for_voices: Vec<String> = ids.iter().filter(|id| current.as_ref() != Some(id) && read_progress(&root.join(id)).saved.is_some()).cloned().collect();
-    queue.extend(ids.into_iter().filter(|id| current.as_ref() != Some(id) && !waiting_for_voices.contains(id) && root.join(id).is_dir()));
+    queue.extend(ids.into_iter().filter(|id| current.as_ref() != Some(id) && !waiting_for_voices.contains(id)));
     for id in queue.into_iter().filter(|id| !failed.contains(id)).collect::<Vec<_>>() {
         let is_live = current.as_ref() == Some(&id);
         match advance(core, &root.join(&id), &id, is_live, model) {
@@ -495,6 +532,9 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
         }
         let dir = root.join(&id);
         let result = (|| -> Result<(), String> {
+            // Says what is in here if the metadata never gets written.
+            fs::create_dir_all(&dir).map_err(text)?;
+            fs::write(dir.join(FROM_SAVED), "").map_err(text)?;
             let cuts = memnoter_core::recording_audio(core.data_dir(), &core.db, &id)?.map_or_else(Vec::new, |audio| audio.applied);
             let pcm = decode(&path, &dir)?;
             fs::write(dir.join("audio.pcm"), pcm).map_err(text)?;
@@ -535,18 +575,23 @@ pub type Diarize<'a> = dyn FnMut(&[i16]) -> Result<Option<Vec<Turn>>, String> + 
 pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut Diarize) -> Result<bool, String> {
     let marks = root.with_file_name("recording-voices.json");
     let mut tried: Vec<String> = fs::read(&marks).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    let Some(next) = memnoter_core::unlabelled_recording(core.data_dir(), &core.db, &tried)? else { return Ok(false) };
-    // Its own directory is for transcribing, and would hold deletion off.
-    if root.join(&next.id).exists() {
-        return Ok(false);
-    }
+    // One with a directory of its own is being transcribed, or failed to be.
+    let mut skip = tried.clone();
+    let next = loop {
+        let Some(next) = memnoter_core::unlabelled_recording(core.data_dir(), &core.db, &skip)? else { return Ok(false) };
+        if !root.join(&next.id).exists() {
+            break next;
+        }
+        skip.push(next.audio.content_id);
+    };
+    let before = serde_json::to_vec(&tried).map_err(text)?;
     // Marked first, so that audio which crashes the model is not tried again.
     tried.push(next.audio.content_id.clone());
     write_json(&marks, &tried)?;
     let dir = work_dir(root).join(uuid::Uuid::new_v4().to_string());
     let result = (|| -> Result<bool, String> {
         let pcm = samples(&decode(&next.audio.path, &dir)?);
-        let Some(turns) = turns(&pcm)? else { return Ok(false) };
+        let Some(turns) = guarded(&marks, before, || turns(&pcm))? else { return Ok(false) };
         let mut transcript = next.transcript;
         let length = (pcm.len() * 1000 / RATE) as i64;
         for i in 0..transcript.lines.len() {
@@ -594,17 +639,51 @@ pub fn apply_cuts(core: &Core, root: &Path, live: &Live, retry: &mut HashMap<Str
     Ok(false)
 }
 
-/// Removes directories left half-decoded by a crash. They never held the only
-/// copy of anything: recordings being captured write their metadata first.
-pub fn discard_partial_decodes(root: &Path) {
+/// Marks a directory holding audio decoded from a recording already in Files.
+const FROM_SAVED: &str = "from-saved";
+
+/// Deals with directories a crash or power cut left without usable metadata,
+/// before the worker starts. Audio that may be the only copy is kept and saved
+/// as a recovered lecture; copies of saved recordings are removed.
+pub fn recover_folders(core: &Core, root: &Path, live: &Live) -> Result<(), String> {
     // Holds whole copies of recordings while a part is being deleted.
     let _ = fs::remove_dir_all(work_dir(root));
-    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-        let dir = entry.path();
-        if !dir.join("meta.json").exists() && dir.join("decoded.m4a").exists() {
-            let _ = fs::remove_dir_all(dir);
+    let current = live.lock().unwrap().clone();
+    for id in stored(root)? {
+        let dir = root.join(&id);
+        if current.as_ref() == Some(&id) || !dir.is_dir() || read_meta(&dir).is_some() {
+            continue;
+        }
+        let copy = dir.join(FROM_SAVED).exists() || memnoter_core::recording_exists(&core.db, &id)?;
+        if copy || fs::metadata(dir.join("audio.pcm")).map_or(true, |audio| audio.len() == 0) {
+            fs::remove_dir_all(dir).map_err(text)?;
+        } else {
+            let name = memnoter_core::free_recording_name(core.data_dir(), &core.db, "Recovered lecture".into())?;
+            write_json(&dir.join("meta.json"), &Meta { module_id: None, name, added: false, cuts: Vec::new() })?;
         }
     }
+    Ok(())
+}
+
+/// Whether any directory still wants work: one that failed waits for a retry
+/// or the next launch.
+pub fn has_work(root: &Path, failed: &HashSet<String>) -> bool {
+    fs::read_dir(root).into_iter().flatten().flatten().any(|entry| !failed.contains(&*entry.file_name().to_string_lossy()))
+}
+
+/// A recording that is captured but could not be put in Files.
+#[derive(serde::Serialize)]
+pub struct Unsaved {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn unsaved(root: &Path, failed: &HashSet<String>) -> Vec<Unsaved> {
+    let mut unsaved: Vec<Unsaved> = failed.iter()
+        .filter_map(|id| read_meta(&root.join(id)).filter(|meta| !meta.added).map(|meta| Unsaved { id: id.clone(), name: meta.name }))
+        .collect();
+    unsaved.sort_by(|a, b| a.id.cmp(&b.id));
+    unsaved
 }
 
 #[cfg(test)]
@@ -877,6 +956,52 @@ mod tests {
         let again = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
         assert_eq!(again.cuts, [[0, 10_000]]);
         assert_eq!(again.lines[0].t, 0);
+    }
+
+    #[test]
+    fn a_quit_during_speaker_separation_leaves_it_to_be_tried_again() {
+        let (_, root, id) = setup();
+        fs::create_dir_all(root.join(&id)).unwrap();
+        let marks = root.join(&id).join("lines.json");
+        fs::write(&marks, "marked").unwrap();
+        guarded(&marks, b"before".to_vec(), || release_guards(&root));
+        assert_eq!(fs::read(&marks).unwrap(), b"before");
+    }
+
+    #[test]
+    fn audio_without_usable_metadata_is_recovered_and_copies_are_dropped() {
+        let (core, root, id) = setup();
+        drop(record(&root, &Live::default(), &id, 12));
+        fs::write(root.join(&id).join("meta.json"), "").unwrap();
+        let copy = root.join("copy");
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join(FROM_SAVED), "").unwrap();
+        fs::write(copy.join("audio.pcm"), [0; 100]).unwrap();
+        // Nothing is read before it is known to be whole.
+        let mut model = Fake(Vec::new());
+        step(&core, &root, &Live::default(), Some(&mut model), &mut HashSet::new()).unwrap();
+        assert!(model.0.is_empty());
+        recover_folders(&core, &root, &Live::default()).unwrap();
+        assert!(!copy.exists());
+        drain(&core, &root, &Live::default(), &mut model);
+        assert_eq!(documents(&core)[0].name, "Recovered lecture");
+    }
+
+    #[test]
+    fn a_recording_that_cannot_be_saved_is_reported_and_stops_no_other_work() {
+        let (core, root, id) = setup();
+        drop(record(&root, &Live::default(), &id, 12));
+        // Stands in for a full disk: the audio cannot be written for encoding.
+        fs::create_dir(root.join(&id).join("audio.wav")).unwrap();
+        let mut failed = HashSet::new();
+        step(&core, &root, &Live::default(), None, &mut failed).unwrap();
+        assert_eq!(unsaved(&root, &failed).iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["Lecture"]);
+        assert!(!has_work(&root, &failed));
+        // Retrying saves it.
+        fs::remove_dir(root.join(&id).join("audio.wav")).unwrap();
+        failed.clear();
+        step(&core, &root, &Live::default(), None, &mut failed).unwrap();
+        assert_eq!(documents(&core).len(), 1);
     }
 
     #[test]

@@ -19,6 +19,24 @@ export function LectureButton({ notePage }: { notePage: boolean }) {
     if (silent) toast.warning("No sound from the microphone", { id: "lecture-silent", description: "Check System Settings, Privacy & Security, Microphone." });
     else toast.dismiss("lecture-silent");
   }, [silent]);
+  const unwritten = status?.active?.unwritten ?? false;
+  useEffect(() => {
+    if (unwritten) toast.error("The recording is not being saved", { id: "lecture-unwritten", duration: Infinity, description: "Free some space on this Mac. What was recorded before is kept." });
+    else toast.dismiss("lecture-unwritten");
+  }, [unwritten]);
+  const unsaved = JSON.stringify(status?.unsaved ?? []);
+  useEffect(() => {
+    const shown = (JSON.parse(unsaved) as { id: string; name: string }[]).map(({ id, name }) =>
+      toast.error(`“${name}” could not be saved`, {
+        id: `lecture-unsaved-${id}`, duration: Infinity, description: "The audio is still on this Mac. Free some space, then retry.",
+        action: { label: "Retry", onClick: event => {
+          // Stays up until the recording is in Files.
+          event.preventDefault();
+          void lectureCommand("recording_retry", { documentId: id }).catch(fail);
+        } },
+      }));
+    return () => shown.forEach(toastId => toast.dismiss(toastId));
+  }, [unsaved]);
   if (!canRecordLectures() || !status) return null;
 
   const { active } = status;
