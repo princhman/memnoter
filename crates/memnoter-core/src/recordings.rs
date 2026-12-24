@@ -616,6 +616,18 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_module_leaves_none_of_its_recordings_words() {
+        let core = core();
+        let module = crate::create_module(&core.db, "Analysis".into()).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        add_recording(core.data_dir(), &core.db, id.clone(), Some(module.clone()), "Lecture".into(), b"audio".to_vec()).unwrap();
+        save_recording_transcript(&core.db, &id, &line("private")).unwrap();
+        crate::delete_module(core.data_dir(), &core.db, module).unwrap();
+        assert!(crate::list_documents(core.data_dir(), &core.db, None).unwrap().is_empty());
+        assert_eq!(recording_transcript(&core.db, id).unwrap(), None);
+    }
+
+    #[test]
     fn a_recording_from_a_deleted_module_is_kept_without_one() {
         let core = core();
         let id = uuid::Uuid::new_v4().to_string();
