@@ -211,5 +211,13 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
   await dialog.waitFor({ state: "detached" });
   assert.deepEqual(await page.evaluate(() => state.cut), [{ documentId: "live", ranges: [[5700, 9000]], cuts: [] }]);
+
+  // A deletion made elsewhere moves the times, so what was asked about is dropped.
+  await pane.getByText("Because of entry.").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete this line" }).click();
+  await dialog.getByText(/^Delete /).waitFor();
+  await page.evaluate(() => state.transcript = { ...state.transcript, chats: [], cuts: [[0, 1000]], lines: state.transcript.lines.slice(1) });
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => state.cut.length), 1);
   await page.close();
 });

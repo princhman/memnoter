@@ -9,7 +9,7 @@ import { chatDeletion, chatLabel, chatOf, deletion, isOther, transcriptRows, typ
 import { queryClient } from "@/lib/query-client";
 import { cn } from "@/lib/utils";
 
-type Target = { index: number; first: number; last: number; chat?: number; row: string };
+type Target = { index: number; first: number; last: number; chat?: number; row: string; cuts: string };
 
 /** The lines a text selection reaches, when the line asked about is one of them. */
 function selected(element: Element, index: number) {
@@ -33,19 +33,25 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
   onPlay: (ms: number) => void;
   canDelete: boolean;
 }) {
-  const [menu, setMenu] = useState<Target | null>(null);
-  const [asking, setAsking] = useState<ReturnType<typeof deletion> | null>(null);
+  // What was picked holds times and line numbers that another cut moves, so it
+  // is dropped as soon as the transcript has one.
+  const cuts = JSON.stringify(transcript.cuts ?? []);
+  const [picked, setMenu] = useState<Target | null>(null);
+  const [pending, setPending] = useState<ReturnType<typeof deletion> & { cuts: string } | null>(null);
+  const menu = picked?.cuts === cuts ? picked : null;
+  const asking = pending?.cuts === cuts ? pending : null;
+  const setAsking = (next: ReturnType<typeof deletion> | null) => setPending(next && { ...next, cuts });
   const [deleting, setDeleting] = useState(false);
   const { lines, chats = [] } = transcript;
 
   const show = (event: MouseEvent, row: string, index: number, chat?: number, whole?: number[]) => {
     const [first, last] = whole ? [whole[0], whole[whole.length - 1]] : selected(event.currentTarget, index);
-    setMenu({ row, index, first, last, chat });
+    setMenu({ row, index, first, last, chat, cuts });
   };
-  const remove = async (range: Range) => {
+  const remove = async ({ range, cuts }: { range: Range; cuts: string }) => {
     setDeleting(true);
     try {
-      await lectureCommand("recording_cut", { documentId, ranges: [range], cuts: transcript.cuts ?? [] });
+      await lectureCommand("recording_cut", { documentId, ranges: [range], cuts: JSON.parse(cuts) });
       await queryClient.invalidateQueries({ queryKey: ["recording-transcript", documentId] });
       setAsking(null);
     } catch (error) {
@@ -140,7 +146,7 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
           </DialogHeader>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={deleting} onClick={() => setAsking(null)}>Cancel</Button>
-            <Button type="button" variant="destructive" disabled={deleting} onClick={() => void remove(asking.range)}>{deleting ? "Deleting…" : "Delete"}</Button>
+            <Button type="button" variant="destructive" disabled={deleting} onClick={() => void remove(asking)}>{deleting ? "Deleting…" : "Delete"}</Button>
           </DialogFooter>
         </DialogContent>}
       </Dialog>
