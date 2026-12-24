@@ -1,8 +1,8 @@
 // Memnoter's tools for the chat agent. Each call is planned first, so the
 // approval check knows what it would change before anything happens.
 import { call, fileUrl } from "../backend.ts";
-import { blockCards, blockMarkdown, listBlocks, parseMarkdown, preview, richContent, type Block } from "./note-blocks.ts";
-import { editNote, openEditor, readNote, type NoteHost } from "./notes.ts";
+import { blockCards, blockMarkdown, listBlocks, preview, richContent, type Block, type NoteOperation } from "./note-blocks.ts";
+import { editNote, openEditor, previewNoteEdit, readNote, type NoteEffect, type NoteHost } from "./notes.ts";
 import { browseCards, cardHistory, listTags, setCardState, studyDay, type BrowseCardsQuery, type CardStateEdit } from "../card-state.ts";
 import { fileFolderLayout, type FileFolderItem } from "../file-folders.ts";
 import { deleteDocument, listDocuments, moveDocument, readDocumentContent, renameDocument, type DocumentRecord } from "../documents.ts";
@@ -167,26 +167,43 @@ let lost = 0;
 /** Called when the user sends a message. */
 export function newTurn() { lost = 0; }
 
-const words = (markdown: string) => markdown.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const cardText = (segments: unknown): string => Array.isArray(segments) ? segments.map(cardText).join("")
+  : segments && typeof segments === "object"
+    ? "text" in segments ? String((segments as { text: unknown }).text)
+      : "latex" in segments ? `$${(segments as { latex: unknown }).latex}$`
+      : "children" in segments ? cardText((segments as { children: unknown }).children)
+      : (segments as { type?: string }).type === "blank" ? "[...]" : ""
+    : "";
 
-/** Whether rewriting `node` as `markdown` removes enough to count as deleting. */
-function removesContent(node: Node, markdown: string) {
+const NAMED = 10;
+
+/** Says which cards an edit removes, for the question beside Allow. */
+function removing(cards: NoteEffect["cards"]) {
+  if (!cards.length) return "";
+  const names = [...new Set(cards.map(card => card.kind === "occlusion" ? "an image card" : quote(cardText(card.front).trim())))];
+  const more = names.length > NAMED ? ` and ${names.length - NAMED} more` : "";
+  return `, removing ${count(cards.length, "card")}: ${names.slice(0, NAMED).join(", ")}${more}`;
+}
+
+/** Whether rewriting `node` drops enough of its words to count as deleting. */
+function removesWords(node: Node, gone: number) {
   const item = node.type.name === "listItem" || node.type.name === "taskItem";
-  const line = item ? node.firstChild! : node;
-  if (!line.isTextblock) return true;
-  const next = parseMarkdown(markdown, node.type.schema);
-  if (next.reduce((total, block) => total + blockCards(block), 0) < blockCards(line)) return true;
-  const kept = new Map<string, number>();
-  for (const word of words(markdown)) kept.set(word, (kept.get(word) ?? 0) + 1);
-  const before = words(blockMarkdown(node));
-  const gone = before.filter(word => {
-    const left = kept.get(word);
-    if (left) kept.set(word, left - 1);
-    return !left;
-  }).length;
-  if (gone > before.length / 2 || lost + gone > LOSS_LIMIT) return true;
+  if (!(item ? node.firstChild! : node).isTextblock) return true;
+  const total = node.textContent.match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
+  if (gone > total / 2 || lost + gone > LOSS_LIMIT) return true;
   lost += gone;
   return false;
+}
+
+/** Applies an edit only while it costs no more than what was planned and shown. */
+function applyPlanned(host: AgentHost, moduleId: string, operation: NoteOperation, planned: NoteEffect, undoable = false) {
+  const agreed = new Set(planned.cards.map(card => card.id));
+  const changed = () => new Error("The note changed since this was planned, so nothing was done. Read the note and try again.");
+  // A change that needed no approval because the open note can undo it.
+  if (undoable && !openEditor(host, moduleId)) throw changed();
+  return editNote(host, moduleId, operation, now => {
+    if (now.words > planned.words || now.cards.some(card => !agreed.has(card.id))) throw changed();
+  });
 }
 
 async function bankOf(moduleId: string) {
@@ -328,14 +345,6 @@ async function readFile(document: DocumentRecord, args: Args) {
   return { text: whole.slice(offset, offset + PAGE_CHARS), nextOffset: offset + PAGE_CHARS < whole.length ? offset + PAGE_CHARS : null };
 }
 
-const cardText = (segments: unknown): string => Array.isArray(segments) ? segments.map(cardText).join("")
-  : segments && typeof segments === "object"
-    ? "text" in segments ? String((segments as { text: unknown }).text)
-      : "latex" in segments ? `$${(segments as { latex: unknown }).latex}$`
-      : "children" in segments ? cardText((segments as { children: unknown }).children)
-      : (segments as { type?: string }).type === "blank" ? "[...]" : ""
-    : "";
-
 const cardNote = "Cards are written in note blocks: `Question :: Answer`, `Front ::: Back` for both directions, `{{hidden}}` for a cloze.";
 
 export const TOOLS: Tool[] = [
@@ -384,19 +393,25 @@ export const TOOLS: Tool[] = [
       const module = await moduleOf(args, host);
       const where = args.where ?? (args.ref ? "after" : "end");
       const [near] = args.ref ? await targets(host, module.id, [args.ref]) : [];
-      return change("write", `Added to ${module.name}`, `Add to ${module.name}, ${near ? `${where} ${near.words}` : "at the end"}`,
-        () => editNote(host, module.id, { type: "insert", markdown: args.markdown, ref: args.ref, where }),
+      const operation: NoteOperation = { type: "insert", markdown: args.markdown, ref: args.ref, where };
+      // A line added inside a list or block card can take that card away.
+      const effect = await previewNoteEdit(host, module.id, operation);
+      return change(effect.cards.length ? "delete" : "write", `Added to ${module.name}`,
+        `Add to ${module.name}, ${near ? `${where} ${near.words}` : "at the end"}${removing(effect.cards)}`,
+        async () => applyPlanned(host, module.id, operation, effect),
         { adds: args.markdown.trim(), target: { moduleId: module.id, find: findable(args.markdown) } });
     }),
   tool("replace_block", "Rewrite one block of a note. To edit a card's text, rewrite its block.",
     { moduleId: text(), ref: text(), markdown: text() }, ["ref", "markdown"], async (args, host) => {
       const module = await moduleOf(args, host);
       const [target] = await targets(host, module.id, [args.ref]);
+      const operation: NoteOperation = { type: "replace", ref: args.ref, markdown: args.markdown };
+      const effect = await previewNoteEdit(host, module.id, operation);
       // Only the open note has Undo, so elsewhere the old text is gone for good.
-      const destroys = !openEditor(host, module.id) || removesContent(target.node, args.markdown);
+      const destroys = !openEditor(host, module.id) || effect.cards.length > 0 || removesWords(target.node, effect.words);
       return change(destroys ? "delete" : "write", `Edited ${module.name}`,
-        `Replace text in ${module.name}`,
-        () => editNote(host, module.id, { type: "replace", ref: args.ref, markdown: args.markdown }),
+        `Replace text in ${module.name}${removing(effect.cards)}`,
+        async () => applyPlanned(host, module.id, operation, effect, !destroys),
         { removes: blockMarkdown(target.node).trim(), adds: args.markdown.trim(), target: { moduleId: module.id, find: findable(args.markdown) } });
     }),
   tool("delete_blocks", "Delete blocks from a note, with any cards in them.",
@@ -405,10 +420,11 @@ export const TOOLS: Tool[] = [
       const found = await targets(host, module.id, args.refs);
       // A block inside another named one goes with it.
       const gone = found.filter(block => !found.some(other => other.pos < block.pos && other.pos + other.node.nodeSize >= block.pos + block.node.nodeSize));
-      const cards = gone.reduce((total, block) => total + blockCards(block.node), 0);
+      const operation: NoteOperation = { type: "delete", refs: args.refs };
+      const effect = await previewNoteEdit(host, module.id, operation);
       return change("delete", `Deleted from ${module.name}`,
-        `Delete from ${module.name}${cards ? `, including ${count(cards, "card")}` : ""}`,
-        () => editNote(host, module.id, { type: "delete", refs: args.refs }),
+        `Delete from ${module.name}${removing(effect.cards)}`,
+        async () => applyPlanned(host, module.id, operation, effect),
         { removes: gone.map(block => blockMarkdown(block.node, true).trim()).join("\n"), target: { moduleId: module.id } });
     }),
   tool("create_module", "Create a module.", { name: text() }, ["name"], async args =>

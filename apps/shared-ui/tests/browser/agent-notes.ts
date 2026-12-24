@@ -3,7 +3,7 @@
 import { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { noteExtensions } from "@/lib/editor-schema";
-import { listBlocks } from "@/lib/agent/note-blocks";
+import { listBlocks, parseMarkdown } from "@/lib/agent/note-blocks";
 import { editNote, readNote, type NoteHost } from "@/lib/agent/notes";
 import { newTurn, TOOLS, type AgentHost } from "@/lib/agent/tools";
 import "@/App.css";
@@ -24,7 +24,9 @@ function make(document_: Y.Doc) {
 
 const openDoc = new Y.Doc();
 const editor = make(openDoc);
-const host: NoteHost = { liveNote: () => ({ moduleId: "open", editor, isReady: true }) };
+let showing = true;
+const host: NoteHost = { liveNote: () => showing ? { moduleId: "open", editor, isReady: true } : null };
+let planned: Awaited<ReturnType<(typeof TOOLS)[number]["plan"]>>;
 
 editor.on("create", () => {
   editor.commands.setContent(content);
@@ -42,8 +44,20 @@ editor.on("create", () => {
     // What a tool would ask before running, without running it.
     plan: async (name: string, args: Record<string, unknown>) => {
       const agent = { ...host, context: () => ({ page: "/", moduleId: "open" }), open: async () => {} } as AgentHost;
-      const { kind, removes } = await TOOLS.find(tool => tool.name === name)!.plan(args, agent);
-      return { kind, removes };
+      planned = await TOOLS.find(tool => tool.name === name)!.plan(args, agent);
+      const { kind, removes, ask } = planned;
+      return { kind, removes, ask };
+    },
+    run: () => planned.run().then(() => "", (error: Error) => error.message),
+    show: (value: boolean) => { showing = value; },
+    // The same note for both: the open editor and what is stored.
+    reset: (markdown: string) => {
+      showing = true;
+      // New items, so an earlier case's edit cannot apply to this note.
+      editor.commands.clearContent();
+      editor.commands.setContent(parseMarkdown(markdown, editor.schema).map(node => node.toJSON()));
+      const stored = window as unknown as { stored: { state: number[]; updates: unknown[] } };
+      stored.stored = { state: Array.from(Y.encodeStateAsUpdate(openDoc)), updates: [] };
     },
   });
 });

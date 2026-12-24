@@ -22,7 +22,7 @@ before(async () => {
       window.stored.updates.push({ id, bytes: args.bytes });
       return { id, bytes: args.bytes };
     }
-    if (command === "modules") return [{ id: "open", name: "Open" }];
+    if (command === "modules") return [{ id: "open", name: "Open" }, ...Array.from({ length: 20 }, (_, index) => ({ id: `closed-${index}`, name: "Closed" }))];
     return command.startsWith("unindexed") || [ "card_schedules", "home_activity", "sync_cards"].includes(command) ? [] : null;
   } } }));
   await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/agent-notes.html`);
@@ -107,4 +107,70 @@ test("deleting a list item shows the nested items that go with it", async () => 
   assert.equal(asked.kind, "delete");
   assert.match(asked.removes, /Parent point[\s\S]*Nested :: detail/);
   assert.doesNotMatch(asked.removes, /Sibling/);
+});
+
+const reset = markdown => page.evaluate(markdown => window.reset(markdown), markdown);
+const run = () => page.evaluate(() => window.run());
+let used = 0;
+const list = "Greek letters ::list\n\n- alpha\n- beta\n\n::end\n\nAfter";
+
+for (const moduleId of ["open", "closed"]) {
+  // Saved edits are remembered by module, so each closed case is its own module.
+  let id = moduleId;
+  const fresh = async markdown => {
+    if (moduleId === "closed") id = `closed-${used++}`;
+    await reset(markdown);
+  };
+  const ask = async (name, args) => plan(name, { moduleId: id, ...args });
+  const ref = async text => block(await refs(id), text);
+
+  test(`${moduleId} note: every edit that removes a card asks first and names it`, async () => {
+    const cases = [
+      [list, "replace_block", async () => ({ ref: await ref("Greek"), markdown: "Greek letters list" }), "Greek letters"],
+      [list, "replace_block", async () => ({ ref: await ref("::end"), markdown: "end" }), "Greek letters"],
+      [list, "insert_blocks", async () => ({ ref: await ref("Greek"), markdown: "A line in between." }), "Greek letters"],
+      [list, "delete_blocks", async () => ({ refs: [await ref("::end")] }), "Greek letters"],
+      ["Capital :: Paris", "replace_block", async () => ({ ref: await ref("Capital"), markdown: "Capital Paris\n\nMoon :: rock" }), "Capital"],
+    ];
+    for (const [note, name, args, card] of cases) {
+      await page.evaluate(() => window.newTurn());
+      await fresh(note);
+      const asked = await ask(name, await args());
+      assert.equal(asked.kind, "delete", `${name}: ${asked.ask}`);
+      assert.match(asked.ask, new RegExp(`removing 1 card: “${card}”`));
+      assert.equal(await run(), "", "Allow still does it");
+    }
+    await fresh(list);
+    const harmless = await ask("insert_blocks", { markdown: "At the end." });
+    assert.equal(harmless.kind, "write");
+    assert.doesNotMatch(harmless.ask, /removing/);
+  });
+
+  test(`${moduleId} note: a plan gone stale is refused, not applied on the old answer`, async () => {
+    await fresh("Intro\n\n- alpha\n- beta\n\n::end");
+    const asked = await ask("insert_blocks", { ref: await ref("alphabeta"), where: "before", markdown: "A line." });
+    assert.equal(asked.kind, "write");
+    // The line above becomes the start of a list card before the insert runs.
+    assert.equal(await edit(id, { type: "replace", ref: await ref("Intro"), markdown: "Intro ::list" }), "");
+    const content = await json(id);
+    assert.match(await run(), /changed since this was planned/);
+    assert.deepEqual(await json(id), content);
+  });
+}
+
+test("old words hidden in a link or a definition do not count as kept", async () => {
+  const note = "alpha beta gamma delta";
+  for (const markdown of ["[x](https://example.com/alpha-beta-gamma-delta)", 'x\n\n[y]: https://example.com "alpha beta gamma delta"']) {
+    await page.evaluate(() => window.newTurn());
+    await reset(note);
+    assert.equal((await plan("replace_block", { ref: block(await refs("open"), "alpha"), markdown })).kind, "delete", markdown);
+  }
+});
+
+test("an edit allowed because Undo exists is refused once the note is closed", async () => {
+  await page.evaluate(() => window.newTurn());
+  await reset("A vector has length and direction.");
+  assert.equal((await plan("replace_block", { ref: block(await refs("open"), "A vector"), markdown: "A vector has a length and a direction." })).kind, "write");
+  await page.evaluate(() => window.show(false));
+  assert.match(await run(), /changed since this was planned/);
 });
