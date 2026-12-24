@@ -18,7 +18,7 @@ const allHours = Array.from({ length: 24 }, (_, hour) => {
   return [String(hour), time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })] as const;
 });
 
-function StudyChoice({ label, value, choices, disabled, onChange }: {
+export function StudyChoice({ label, value, choices, disabled, onChange }: {
   label: string;
   value: string;
   choices: readonly (readonly [string, string])[];

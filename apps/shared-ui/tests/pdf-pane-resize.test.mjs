@@ -361,7 +361,9 @@ test('PDF arrow keys turn pages only when focus is in the reader', async () => {
     const destinationMenu = page.getByRole('button', { name: 'Choose PDF destination' });
     await destinationMenu.focus();
     await page.keyboard.press('Tab');
-    assert.equal(await viewport.evaluate(element => element === document.activeElement), true, 'one Tab moves from the toolbar to the scrolling PDF');
+    assert.equal(await page.getByRole('button', { name: 'Show side panel' }).evaluate(element => element === document.activeElement), true, 'the panel button ends the header');
+    await page.keyboard.press('Tab');
+    assert.equal(await viewport.evaluate(element => element === document.activeElement), true, 'the next Tab moves to the scrolling PDF');
     await viewport.getByText('Page 1 first line', { exact: true }).click();
     await turn('ArrowLeft', 1);
     await turn('ArrowRight', 2);

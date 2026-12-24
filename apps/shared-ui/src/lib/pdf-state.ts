@@ -15,11 +15,13 @@ export function visiblePages(heights: number[], top: number, height: number, ove
   if (!visible.length) return [];
   return Array.from({ length: Math.min(heights.length - 1, visible[visible.length - 1] + overscan) - Math.max(0, visible[0] - overscan) + 1 }, (_, i) => Math.max(0, visible[0] - overscan) + i);
 }
-export function parsePdfView(value: unknown): { page: number; zoom: number; horizontal?: number; vertical?: number } {
+/** `width` is the pane the zoom was chosen for. */
+export function parsePdfView(value: unknown): { page: number; zoom: number; horizontal?: number; vertical?: number; width?: number } {
   if (typeof value !== "object" || value === null) return { page: 1, zoom: 1 };
   return {
     ...("vertical" in value && typeof value.vertical === "number" && Number.isFinite(value.vertical) && value.vertical >= 0 && value.vertical <= 1 ? { vertical: value.vertical } : {}),
     ...("horizontal" in value && typeof value.horizontal === "number" && Number.isFinite(value.horizontal) && value.horizontal >= 0 ? { horizontal: value.horizontal } : {}),
+    ...("width" in value && typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0 ? { width: value.width } : {}),
     page: "page" in value && typeof value.page === "number" && Number.isSafeInteger(value.page) && value.page > 0 ? value.page : 1,
     zoom: "zoom" in value && typeof value.zoom === "number" && Number.isFinite(value.zoom) ? Math.max(0.25, Math.min(3, value.zoom)) : 1,
   };
@@ -38,7 +40,7 @@ export function readPdfView(id: string) {
   return { ...parsePdfView(raw), hasZoom };
 }
 
-export function writePdfView(id: string, view: { page: number; zoom: number; horizontal?: number; vertical?: number }) {
+export function writePdfView(id: string, view: { page: number; zoom: number; horizontal?: number; vertical?: number; width?: number }) {
   const value = parsePdfView(view);
   try { localStorage.setItem(`pdf-view:${id}`, JSON.stringify(value)); } catch { /* Native hosts also persist through UserDefaults. */ }
   if (isNativeHost()) {

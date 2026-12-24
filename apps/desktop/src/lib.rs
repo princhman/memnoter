@@ -1,6 +1,8 @@
 use memnoter_core::{Core, CoreError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+mod agent_chats;
+mod agents;
 mod latex;
 mod import_folder;
 mod import_anki;
@@ -40,6 +42,7 @@ fn confirm_restart(window: tauri::WebviewWindow) -> Result<(), String> {
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
     app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+    app.state::<agents::Agents>().stop_all();
     app.restart();
 }
 
@@ -137,9 +140,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(latex::WindowProjects::default())
         .manage(latex::ArchiveRequests::default())
+        .manage(agents::Agents::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 latex::close_window(window);
+                window.state::<agents::Agents>().stop_window(window.label());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if !window.app_handle().state::<ExitGate>().0.load(Ordering::SeqCst) {
@@ -248,6 +253,16 @@ pub fn run() {
             latex::latex_disable_instant,
             latex::latex_sync_forward,
             latex::latex_sync_inverse,
+            agents::agent_probe,
+            agents::agent_install,
+            agents::agent_start,
+            agents::agent_send,
+            agents::agent_stop,
+            agents::agent_stop_all,
+            agent_chats::agent_chat_list,
+            agent_chats::agent_chat_read,
+            agent_chats::agent_chat_write,
+            agent_chats::agent_chat_delete,
             spelling::check_spelling,
             spelling::add_to_dictionary,
             spelling::spelling_languages,
@@ -259,6 +274,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+                app.state::<agents::Agents>().stop_all();
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {

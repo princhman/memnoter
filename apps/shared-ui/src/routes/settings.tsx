@@ -1,3 +1,4 @@
+import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
@@ -30,6 +31,7 @@ const settingsSections = [
   { id: "navigation", label: "Navigation" },
   { id: "editor", label: "Editor" },
   { id: "review", label: "Review" },
+  { id: "agents", label: "Agents" },
   { id: "import-export", label: "Import and export" },
   { id: "about", label: "About" },
 ] as const;
@@ -54,6 +56,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
+    agents: isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentApproval] : [],
     "import-export": cardTransfers.map(({ setting }) => setting),
     about: [copy.about],
   };
@@ -110,7 +113,7 @@ function Settings() {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
   const index = searching ? settingsIndex(secondary, autoCorrectPastedImages) : undefined;
-  const availableSections = settingsSections.filter(section => section.id !== "import-export" || cardTransfers.length);
+  const availableSections = settingsSections.filter(section => section.id === "agents" ? isTauri() : section.id !== "import-export" || cardTransfers.length);
   const matches = index ? availableSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
@@ -201,6 +204,10 @@ function Settings() {
             {searchHeading("review")}
             {(visitedSections.has("review") || (searching && showSection("review"))) && <ReviewSection settingIds={searching ? matchedSettings : undefined} />}
           </section>
+          {isTauri() && <section id="settings-section-agents" aria-labelledby="settings-nav-agents" tabIndex={-1} hidden={!showSection("agents")}>
+            {searchHeading("agents")}
+            <AgentsSection visible={setting => showSetting(setting)} />
+          </section>}
           {cardTransfers.length > 0 && <section id="settings-section-import-export" aria-labelledby="settings-nav-import-export"
             tabIndex={-1} hidden={!showSection("import-export")}>
             {searchHeading("import-export")}

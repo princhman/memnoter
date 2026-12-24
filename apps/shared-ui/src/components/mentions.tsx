@@ -107,7 +107,7 @@ export function MentionProvider({ children }: { children: ReactNode }) {
   const banks = useQueries({ queries, combine });
   return <Context.Provider value={{ ...notes, files, bankItems: banks.items, loading: notes.loading || banks.loading }}>{children}</Context.Provider>;
 }
-function useCatalog() {
+export function useCatalog() {
   const value = useContext(Context);
   if (!value) throw new Error("MentionProvider missing");
   return value;
@@ -172,23 +172,43 @@ export function MentionNavigation({ editor, moduleId, ready }: { editor: Editor 
   }, [editor, ready, moduleId, request]);
   return null;
 }
-function MentionChip({ node }: NodeViewProps) {
+/** A mention outside a note keeps `fallback` as text once its target is gone. */
+export function MentionLink({ target, fallback, inline }: { target: Target | null; fallback?: string; inline?: boolean }) {
   const catalog = useCatalog();
   const open = useOpenReference();
   const { isNative } = useEditorHost();
-  const target = mentionTarget(node.attrs.target);
   const label = target ? mentionLabel(catalog.notes, catalog.files, target, catalog.bankItems) : undefined;
-  return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><button type="button"
-    data-mention={isNative ? "" : undefined} data-target={isNative ? JSON.stringify(target) : undefined}
-    disabled={!label} onMouseDown={event => event.preventDefault()} onClick={event => {
+  if (!label && fallback && !catalog.loading) return <span>@{fallback}</span>;
+  const shown = label ?? fallback ?? (catalog.loading ? "Loading…" : "Reference unavailable");
+  const follow = (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) => {
     if (isNative || !target || !label) return;
     const fullScreen = IS_MAC ? event.metaKey : event.ctrlKey;
     const moduleId = event.currentTarget.closest<HTMLElement>("[data-pdf-note]")?.dataset.pdfNote;
     const assigned = catalog.files.some(file => file.id === target.id && file.moduleId !== null);
     open(target, fullScreen || !assigned ? undefined : moduleId);
-  }} title={label ?? (catalog.loading ? "Loading…" : "Reference unavailable")}>@{label ?? (catalog.loading ? "Loading…" : "Reference unavailable")}</button></NodeViewWrapper>;
+  };
+  const props = {
+    "data-mention": isNative ? "" : undefined, "data-target": isNative ? JSON.stringify(target) : undefined,
+    onMouseDown: (event: React.MouseEvent) => event.preventDefault(), onClick: follow, title: shown,
+  };
+  if (inline) return <span {...props} role="button" tabIndex={label ? 0 : -1} aria-disabled={label ? undefined : true} onKeyDown={event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    follow(event);
+  }}>@{shown}</span>;
+  return <button type="button" {...props} disabled={!label}>@{shown}</button>;
+}
+function MentionChip({ node }: NodeViewProps) {
+  return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><MentionLink target={mentionTarget(node.attrs.target)} /></NodeViewWrapper>;
 }
 export const MentionView = Mention.extend({ addNodeView: () => ReactNodeViewRenderer(MentionChip) });
+
+function InlineMentionChip({ node }: NodeViewProps) {
+  return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><MentionLink inline target={mentionTarget(node.attrs.target)} /></NodeViewWrapper>;
+}
+/** The message box's mentions, which wrap with the text. */
+export const InlineMentionView = Mention.extend({ addNodeView: () => ReactNodeViewRenderer(InlineMentionChip, { as: "span" }) });
 
 function insertMention(editor: Editor, range: Range, target: MentionTarget) {
   editor.chain().focus().insertContentAt(range, [
@@ -446,7 +466,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, MentionMenuProps>((props, ref) 
       } else props.command(item);
     }} />;
 });
-export const MentionSuggest = Extension.create<{ moduleId: string }>({
+export const MentionSuggest = Extension.create<{ moduleId: string | (() => string) }>({
   name: "mention-suggest", priority: 201,
   addOptions: () => ({ moduleId: "" }),
   addProseMirrorPlugins() {
@@ -470,7 +490,7 @@ export const MentionSuggest = Extension.create<{ moduleId: string }>({
       render: () => {
         let unmount: (() => void) | null = null;
         return {
-          onStart: props => { renderer = new ReactRenderer(MentionMenu, { props: { ...props, moduleId }, editor: props.editor, className: "z-50" }); unmount = props.mount?.(renderer.element) ?? null; },
+          onStart: props => { renderer = new ReactRenderer(MentionMenu, { props: { ...props, moduleId: typeof moduleId === "function" ? moduleId() : moduleId }, editor: props.editor, className: "z-50" }); unmount = props.mount?.(renderer.element) ?? null; },
           onUpdate: props => renderer?.updateProps(props),
           onKeyDown: props => renderer?.ref?.onKeyDown(props) ?? false,
           onExit: () => { unmount?.(); renderer?.destroy(); renderer = null; unmount = null; },
