@@ -1,13 +1,14 @@
 // The chat on screen, and the past ones kept on this device.
 import { createStore } from "@tanstack/react-store";
-import { AgentExit, deleteSession, openSession, tauriRuntime, type ModelChoice, type Probe, type Runtime, type Session } from "./session.ts";
+import { AgentExit, deleteSession, openSession, tauriRuntime, type ModelChoice, type Runtime, type Session } from "./session.ts";
 import { AGENT_NAMES, agentPanel, agentSettings, setAgentPanel, setAgentSettings, type AgentId } from "./settings.ts";
 import { listChats, readChat, titleFrom, writeChat, type ChatMeta } from "./history.ts";
 import type { Approval, Step, StepEnd } from "./mcp.ts";
 import { partsText, type Part } from "./mention-parts.ts";
 import { referenceBlock } from "./references.ts";
 import { newTurn } from "./tools.ts";
-import { forgetSignInFailure, startSignIn, type SignInMethod } from "./sign-in.ts";
+import { checkAccount, forgetSignInFailure, startSignIn, type SignInMethod } from "./sign-in.ts";
+import { startSetup, type Probe } from "./setup.ts";
 import type { JSONContent } from "@tiptap/core";
 import type { AgentHost, OpenTarget, ToolKind } from "./tools.ts";
 import { windowViewStorage } from "../backend.ts";
@@ -17,7 +18,7 @@ export type Message =
   | { id: number; type: "user"; text: string; parts?: Part[] }
   | { id: number; type: "assistant"; text: string }
   /** `retry`: the turn it ended changed nothing, so it can be sent again. */
-  | { id: number; type: "error"; text: string; retry?: boolean; signedOut?: boolean }
+  | { id: number; type: "error"; text: string; retry?: boolean; signedOut?: boolean; setup?: boolean }
   | { id: number; type: "notice"; text: string }
   | { id: number; type: "step"; label: string; kind: ToolKind; state: "running" | "done" | "failed"; failed?: string; target?: OpenTarget }
   | ({ id: number; type: "approval"; state: "pending" | "allowed" | "denied" } & Approval);
@@ -153,11 +154,16 @@ function appendText(chunk: string) {
   });
 }
 
+/** Something is missing that Set up can install. */
+class NeedsSetup {
+  text: string;
+  constructor(text: string) { this.text = text; }
+}
+
 function probeProblem(agent: AgentId, probe: Probe) {
   const name = AGENT_NAMES[agent];
-  if (probe.state === "cli-missing") return `${name} is not installed. Install it and try again.`;
-  if (probe.state === "cli-old") return `${name} ${probe.version} is too old. Update to ${probe.minimum} or newer.`;
-  if (probe.state === "node-missing") return "Node.js 22 or newer with npm is needed. Install it and try again.";
+  if (probe.state === "unsupported") return "Node.js 22 or newer with npm is needed. Install it and try again.";
+  if (probe.state === "setup") return new NeedsSetup(probe.version ? `${name} ${probe.version} is too old.` : `${name} needs setting up.`);
 }
 
 // What the adapters send. Both use -32000 for signed out and -32003 for a used-up
@@ -200,6 +206,7 @@ function resets(failure: Failure) {
 
 export function errorMessage(agent: AgentId, error: unknown) {
   const name = AGENT_NAMES[agent];
+  if (error instanceof NeedsSetup) return error.text;
   if (error instanceof AgentExit) {
     const tail = error.stderr.trim().split("\n").slice(-3).join("\n");
     return `${name} stopped unexpectedly. Send your message again to restart it.${tail ? `\n\n${tail}` : ""}`;
@@ -218,17 +225,6 @@ export function errorMessage(agent: AgentId, error: unknown) {
   return `${name}: ${detail.split(" \u00b7 ").join(". ")}`;
 }
 
-/** The installer's words, which can be pages of npm output, cut to what to do. */
-export function installMessage(agent: AgentId, error: unknown) {
-  const output = String(error);
-  const adapter = `the ${AGENT_NAMES[agent]} adapter`;
-  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|network|offline/i.test(output)) return `Could not download ${adapter}. Check your connection and try again.`;
-  const lines = output.split("\n").map(line => line.trim()).filter(Boolean);
-  // The tail of a long log can start mid-line, so take npm's own lines from it.
-  const npm = lines.filter(line => /^npm (error|ERR!) /.test(line)).map(line => line.replace(/^npm (error|ERR!) /, ""));
-  return `Could not install ${adapter}. ${(npm[0] ?? lines[0] ?? "").slice(0, 160)}`.trim();
-}
-
 const signedOut = (error: unknown) => !(error instanceof AgentExit) && typeof error === "object" && classify(error as Failure) === "signed-out";
 
 const FORGOTTEN = (agent: AgentId) => `${AGENT_NAMES[agent]} no longer has this conversation. A new message starts without earlier memory.`;
@@ -237,10 +233,6 @@ async function start(agent: AgentId, current: number) {
   const probe = await runtime.probe(agent);
   const problem = probeProblem(agent, probe);
   if (problem) throw problem;
-  if (probe.state === "not-installed") {
-    patch({ progress: `Downloading the ${AGENT_NAMES[agent]} adapter` });
-    await runtime.install(agent).catch(error => { throw installMessage(agent, error); });
-  }
   if (current !== generation) return;
   patch({ progress: `Starting ${AGENT_NAMES[agent]}` });
   const resume = meta?.sessionId;
@@ -334,10 +326,13 @@ const changedSomething = () => chat.state.messages
   .slice(lastAsked(chat.state.messages))
   .some(message => message.type === "step" && message.kind !== "read");
 
-const fail = (text: string, out?: boolean) => push({ type: "error", text, ...!changedSomething() && { retry: true }, ...out && { signedOut: true } });
+/** What the error offers to do about it. */
+const remedy = (error: unknown) => ({ ...signedOut(error) && { signedOut: true }, ...error instanceof NeedsSetup && { setup: true } });
+
+const fail = (text: string, offer?: ReturnType<typeof remedy>) => push({ type: "error", text, ...!changedSomething() && { retry: true }, ...offer });
 
 const report = (agent: AgentId, error: unknown) =>
-  push({ type: "error", text: errorMessage(agent, error), ...signedOut(error) && { signedOut: true } });
+  push({ type: "error", text: errorMessage(agent, error), ...remedy(error) });
 
 /** Signs in from a signed-out error, then does what Try again does. */
 export async function signInAgain(method?: SignInMethod) {
@@ -371,7 +366,7 @@ async function answerTurn(agent: AgentId, text: string, parts?: Part[]) {
     else if (reason !== "cancelled" && chat.state.messages.length === replies) fail(`${AGENT_NAMES[agent]} returned no answer. Try again.`);
   } catch (error) {
     if (current === generation && !turn?.signal.aborted) {
-      fail(errorMessage(agent, error), signedOut(error));
+      fail(errorMessage(agent, error), remedy(error));
       // A sign-in since then is only seen by a new process, which resumes the chat.
       if (signedOut(error)) void closeSession();
     }
@@ -386,6 +381,29 @@ async function answerTurn(agent: AgentId, text: string, parts?: Part[]) {
       await flush();
     }
   }
+}
+
+/**
+ * Set up, then straight on to signing in, then the message that was waiting.
+ * Settings uses it too.
+ */
+export async function setUpAgent(agent: AgentId) {
+  const current = generation, last = chat.state.messages[chat.state.messages.length - 1];
+  const waiting = chat.state.status === "idle" && agent === shownAgent() && last?.type === "error" && last.setup ? last : undefined;
+  if (!await startSetup(agent)) return;
+  const account = await checkAccount(agent);
+  const still = () => waiting && current === generation && chat.state.status === "idle"
+    && chat.state.messages[chat.state.messages.length - 1]?.id === waiting.id;
+  if (!still()) {
+    if (account === "signed-out") await startSignIn(agent);
+    return;
+  }
+  if (account === "signed-out") {
+    change(messages => messages.map(message => message.id === waiting!.id
+      ? { ...waiting!, text: `${AGENT_NAMES[agent]} is signed out.`, setup: undefined, signedOut: true } : message));
+    await signInAgain();
+  } else if (waiting!.retry) await retry();
+  else change(messages => [...messages.slice(0, -1), { id: ++serial, type: "notice", text: `${AGENT_NAMES[agent]} is set up.` }]);
 }
 
 export function stop() {

@@ -6,12 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { answer, chat, retry, shownAgent, signInAgain, type Message as Entry } from "@/lib/agent/chat";
+import { answer, chat, retry, setUpAgent, shownAgent, signInAgain, type Message as Entry } from "@/lib/agent/chat";
 import { signIn } from "@/lib/agent/sign-in";
 import { MentionLink } from "@/components/mentions";
 import { openTarget } from "./host";
 import { ReplyMarkdown } from "./markdown";
 import { SignInControls } from "./sign-in";
+import { SetupControls, useProbe } from "./setup";
 
 type StepEntry = Extract<Entry, { type: "step" }>;
 type ApprovalEntry = Extract<Entry, { type: "approval" }>;
@@ -99,6 +100,11 @@ function Confirmation({ entry }: { entry: ApprovalEntry }) {
   </div>;
 }
 
+function SetUp() {
+  const agent = shownAgent();
+  return <SetupControls agent={agent} probe={useProbe(agent)} onSetUp={() => void setUpAgent(agent)} />;
+}
+
 function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; again: boolean }) {
   const agent = shownAgent();
   const waiting = useSelector(signIn, state => state.waiting);
@@ -107,8 +113,8 @@ function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; ag
     <p role="alert" className="flex gap-2 whitespace-pre-wrap wrap-break-word text-destructive">
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 select-text">{entry.text}</span>
     </p>
-    {again && (entry.signedOut
-      ? <SignInControls agent={agent} onSignIn={method => void signInAgain(method)}>{!waiting && tryAgain}</SignInControls>
+    {again && (entry.setup ? <SetUp />
+      : entry.signedOut ? <SignInControls agent={agent} onSignIn={method => void signInAgain(method)}>{!waiting && tryAgain}</SignInControls>
       : tryAgain)}
   </div>;
 }

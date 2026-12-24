@@ -3,12 +3,11 @@ import { client, methods } from "@agentclientprotocol/sdk";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { handleMcp, INSTRUCTIONS, type ToolHooks } from "./mcp.ts";
 import type { AgentId } from "./settings.ts";
+import type { Probe } from "./setup.ts";
 
 export type TransportEvent = { type: "line"; line: string } | { type: "exit"; code: number | null; stderr: string };
-export type Probe = { state: "ready" | "cli-missing" | "cli-old" | "node-missing" | "not-installed"; version?: string; minimum?: string };
 export type Runtime = {
   probe: (agent: AgentId) => Promise<Probe>;
-  install: (agent: AgentId) => Promise<void>;
   /** Ends every window's agents. */
   stopAll?: () => Promise<void>;
   /** Past chats on this device: a line of metadata each, and the transcript. */
@@ -24,7 +23,6 @@ export type Runtime = {
 
 export const tauriRuntime: Runtime = {
   probe: agent => invoke<Probe>("agent_probe", { agent }),
-  install: agent => invoke("agent_install", { agent }),
   chats: {
     list: () => invoke<string[]>("agent_chat_list"),
     read: id => invoke<string | null>("agent_chat_read", { id }),
