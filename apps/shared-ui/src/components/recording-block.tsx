@@ -89,7 +89,7 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
   }, [doc.available, doc.contentId, doc.id, filed]);
 
   const downloaded = status?.models.some(model => model.id === status.model && model.downloaded);
-  const waiting = !status ? (isNativeHost() ? "The transcript appears after your Mac syncs" : "No transcript yet")
+  const waiting = !status ? (isNativeHost() ? "The transcript appears after your desktop syncs" : "No transcript yet")
     : !status.enabled ? "No transcript. Turn on lecture recording in Settings to make one."
     : !downloaded ? "The transcript will be made once the speech model is downloaded."
     : recording ? "The transcript appears as you speak."
