@@ -128,7 +128,11 @@ fn find_all(name: &str) -> impl Iterator<Item = PathBuf> {
 }
 
 /// Stdout of a short command, or nothing if it fails or hangs.
-fn output_within(mut command: Command, limit: Duration) -> Option<String> {
+fn output_within(command: Command, limit: Duration) -> Option<String> {
+    output_until(command, limit, &|| false)
+}
+
+fn output_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool) -> Option<String> {
     command.stdout(Stdio::piped());
     let started = Instant::now();
     let mut child = spawn_quiet(command)?;
@@ -139,7 +143,7 @@ fn output_within(mut command: Command, limit: Duration) -> Option<String> {
         let _ = stdout.read_to_string(&mut text);
         let _ = send.send(text);
     });
-    let status = wait_within(&mut child, limit)?;
+    let status = wait_until(&mut child, limit, stop)?;
     // A child it left behind can hold the pipe open.
     let text = receive.recv_timeout(limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1)));
     if text.is_err() {
@@ -156,11 +160,16 @@ fn spawn_quiet(mut command: Command) -> Option<Child> {
 
 /// How a command ended, or nothing, and no process, if it took too long.
 fn wait_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    wait_until(child, limit, &|| false)
+}
+
+/// As `wait_within`, and `stop` ends it too.
+fn wait_until(child: &mut Child, limit: Duration, stop: &dyn Fn() -> bool) -> Option<ExitStatus> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if started.elapsed() < limit && !stop() => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 kill_tree(child.id());
                 let _ = child.wait();
@@ -192,8 +201,7 @@ fn vendor_cli(agent: Agent, windows: bool, env: impl Fn(&str) -> Option<OsString
     Some(dir.join(name))
 }
 
-/// The first CLI new enough, else the first there is, with its version. The
-/// vendor's own comes first, so an old one from npm or brew is left alone.
+/// The first CLI new enough, else the first there is, with its version.
 fn choose_cli(
     paths: impl Iterator<Item = PathBuf>,
     minimum: [u64; 3],
@@ -210,9 +218,19 @@ fn choose_cli(
     old
 }
 
+/// The user's own on PATH, then where the vendor's installer puts it. So one too
+/// old, from npm or brew, is left alone and the vendor's is used.
+fn cli_candidates(on_path: impl Iterator<Item = PathBuf>, vendor: Option<PathBuf>) -> impl Iterator<Item = PathBuf> {
+    on_path.chain(vendor)
+}
+
 fn cli(agent: Agent) -> Option<(PathBuf, Option<[u64; 3]>)> {
+    cli_by(agent, version_of)
+}
+
+fn cli_by(agent: Agent, version_of: impl Fn(&Path) -> Option<[u64; 3]>) -> Option<(PathBuf, Option<[u64; 3]>)> {
     let vendor = vendor_cli(agent, cfg!(windows), |name| std::env::var_os(name));
-    choose_cli(vendor.into_iter().chain(find_all(agent.id())), agent.minimum(), version_of)
+    choose_cli(cli_candidates(find_all(agent.id()), vendor), agent.minimum(), version_of)
 }
 
 /// The CLI to run, new enough or not.
@@ -220,32 +238,53 @@ fn cli_path(agent: Agent) -> Option<PathBuf> {
     cli(agent).map(|(path, _)| path)
 }
 
-/// Node to run the adapter with, and how to run its npm.
+/// Node to run the adapter with, and how to run its npm, empty when not needed.
 struct Node {
     node: PathBuf,
     npm: Vec<PathBuf>,
 }
 
-/// The system's Node 22 or newer with npm if there is one, else ours.
-fn node(data: &Path) -> Option<Node> {
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    find_all("node")
+/// The first Node new enough, with npm when `need_npm`.
+fn choose_node(
+    nodes: impl Iterator<Item = PathBuf>,
+    need_npm: bool,
+    version_of: impl Fn(&Path) -> Option<[u64; 3]>,
+    npm_for: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<Node> {
+    nodes
         .filter(|node| version_of(node).is_some_and(|version| version >= NODE_MINIMUM))
         .find_map(|node| {
-            let beside = node.with_file_name(npm);
-            let npm = if beside.is_file() { beside } else { find("npm")? };
-            Some(Node { node, npm: vec![npm] })
-        })
-        .or_else(|| {
-            let (node, npm) = setup::private_node(data, cfg!(windows))?;
-            Some(Node { npm: vec![node.clone(), npm], node })
+            let npm: Vec<PathBuf> = if need_npm { vec![npm_for(&node)?] } else { Vec::new() };
+            Some(Node { node, npm })
         })
 }
 
+/// The system's Node 22 or newer if there is one, else ours. Only installing
+/// the connector needs npm.
+fn node(data: &Path, need_npm: bool) -> Option<Node> {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let beside_or_found = |node: &Path| {
+        let beside = node.with_file_name(npm);
+        if beside.is_file() { Some(beside) } else { find("npm") }
+    };
+    choose_node(find_all("node"), need_npm, version_of, beside_or_found).or_else(|| {
+        let (node, npm) = setup::private_node(data, cfg!(windows))?;
+        Some(Node { npm: vec![node.clone(), npm], node })
+    })
+}
+
+const VERSION_WAIT: Duration = Duration::from_secs(10);
+/// Defender and Gatekeeper scan a program the first time it runs.
+const FIRST_RUN_WAIT: Duration = Duration::from_secs(90);
+
 fn version_of(path: &Path) -> Option<[u64; 3]> {
+    version_until(path, VERSION_WAIT, &|| false)
+}
+
+fn version_until(path: &Path, limit: Duration, stop: &dyn Fn() -> bool) -> Option<[u64; 3]> {
     let mut command = Command::new(path);
     command.arg("--version").env("PATH", search_path());
-    version(&output_within(command, Duration::from_secs(10))?)
+    version(&output_until(command, limit, stop)?)
 }
 
 #[derive(Serialize)]
@@ -275,7 +314,7 @@ fn probe(agent: Agent, data: &Path) -> (Probe, Option<Tools>) {
     let found = cli(agent);
     let old = found.as_ref().and_then(|(_, version)| *version).filter(|v| *v < agent.minimum());
     let cli = found.filter(|(_, version)| version.is_some_and(|v| v >= agent.minimum()));
-    let node = node(data);
+    let node = node(data, !connector_installed(agent, data));
     let missing: Vec<Piece> = [
         (Piece::Cli, cli.is_none()),
         (Piece::Node, node.is_none()),
@@ -326,7 +365,7 @@ fn install_connector(agent: Agent, data: &Path, node: &Node, cancel: &Cancel) ->
         return Err(setup::reason(&output));
     }
     let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&staging, &target)?;
+    setup::rename(&staging, &target)?;
     // Drop adapters an earlier app version installed.
     let prefix = format!("{}-", agent.id());
     for entry in std::fs::read_dir(data.join("agents"))?.flatten() {
@@ -343,25 +382,40 @@ struct Computer<'a> {
     agent: Agent,
     data: &'a Path,
     progress: &'a dyn Fn(u8),
+    /// Set once the CLI has just been installed, with how to stop.
+    fresh: Option<Cancel>,
 }
 
 impl setup::Machine for Computer<'_> {
     fn missing(&self, piece: Piece) -> bool {
         match piece {
-            Piece::Cli => !cli(self.agent).is_some_and(|(_, v)| v.is_some_and(|v| v >= self.agent.minimum())),
-            Piece::Node => node(self.data).is_none(),
+            Piece::Cli => {
+                let found = match &self.fresh {
+                    Some(cancel) => {
+                        let stop = || cancel.load(Ordering::SeqCst);
+                        cli_by(self.agent, |path| version_until(path, FIRST_RUN_WAIT, &stop))
+                    }
+                    None => cli(self.agent),
+                };
+                !found.is_some_and(|(_, v)| v.is_some_and(|v| v >= self.agent.minimum()))
+            }
+            Piece::Node => node(self.data, !connector_installed(self.agent, self.data)).is_none(),
             Piece::Connector => !connector_installed(self.agent, self.data),
         }
     }
     fn install(&mut self, piece: Piece, cancel: &Cancel) -> Result<(), Failure> {
         match piece {
-            Piece::Cli => setup::install_cli(self.agent, self.data, cancel, |command| {
-                leave_parent_session(command);
-                command.env("PATH", search_path());
-            }),
+            Piece::Cli => {
+                setup::install_cli(self.agent, self.data, cancel, |command| {
+                    leave_parent_session(command);
+                    command.env("PATH", search_path());
+                })?;
+                self.fresh = Some(cancel.clone());
+                Ok(())
+            }
             Piece::Node => setup::install_node(self.data, cancel, self.progress),
             Piece::Connector => {
-                let node = node(self.data).ok_or(Failure::Installer)?;
+                let node = node(self.data, true).ok_or(Failure::Installer)?;
                 install_connector(self.agent, self.data, &node, cancel)
             }
         }
@@ -502,19 +556,75 @@ fn account(agent: Agent, mut command: Command, limit: Duration) -> &'static str 
 }
 
 /// The sign-in page in a line the CLI printed: https, on the provider's own hosts.
-fn sign_in_link(agent: Agent, line: &str) -> Option<&str> {
+fn sign_in_link(agent: Agent, line: &str) -> Option<String> {
     let hosts: &[&str] = match agent {
         Agent::Claude => &["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"],
         Agent::Codex => &["auth.openai.com"],
     };
-    line.split_whitespace().find(|word| {
+    without_colors(line).split_whitespace().find(|word| {
         word.strip_prefix("https://")
             .and_then(|rest| rest.split(['/', '?', '#']).next())
             .is_some_and(|host| hosts.contains(&host))
     })
+    .map(String::from)
 }
 
+/// A line without a terminal's escape sequences. Each leaves a space, so what
+/// was around it stays apart.
+fn without_colors(line: &str) -> String {
+    let mut text = String::new();
+    let mut rest = line.chars();
+    while let Some(c) = rest.next() {
+        if c != '\u{1b}' {
+            text.push(c);
+            continue;
+        }
+        match rest.next() {
+            // Colours and cursor moves end at a letter or symbol.
+            Some('[') => _ = rest.by_ref().find(|c| ('@'..='~').contains(c)),
+            // Titles and links end at a bell, or escape and backslash.
+            Some(']') if rest.by_ref().find(|c| matches!(c, '\u{7}' | '\u{1b}')) == Some('\u{1b}') => {
+                rest.next();
+            }
+            _ => {}
+        }
+        text.push(' ');
+    }
+    text
+}
+
+/// `value`'s folders that are not inside the AppImage, if any are left.
+fn outside_bundle(value: &std::ffi::OsStr, bundle: &Path) -> Option<OsString> {
+    let kept: Vec<PathBuf> = std::env::split_paths(value)
+        .filter(|path| !path.as_os_str().is_empty() && !path.starts_with(bundle))
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    std::env::join_paths(kept).ok()
+}
+
+/// An AppImage points the loader at its own libraries, which break the system's
+/// programs. The user's own entries stay.
+fn leave_bundle(command: &mut Command) {
+    if !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_none() {
+        return;
+    }
+    let Some(bundle) = std::env::var_os("APPDIR").filter(|dir| !dir.is_empty()) else {
+        return;
+    };
+    for name in ["LD_LIBRARY_PATH", "LD_PRELOAD"] {
+        let Some(value) = std::env::var_os(name) else { continue };
+        match outside_bundle(&value, Path::new(&bundle)) {
+            Some(kept) => command.env(name, kept),
+            None => command.env_remove(name),
+        };
+    }
+}
+
+/// Every program we start gets its own process group and none of our bundle's libraries.
 fn own_group(command: &mut Command) {
+    leave_bundle(command);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     #[cfg(windows)]
@@ -608,14 +718,39 @@ fn end(running: &mut HashMap<u64, Running>, matches: impl Fn(u64, &Running) -> b
 pub struct Agents {
     next: AtomicU64,
     running: Mutex<HashMap<u64, Running>>,
-    /// The one set up at work: its window, and how to stop it.
-    setup: Mutex<Option<(String, Cancel)>>,
+    /// The one set up at work.
+    setup: Mutex<Option<SetupRun>>,
     /// How often each window, or (under "") everything, was told to stop. A
     /// start that began before the latest time must not go through.
     stops: Mutex<HashMap<String, u64>>,
 }
 
 type Stops = (u64, u64);
+
+struct SetupRun {
+    window: String,
+    cancel: Cancel,
+    agent: Agent,
+    piece: Option<Piece>,
+    percent: Option<u8>,
+}
+
+/// What a page that was reloaded is told of the set up it started.
+#[derive(Serialize)]
+pub struct SetupStatus {
+    agent: &'static str,
+    piece: Option<Piece>,
+    percent: Option<u8>,
+}
+
+/// Frees the one set up slot, also when the work panics.
+struct Slot<'a>(&'a Agents);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *self.0.slot() = None;
+    }
+}
 
 impl Agents {
     fn stop_where(&self, matches: impl Fn(u64, &Running) -> bool) {
@@ -646,19 +781,29 @@ impl Agents {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(String, Cancel)>> {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<SetupRun>> {
         self.setup.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// Stops the set up, or only the one `window` started.
     fn cancel_setup(&self, window: Option<&str>) {
-        if let Some((owner, cancel)) = self.slot().as_ref() {
-            if window.is_none_or(|window| window == owner) {
-                cancel.store(true, Ordering::SeqCst);
+        if let Some(run) = self.slot().as_ref() {
+            if window.is_none_or(|window| window == run.window) {
+                run.cancel.store(true, Ordering::SeqCst);
             }
         }
     }
+    fn note_setup(&self, note: impl FnOnce(&mut SetupRun)) {
+        if let Some(run) = self.slot().as_mut() {
+            note(run);
+        }
+    }
+    fn setup_status(&self, window: &str) -> Option<SetupStatus> {
+        let slot = self.slot();
+        let run = slot.as_ref().filter(|run| run.window == window)?;
+        Some(SetupStatus { agent: run.agent.id(), piece: run.piece, percent: run.percent })
+    }
     /// Takes the one set up slot. `since` is as for `add`.
-    fn begin_setup(&self, window: &str, since: Stops) -> Result<Cancel, Failure> {
+    fn begin_setup(&self, window: &str, agent: Agent, since: Stops) -> Result<Cancel, Failure> {
         let mut slot = self.slot();
         if slot.is_some() {
             return Err(Failure::Busy);
@@ -667,7 +812,7 @@ impl Agents {
             return Err(Failure::Cancelled);
         }
         let cancel = Cancel::default();
-        *slot = Some((window.into(), cancel.clone()));
+        *slot = Some(SetupRun { window: window.into(), cancel: cancel.clone(), agent, piece: None, percent: None });
         Ok(cancel)
     }
     /// One set up, with its partial files cleared before and after.
@@ -679,7 +824,8 @@ impl Agents {
         data: &Path,
         work: impl FnOnce(&Cancel) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
-        let cancel = self.begin_setup(window, since)?;
+        let cancel = self.begin_setup(window, agent, since)?;
+        let _slot = Slot(self);
         let clear = || {
             setup::clear_staging(data, ".setup");
             setup::clear_staging(data, &format!(".install-{}", agent.id()));
@@ -687,7 +833,6 @@ impl Agents {
         clear();
         let result = work(&cancel);
         clear();
-        *self.slot() = None;
         // Whatever a stopped step reported, it was stopped.
         match result {
             Err(_) if cancel.load(Ordering::SeqCst) => Err(Failure::Cancelled),
@@ -770,9 +915,7 @@ impl Agents {
         });
         std::thread::spawn(move || {
             if let Job::SignIn { limit } = job {
-                if wait_within(&mut child, limit).is_none() {
-                    kill_tree(pid);
-                }
+                wait_within(&mut child, limit);
             }
             let code = child.wait().ok().and_then(|status| status.code());
             exited.store(true, Ordering::SeqCst);
@@ -837,18 +980,25 @@ pub async fn agent_setup(window: WebviewWindow, agent: String, events: Channel<S
     let since = window.state::<Agents>().stops(&label);
     blocking(move || {
         let progress = |percent| {
+            window.state::<Agents>().note_setup(|run| run.percent = Some(percent));
             let _ = events.send(SetupEvent::Progress { percent });
         };
         let step = |piece| {
+            window.state::<Agents>().note_setup(|run| (run.piece, run.percent) = (Some(piece), None));
             let _ = events.send(SetupEvent::Step { piece });
         };
-        let mut computer = Computer { agent, data: &data, progress: &progress };
+        let mut computer = Computer { agent, data: &data, progress: &progress, fresh: None };
         window
             .state::<Agents>()
             .set_up(&label, since, agent, &data, |cancel| setup::run(&mut computer, cancel, &step))
             .map_err(|failure| failure.code().into())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn agent_setup_status(window: WebviewWindow) -> Result<Option<SetupStatus>, String> {
+    Ok(window.state::<Agents>().setup_status(window.label()))
 }
 
 #[tauri::command]
@@ -924,7 +1074,7 @@ pub async fn agent_sign_in(window: WebviewWindow, agent: String, method: String,
         agents.add(&label, job, since, command, move |event| {
             let event = match event {
                 Event::Line { line } => match sign_in_link(agent, &line) {
-                    Some(url) => SignInEvent::Link { url: url.into() },
+                    Some(url) => SignInEvent::Link { url },
                     None => return,
                 },
                 Event::Exit { code, .. } => SignInEvent::Exit { ok: code == Some(0) },
@@ -1128,10 +1278,14 @@ mod tests {
     #[test]
     fn only_the_providers_own_https_pages_are_offered() {
         for url in ["https://claude.ai/oauth/authorize?a=1", "https://claude.com/cai/oauth/authorize", "https://platform.claude.com/oauth"] {
-            assert_eq!(sign_in_link(Agent::Claude, &format!("If the browser didn't open, visit: {url}")), Some(url));
+            assert_eq!(sign_in_link(Agent::Claude, &format!("If the browser didn't open, visit: {url}")).as_deref(), Some(url));
         }
         let openai = "https://auth.openai.com/oauth/authorize?redirect_uri=http://localhost:1455";
-        assert_eq!(sign_in_link(Agent::Codex, openai), Some(openai));
+        assert_eq!(sign_in_link(Agent::Codex, openai).as_deref(), Some(openai));
+        for colored in [format!("\x1b[94m{openai}\x1b[0m"), format!("\x1b]8;;{openai}\x07{openai}\x1b]8;;\x1b\\")] {
+            assert_eq!(sign_in_link(Agent::Codex, &colored).as_deref(), Some(openai));
+        }
+        assert_eq!(sign_in_link(Agent::Claude, "\x1b[4mhttps://claude.ai.evil.example/x\x1b[0m"), None);
         assert_eq!(sign_in_link(Agent::Claude, openai), None);
         for line in [
             "Starting local login server on http://localhost:1455.",
@@ -1233,7 +1387,31 @@ mod tests {
         assert_eq!(pick([3, 1]), Some((vendor.clone(), 3)));
         assert_eq!(pick([1, 4]), Some((brew.clone(), 4)));
         assert_eq!(pick([1, 1]), Some((vendor.clone(), 1)));
+        // The user's own on PATH comes before the vendor's folder.
+        let order: Vec<_> = cli_candidates([brew.clone()].into_iter(), Some(vendor.clone())).collect();
+        assert_eq!(order, [brew.clone(), vendor.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn npm_is_only_needed_to_install_the_connector() {
+        let choose = |need_npm, npm: Option<&str>| {
+            let npm = npm.map(PathBuf::from);
+            choose_node([PathBuf::from("/usr/bin/node")].into_iter(), need_npm, |_| Some([22, 0, 0]), |_| npm.clone())
+        };
+        assert!(choose(false, None).is_some_and(|node| node.npm.is_empty()));
+        assert!(choose(true, None).is_none());
+        assert_eq!(choose(true, Some("/usr/bin/npm")).unwrap().npm, [PathBuf::from("/usr/bin/npm")]);
+        assert!(choose_node([PathBuf::from("node")].into_iter(), false, |_| Some([20, 0, 0]), |_| None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_appimages_own_libraries_are_left_out() {
+        let bundle = Path::new("/tmp/.mount_memnoter");
+        let outside = |value: &str| outside_bundle(value.as_ref(), bundle);
+        assert_eq!(outside("/tmp/.mount_memnoter/usr/lib:/opt/mine:/tmp/.mount_memnoter/lib"), Some("/opt/mine".into()));
+        assert_eq!(outside("/tmp/.mount_memnoter/usr/lib:"), None);
     }
 
     #[test]
@@ -1241,8 +1419,8 @@ mod tests {
         let agents = Agents::default();
         let data = std::env::temp_dir().join(format!("memnoter-slot-test-{}", std::process::id()));
         let staging = data.join("agents/.setup");
-        let cancel = agents.begin_setup("main", agents.stops("main")).unwrap();
-        assert_eq!(agents.begin_setup("note-1", agents.stops("note-1")).unwrap_err(), Failure::Busy);
+        let cancel = agents.begin_setup("main", Agent::Claude, agents.stops("main")).unwrap();
+        assert_eq!(agents.begin_setup("note-1", Agent::Codex, agents.stops("note-1")).unwrap_err(), Failure::Busy);
         agents.stop_window("note-1");
         assert!(!cancel.load(Ordering::SeqCst));
         agents.stop_window("main");
@@ -1259,10 +1437,22 @@ mod tests {
         assert_eq!(result, Err(Failure::Cancelled));
         assert!(!staging.exists() && agents.slot().is_none());
 
+        // A reloaded page is told of its own window's, and a panic frees the slot.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            agents.set_up("main", agents.stops("main"), Agent::Codex, &data, |_| {
+                agents.note_setup(|run| run.piece = Some(Piece::Node));
+                let status = agents.setup_status("main").unwrap();
+                assert_eq!((status.agent, status.piece), ("codex", Some(Piece::Node)));
+                assert!(agents.setup_status("note-1").is_none());
+                panic!("set up fell over");
+            })
+        }));
+        assert!(panicked.is_err() && agents.slot().is_none());
+
         // A close before it began.
         let since = agents.stops("main");
         agents.stop_window("main");
-        assert_eq!(agents.begin_setup("main", since).unwrap_err(), Failure::Cancelled);
+        assert_eq!(agents.begin_setup("main", Agent::Claude, since).unwrap_err(), Failure::Cancelled);
 
         // Quitting waits for the set up to end.
         let agents = Arc::new(agents);

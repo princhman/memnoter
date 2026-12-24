@@ -256,6 +256,7 @@ pub fn run() {
             agents::agent_probe,
             agents::agent_setup,
             agents::agent_setup_cancel,
+            agents::agent_setup_status,
             agents::agent_start,
             agents::agent_send,
             agents::agent_account,

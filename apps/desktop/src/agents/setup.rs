@@ -145,6 +145,28 @@ pub fn clear_staging(data: &Path, name: &str) {
     };
 }
 
+// Renaming.
+
+/// Windows refuses while a scanner holds a file that was just written.
+fn held(error: &std::io::Error) -> bool {
+    // Access denied, sharing violation, lock violation.
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn retried(mut work: impl FnMut() -> std::io::Result<()>, again: impl Fn(&std::io::Error) -> bool) -> std::io::Result<()> {
+    for _ in 0..20 {
+        match work() {
+            Err(error) if again(&error) => std::thread::sleep(Duration::from_millis(250)),
+            done => return done,
+        }
+    }
+    work()
+}
+
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    retried(|| std::fs::rename(from, to), held)
+}
+
 // Downloading.
 
 /// Fetches over https only, hashing as it writes. `progress` gets a percentage.
@@ -279,9 +301,9 @@ pub fn swap_in(archive: &Path, found: &str, expected: &str, zip: bool, top: &str
     check(cancel)?;
     // A broken earlier copy moves into staging, to be removed with it.
     if target.exists() {
-        std::fs::rename(target, staging.join("old"))?;
+        rename(target, &staging.join("old"))?;
     }
-    std::fs::rename(unpacked, target)?;
+    rename(&unpacked, target)?;
     Ok(())
 }
 
@@ -374,20 +396,28 @@ pub fn installer_url(agent: Agent, windows: bool) -> &'static str {
     }
 }
 
+/// Fixed text: execution policy does not apply to it, and the script's path
+/// comes from the environment, so nothing is put into the command.
+const RUN_IN_POWERSHELL: &str = "Invoke-Expression (Get-Content -Raw -Encoding UTF8 -LiteralPath $env:MEMNOTER_INSTALLER)";
+
 /// Runs a saved script with a fixed argument list.
 pub fn installer_command(agent: Agent, script: &Path, windows: bool) -> Command {
     let mut command = if windows {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         let mut command = Command::new(Path::new(&root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
-        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", RUN_IN_POWERSHELL]);
+        command.env("MEMNOTER_INSTALLER", script);
+        // PowerShell 7's modules, inherited from a terminal, break Windows PowerShell.
+        command.env_remove("PSModulePath");
         command
     } else {
-        Command::new(match agent {
+        let mut command = Command::new(match agent {
             Agent::Claude => "/bin/bash",
             Agent::Codex => "/bin/sh",
-        })
+        });
+        command.arg(script);
+        command
     };
-    command.arg(script);
     if agent == Agent::Codex {
         command.env("CODEX_NON_INTERACTIVE", "1");
     }
@@ -440,15 +470,16 @@ pub fn run(machine: &mut impl Machine, cancel: &Cancel, step: &dyn Fn(Piece)) ->
     check(cancel)
 }
 
-/// Roughly what will be downloaded, in megabytes. `zstd`: Claude's installer
-/// fetches its compressed build when the system can unpack it.
+/// Roughly what will be downloaded, in megabytes. `zstd`: Claude's script then
+/// fetches the compressed build once. Without it, and on Windows, it fetches the
+/// whole binary, and `claude install` fetches the compressed one as well.
 pub fn megabytes(agent: Agent, missing: &[Piece], windows: bool, zstd: bool) -> u32 {
     missing
         .iter()
         .map(|piece| match piece {
             Piece::Cli => match agent {
                 Agent::Claude if zstd && !windows => 131,
-                Agent::Claude => 330,
+                Agent::Claude => 458,
                 Agent::Codex => 200,
             },
             Piece::Node => node_build().map_or(0, |build| build.megabytes),
@@ -662,6 +693,16 @@ mod tests {
     }
 
     #[test]
+    fn a_held_file_is_renamed_on_a_later_try() {
+        let refused = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let mut tries = 0;
+        let done = retried(|| { tries += 1; if tries < 3 { Err(refused()) } else { Ok(()) } }, |_| true);
+        assert!(done.is_ok() && tries == 3);
+        let mut tries = 0;
+        assert!(retried(|| { tries += 1; Err(refused()) }, |_| false).is_err() && tries == 1);
+    }
+
+    #[test]
     fn installers_get_a_fixed_argument_list() {
         let args = |command: Command| command.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let script = Path::new("/data/agents/.setup/install.sh");
@@ -673,7 +714,9 @@ mod tests {
         assert!(codex.get_envs().any(|(name, value)| name == "CODEX_NON_INTERACTIVE" && value.is_some_and(|v| v == "1")));
         let windows = installer_command(Agent::Claude, script, true);
         assert!(windows.get_program().to_string_lossy().ends_with("powershell.exe"));
-        assert_eq!(args(windows), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "/data/agents/.setup/install.sh"]);
+        assert!(windows.get_envs().any(|(name, value)| name == "PSModulePath" && value.is_none()));
+        assert!(windows.get_envs().any(|(name, value)| name == "MEMNOTER_INSTALLER" && value.is_some_and(|v| v == script)));
+        assert_eq!(args(windows), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", RUN_IN_POWERSHELL]);
         for agent in [Agent::Claude, Agent::Codex] {
             for windows in [false, true] {
                 assert!(installer_url(agent, windows).starts_with("https://"));
@@ -724,13 +767,13 @@ mod tests {
         assert_eq!(megabytes(Agent::Claude, &[], false, true), 0);
         assert_eq!(megabytes(Agent::Claude, &[Piece::Connector], false, true), 11);
         assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, true), 131);
-        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], true, true), 330);
-        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, false), 330);
+        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], true, true), 458);
+        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, false), 458);
         // The CLI's two sizes each add to whatever else is missing.
         let all = [Piece::Cli, Piece::Node, Piece::Connector];
         let node = node_build().map_or(0, |build| build.megabytes);
         assert_eq!(megabytes(Agent::Claude, &all, false, true), 131 + node + 11);
-        assert_eq!(megabytes(Agent::Claude, &all, false, false), 330 + node + 11);
+        assert_eq!(megabytes(Agent::Claude, &all, false, false), 458 + node + 11);
         assert_eq!(megabytes(Agent::Codex, &[Piece::Cli, Piece::Connector], false, false), 203);
     }
 }
