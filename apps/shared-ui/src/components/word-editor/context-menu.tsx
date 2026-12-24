@@ -25,6 +25,7 @@ import { menuRowClass } from "@/components/ui/surface";
 import { captionCommandLabel } from "./caption";
 import { replaceWordText } from "./story-edit";
 import { wordImageActions, tableCommands } from "./toolbar/context-tools";
+import { useEditWordDrawing } from "./drawing";
 import type { WordControlsProps } from "./toolbar/shared";
 
 type ContextRow = { group: string; icon: ReactNode } & (
@@ -37,6 +38,7 @@ export function WordContextMenu({ applyStyle, editor, selection, disabled, run, 
   onCaption: (tablePos?: number) => void;
   run: (command: Command) => void; onImage: () => void; onLink: () => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
 }) {
+  const onEditDrawing = useEditWordDrawing(editor);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const [query, setQuery] = useState("");
   const [spelling, setSpelling] = useState<Awaited<ReturnType<typeof findMisspelling>>>(null);
@@ -71,7 +73,7 @@ export function WordContextMenu({ applyStyle, editor, selection, disabled, run, 
   const followingHref: unknown = state.selection.$from.nodeAfter?.marks.find(mark => mark.type.name === "hyperlink")?.attrs.href;
   const link = commands.getHyperlinkAttrs(state) ?? (typeof followingHref === "string" ? { href: followingHref } : null);
   const textSelected = state.selection instanceof TextSelection && !state.selection.empty;
-  if (image) rows.push(...wordImageActions({ editor, disabled, run, onCaption, onImageSize, onImageProperties, onReplaceImage }).map(action => ({ ...action, group: "Image" })));
+  if (image) rows.push(...wordImageActions({ editor, disabled, run, onCaption, onImageSize, onImageProperties, onReplaceImage, onEditDrawing }).map(action => ({ ...action, group: "Image" })));
   if (link) {
     add("Link", "Open link", <ExternalLink />, () => openLink(link.href));
     add("Link", "Edit link", <Pencil />, onLink, wordKeys.link);

@@ -12,11 +12,12 @@ import * as commands from "@stll/folio-core/prosemirror";
 import { paintedStartSelector, readPaintedStart, readPaintedEnd, PAINTED_RANGE_SELECTOR } from "@stll/folio-core/utils/paintedPositions";
 import { expectTableAttrs } from "@stll/folio-core/prosemirror/attrs";
 import { applyImageWrapType } from "@stll/folio-core/prosemirror/commands/image";
+import { isWordDrawing, useEditWordDrawing } from "../drawing";
 import { TablePropertiesDialog } from "@stll/folio-react/dialogs";
 import {
   AlignCenter, AlignLeft, AlignRight, AlignVerticalSpaceBetween, ArrowLeftRight, BringToFront,
   Captions, Columns3, FoldHorizontal, Grid2x2, Grid2x2X, Grid3x3, ImagePlus, MoreHorizontal,
-  PaintBucket, PanelTop, Pipette, Scaling, SendToBack, Square, Subtitles, TableProperties, TextCursorInput,
+  PaintBucket, PanelTop, Pencil, Pipette, Scaling, SendToBack, Square, Subtitles, TableProperties, TextCursorInput,
   Trash2, WrapText, type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
   onReplaceImage: () => void;
   onImageSize: () => void;
 }) {
+  const editDrawing = useEditWordDrawing(editor);
   const state = editor.current?.getEditor()?.getState();
   const table = state ? commands.getTableContext(state) : null;
   const [placement, setPlacement] = useState<Placement | null>(null);
@@ -225,7 +227,7 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
       </TableActionButtons>
     </TableControlsView> : <div ref={overlay} className="fixed z-40" style={{ left: placement.left, top: placement.top }} onMouseDown={event => event.preventDefault()}>
       <ImageActionsMenu label="Image actions" finalFocus={finalFocus}>
-        <WordImageMenuItems onCaption={() => onCaption()} editor={editor} disabled={disabled} run={run} onImageSize={onImageSize} onImageProperties={onImageProperties} onReplaceImage={onReplaceImage} />
+        <WordImageMenuItems onCaption={() => onCaption()} editor={editor} disabled={disabled} run={run} onImageSize={onImageSize} onImageProperties={onImageProperties} onReplaceImage={onReplaceImage} onEditDrawing={editDrawing} />
       </ImageActionsMenu>
     </div>, document.body)}
     <Suspense fallback={null}>{properties && <TablePropertiesDialog isOpen currentProps={tableProperties.current} onClose={() => setProperties(false)} onApply={value => {
@@ -238,17 +240,19 @@ export function ContextTools({ editor, selection, disabled, run, onCaption, onIm
 type WordImageActionsProps = Pick<WordControlsProps, "editor" | "disabled"> & {
   onCaption: () => void;
   run: (command: Command) => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
+  onEditDrawing?: () => void;
 };
 export type WordImageAction = { kind: "action"; label: string; icon: ReactNode; action: () => void; hint?: string; destructive?: boolean } | {
   kind: "submenu"; label: string; icon: ReactNode; children: { label: string; icon: ReactNode; action: () => void }[];
 };
 
-export function wordImageActions({ editor, run, onCaption, onImageSize, onImageProperties, onReplaceImage }: WordImageActionsProps): WordImageAction[] {
+export function wordImageActions({ editor, run, onCaption, onImageSize, onImageProperties, onReplaceImage, onEditDrawing }: WordImageActionsProps): WordImageAction[] {
   const state = editor.current?.getEditorRef()?.getActiveView()?.state;
   const selection = selectedWordImage(state?.selection);
   if (!selection) return [];
   const image = selection.from;
   const actions: WordImageAction[] = [
+    ...(onEditDrawing && isWordDrawing(selection.node) ? [{ kind: "action", label: "Edit drawing", icon: <Pencil aria-hidden="true" className="size-4 shrink-0" />, action: onEditDrawing } as const] : []),
     { kind: "action", label: "Size", icon: <Scaling aria-hidden="true" className="size-4 shrink-0" />, action: onImageSize },
     { kind: "submenu", label: "Text wrapping", icon: <WrapText aria-hidden="true" className="size-4 shrink-0" />, children:
       [

@@ -56,6 +56,7 @@ import { WordLinkMenu } from "../link-menu";
 import { ContextTools } from "./context-tools";
 import { insertImageFiles } from "../insert-image";
 import { useDrawPicture } from "@/components/document-drawing";
+import { insertWordDrawing } from "../drawing";
 import { captureSymbolTarget } from "../story-edit";
 import { ImageDescriptionDialog } from "./image-description";
 import { ImageSizeDialog } from "./image-size";
@@ -170,7 +171,7 @@ export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; se
     const size = view.state.doc.content.size;
     view.focus();
     view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Math.min(from, size), Math.min(to, size))));
-    await insertImageFiles(view, [file]);
+    await insertWordDrawing(view, file);
   } : undefined;
   const withImage = (action: "replace" | "image" | "image-size") => {
     imageTarget.current = selectedImage();

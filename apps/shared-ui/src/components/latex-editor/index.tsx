@@ -1,5 +1,6 @@
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { useDrawPicture } from "@/components/document-drawing";
+import { pictureInk } from "@/lib/document-drawing";
 import { isNativeHost } from "@/lib/backend";
 import { DocumentZoom } from "../document-zoom";
 import { createPortal } from "react-dom";
@@ -426,6 +427,10 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
         <Menu disabled={!canFormat} label="Insert" chevron={!compact} icon={<Plus />}>
           {inserts.map(([label, value, Icon]) => <DropdownMenuItem key={label} onClick={() => insert(value)}><Icon />{label}</DropdownMenuItem>)}
           {draw && <DropdownMenuItem onClick={() => { void draw().then(file => { if (file) void addFiles([file], true); }); }}><Pencil />Drawing</DropdownMenuItem>}
+          {draw && <EditDrawingItem picture={() => caretPicture(view.current, project)} draw={draw} save={(path, bytes) => {
+            if (!isWriteAdmitted() || readOnly) return;
+            project.write(path, bytes); refreshFiles(value => value + 1); changed(); recompile?.();
+          }} />}
         </Menu>
       </div>
     </div>}
@@ -462,4 +467,25 @@ function BinaryPreview({ project, path }: { project: LatexProject; path: string 
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   if (!url || !source) return null;
   return path.toLowerCase().endsWith(".pdf") ? <PdfViewer doc={{ ...previewRecord, id: `latex-${path}` }} fullscreen nativeTools worksheetReference preview={{ source }} /> : <img src={url} alt={path} className="h-full w-full object-contain p-8" />;
+}
+
+/** The drawn picture an \\includegraphics on the caret's line names, with its project path. */
+function caretPicture(view: EditorView | null, project: LatexProject) {
+  if (!view) return null;
+  const line = view.state.doc.lineAt(view.state.selection.main.head).text;
+  for (const [, name] of line.matchAll(/\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}/g)) {
+    const path = [name, `${name}.png`].find(candidate => project.read(candidate) instanceof Uint8Array);
+    const bytes = path && project.read(path);
+    if (path && bytes instanceof Uint8Array) return { path, bytes };
+  }
+  return null;
+}
+
+/** "Edit drawing" when the caret is on a line that includes a picture drawn in the drawing sheet. */
+function EditDrawingItem({ picture, draw, save }: { picture: () => { path: string; bytes: Uint8Array } | null; draw: (ink: Uint8Array) => Promise<File | null>; save: (path: string, bytes: Uint8Array) => void }) {
+  const [target] = useState(picture);
+  const [ink, setInk] = useState<Uint8Array | null>(null);
+  useEffect(() => { let live = true; if (target) void pictureInk(target.bytes).then(found => { if (live) setInk(found); }); return () => { live = false; }; }, [target]);
+  if (!target || !ink) return null;
+  return <DropdownMenuItem onClick={() => { void draw(ink).then(async file => { if (file) save(target.path, new Uint8Array(await file.arrayBuffer())); }); }}><Pencil />Edit drawing</DropdownMenuItem>;
 }

@@ -2,6 +2,7 @@ import { DocumentZoom } from "../document-zoom";
 import { toast } from "sonner";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useDrawPicture } from "@/components/document-drawing";
+import { editSlideDrawing, insertSlideDrawing, selectedDrawing } from "./drawing-picture";
 import { slideThemeFonts } from "@pptx-editor.dev/core/editor";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
@@ -118,7 +119,7 @@ function PresentationFontItems({ families, theme, current, source, choose }: {
   </>;
 }
 
-const chromeValue = (s: EditorSnapshot) => ({ mode: s.mode, status: s.status, selection: s.selection.kind, geometry: s.geometry?.kind, fill: s.geometry?.fill, lineColor: s.geometry?.lineColor, format: s.format, image: !!s.image, cropping: s.image?.cropping, cropShape: s.image?.shape, transparency: s.image?.transparency, table: !!s.table });
+const chromeValue = (s: EditorSnapshot) => ({ mode: s.mode, status: s.status, selection: s.selection.kind, geometry: s.geometry?.kind, fill: s.geometry?.fill, lineColor: s.geometry?.lineColor, format: s.format, image: !!s.image, cropping: s.image?.cropping, cropShape: s.image?.shape, transparency: s.image?.transparency, table: !!s.table, drawing: !!selectedDrawing(s) });
 export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) {
   const state = usePresentationValue(editor, chromeValue);
   const disabled = state.mode === "view" || state.status !== "ready";
@@ -181,7 +182,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
     <ToolButton label="Text box" hint={presentationHint("textBox")} disabled={disabled || !editor.can({ type: "insertTextBox" }).ok}
       onMouseDown={event => event.preventDefault()} onClick={() => { close?.(); run({ type: "insertTextBox" }); }}><Type /></ToolButton>
     <ToolButton label="Image" hint={presentationHint("image")} disabled={disabled} onClick={() => { close?.(); file.current?.click(); }}><ImagePlus /></ToolButton>
-    {draw && <ToolButton label="Drawing" disabled={disabled} onClick={() => { close?.(); void draw().then(image => { if (image) void insertPicture(image); }); }}><Pencil /></ToolButton>}
+    {draw && <ToolButton label="Drawing" disabled={disabled} onClick={() => { close?.(); void draw().then(image => { if (image) void insertSlideDrawing(editor, image).catch(() => toast.error("This picture could not be opened.")); }); }}><Pencil /></ToolButton>}
   </>;
   const layouts = <LayoutMenu editor={editor} insert anchor={narrow ? undefined : newSlideGroup.current} />;
   const listOptions = <Menu triggerClassName="h-7 w-4" label="Bulleted list options" icon={<ChevronDown className="size-3" />} disabled={disabled}><TextListItems editor={editor} /></Menu>;
@@ -220,7 +221,7 @@ export function PresentationToolbar({ editor }: { editor: PptxEditorInstance }) 
   const contextRow = <div key="context" className="presentation-toolbar-row">
       <div className="presentation-tools-group presentation-context-tools">
         {state.selection === "none" && <><PresentationBackground editor={editor} disabled={disabled} /><LayoutMenu editor={editor} /></>}
-        {state.image && <>{action("Crop", <Crop />, { type: "toggleCrop" }, state.cropping)}<PresentationImageTools editor={editor} /></>}
+        {state.image && <>{draw && state.drawing && <ToolButton label="Edit drawing" className="size-7" disabled={disabled} onClick={() => { void editSlideDrawing(editor, draw); }}><Pencil /></ToolButton>}{action("Crop", <Crop />, { type: "toggleCrop" }, state.cropping)}<PresentationImageTools editor={editor} /></>}
         {!compactFont && !IS_IOS && fontTools}
         {text && <>
           {action("Bold", <Bold />, { type: "toggleBold" }, state.format?.bold)}{action("Italic", <Italic />, { type: "toggleItalic" }, state.format?.italic)}{action("Underline", <Underline />, { type: "toggleUnderline" }, state.format?.underline)}
