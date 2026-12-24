@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Pause, Play } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
@@ -159,11 +159,11 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
   );
 }
 
-/** A note's audio node is a lecture when its file is a recording document. */
-export function NoteRecording({ fileId, clip }: { fileId: string; clip: ReactNode }) {
+/** A recording pasted into a note, played with its transcript and filters. */
+export function NoteRecording({ documentId, name }: { documentId: string; name: string }) {
   const { data: docs } = useDocuments();
-  const doc = docs?.find(doc => doc.kind === "recording" && doc.id === fileId);
-  if (!doc) return clip;
+  const doc = docs?.find(doc => doc.kind === "recording" && doc.id === documentId);
+  if (!doc) return <span className="text-sm text-muted-foreground">{name}</span>;
   // Full width but inline, so the node's invisible text adds no line below.
   return <span className="inline-flex w-full flex-col align-bottom"><Recording doc={doc} /></span>;
 }

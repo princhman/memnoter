@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { NavigateFn } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { audioInline } from "./card-audio";
+import { audioInline, recordingSrc } from "./card-audio";
 import { documentDisplayName } from "./document-kinds";
 import { listDocuments, type DocumentRecord } from "./documents";
 import { openPdfDestination } from "./pdf-destinations";
@@ -105,10 +105,10 @@ export async function lectureCommand<T>(command: string, args?: object) {
  *  Anywhere else it pastes as the recording's name. */
 export function copyRecording(doc: { id: string; name: string }) {
   const name = documentDisplayName(doc.name);
-  const [player, fallback] = audioInline(doc.id, name, "audio/mp4");
+  const [player, fallback] = audioInline(undefined, name, "audio/mp4");
   const span = document.createElement("span");
   span.setAttribute("data-memnoter-recording", "");
-  span.setAttribute("data-file-id", doc.id);
+  span.setAttribute("src", recordingSrc(doc.id));
   span.setAttribute("alt", player.attrs!.alt);
   span.textContent = name;
   let copied = false;

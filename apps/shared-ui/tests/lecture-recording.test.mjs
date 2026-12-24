@@ -16,13 +16,19 @@ test("a lecture is followed live, saved beside its note and reports its transcri
       lines: Array.from({ length: 30 }, (_, n) => line(n)), line,
       active: true, pending: ["live"], documents: [], transcript: null, saved: [],
       progress: "recording", percent: 0, retried: [],
-      view: { lecturerOnly: false, hidden: [] }, cut: [],
+      view: { lecturerOnly: false, hidden: [] }, cut: [], updates: {}, backup: null,
     };
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command.startsWith("plugin:")) return 1;
       if (command === "modules") return [{ id: "m1", name: "History", heading_numbering: false }, { id: "m2", name: "Algebra", heading_numbering: false }];
-      if (command === "get_content") return { state: [], updates: [], files: [] };
-      if (command === "add_update") return { id: 1, bytes: args.bytes };
+      if (command === "get_content") return { state: [], updates: state.updates[args.moduleId] ?? [], files: [] };
+      if (command === "add_update") {
+        const saved = state.updates[args.moduleId] ??= [];
+        saved.push({ id: saved.length + 1, bytes: args.bytes });
+        return saved.at(-1);
+      }
+      if (command === "local_backup_image_types") return {};
+      if (command === "resolve_local_backup_edits") { state.backup = args.snapshot; return []; }
       if (command === "list_documents") return state.documents;
       if (command === "recording_status") return { enabled: true, model: "a", models: [{ id: "a", downloaded: true }],
         active: state.active ? { id: "live", moduleId: "m1", seconds: 42, silent: false } : null, pending: state.pending };
@@ -109,7 +115,7 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   await editor.click();
   await editor.evaluate(node => {
     const data = new DataTransfer();
-    data.setData("text/html", '<span data-memnoter-recording="" data-file-id="live" alt="memnoter-audio:mp4:Lecture">Lecture</span>⁣');
+    data.setData("text/html", '<span data-memnoter-recording="" src="memnoter-recording:live" alt="memnoter-audio:mp4:Lecture">Lecture</span>⁣');
     data.setData("text/plain", "Lecture");
     node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   });
@@ -117,6 +123,25 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   await page.keyboard.type("Under it");
   assert.deepEqual(await editor.locator("p").evaluateAll(nodes => nodes.map(node => [!!node.querySelector("[data-recording]"), node.textContent.includes("Under it")])),
     [[true, false], [false, true]]);
+
+  // Local backup links the recording's audio instead of skipping the note, and
+  // leaves it out while a deletion made elsewhere is still in it.
+  const backup = available => page.evaluate(async available => {
+    state.documents = state.documents.map(doc => ({ ...doc, contentId: "audio-now", available }));
+    const [{ queryClient }, lib] = await Promise.all([import("/src/lib/query-client.ts"), import("/src/lib/local-backup.ts")]);
+    queryClient.setQueryData(lib.localBackupSettings.queryKey, { folder: "/backup", enabled: true });
+    await lib.resolveBackupFiles("/backup", []);
+    return state.backup.modules.m1;
+  }, available);
+  const ready = await backup(true);
+  assert.equal(ready.kind, "ready", ready.reason);
+  assert.equal(ready.attachments["live.m4a"], "audio-now");
+  assert.match(ready.markdown, /\[Lecture\]\(attachments\/live\.m4a\)/);
+  const held = await backup(false);
+  assert.equal(held.kind, "ready", held.reason);
+  assert.deepEqual(held.attachments, {});
+  assert.ok(!held.markdown.includes("live.m4a"), held.markdown);
+  await page.evaluate(() => state.documents = state.documents.map(doc => ({ ...doc, contentId: "live", available: true })));
 
   // Files closes its preview, and the full-screen page offers the way beside the note.
   await pane.getByRole("button", { name: "All files" }).click();

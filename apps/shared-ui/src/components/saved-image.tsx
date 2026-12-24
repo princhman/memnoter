@@ -1,6 +1,6 @@
 import { AudioControl } from "./audio-control";
 import { NoteRecording } from "./recording-block";
-import { audioLabel, backMediaAlt, isBackMedia, mediaAlt } from "@/lib/card-audio";
+import { audioLabel, backMediaAlt, isBackMedia, mediaAlt, recordingId } from "@/lib/card-audio";
 import { MENU_PANEL_OVERLAP } from "./ui/surface";
 import { TAP_DURATION_MS, TAP_MOVEMENT_PX, DOUBLE_TAP_MS, DOUBLE_TAP_DISTANCE_PX } from "@/lib/pointer-gestures";
 import { useEditorHost } from "@/lib/editor-host-context";
@@ -793,10 +793,11 @@ export const SavedImage = ImageSchema.extend({
 function InlineMediaView(props: NodeViewProps) {
   const { fileId, alt } = props.node.attrs;
   const audio = audioLabel(alt);
-  if (!audio || !fileId) return <SavedImageView {...props} />;
-  const clip = <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />;
+  const recording = recordingId(props.node.attrs.src);
+  if (!audio || !(fileId || recording)) return <SavedImageView {...props} />;
   return <NodeViewWrapper as="span" contentEditable={false}>
-    {isTauri() ? <NoteRecording fileId={fileId} clip={clip} /> : clip}
+    {recording ? <NoteRecording documentId={recording} name={audio.name} />
+      : <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />}
   </NodeViewWrapper>;
 }
 
