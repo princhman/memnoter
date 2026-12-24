@@ -16,28 +16,31 @@ test('Word citations insert through the app and save as Word fields with sources
   const server = await harness.createServer({ logLevel: 'error' });
   await server.listen();
   const browser = await harness.webkit.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.setDefaultTimeout(20_000);
-  const base64 = Buffer.from(await citationDocx()).toString('base64');
-  await page.addInitScript(({ base64, references }) => {
-    localStorage.setItem('app-preference:references', 'true');
-    window.moduleReferences = { groups: [], references: references.map(({ id, citationKey, csl }) => ({ id, module_id: 'module', group_id: null, citation_key: citationKey, csl, saved_page_file_id: null, created_at: 0, updated_at: 0 })) };
-    const record = { id: 'word', moduleId: 'module', moduleName: 'Psychology', name: 'Essay.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
-    window.wordSave = { base64, saves: 0 };
-    window.installTestBridge({ tauri: { invoke: async (command, args) => {
-      if (command.startsWith('plugin:')) return 1;
-      if (command === 'references') return window.moduleReferences;
-      if (command === 'modules') return [{ id: 'module', name: 'Psychology' }];
-      if (command === 'list_documents') return [{ ...record }];
-      if (command === 'read_document_content') return { contentId: record.contentId, base64: wordSave.base64 };
-      if (command === 'save_document_content') { wordSave.base64 = args.bytesBase64; record.contentId = 'save-' + ++wordSave.saves; return { ...record }; }
-      if (command === 'publish_document') return { ...record };
-      return [];
-    } } });
-  }, { base64, references });
-  await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-  await page.locator('.word-engine:visible .layout-page').first().waitFor();
-  await page.waitForFunction(() => !document.querySelector('.word-loading'));
+  const openWord = async base64 => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(20_000);
+    await page.addInitScript(({ base64, references }) => {
+      localStorage.setItem('app-preference:references', 'true');
+      window.moduleReferences = { groups: [], references: references.map(({ id, citationKey, csl }) => ({ id, module_id: 'module', group_id: null, citation_key: citationKey, csl, saved_page_file_id: null, created_at: 0, updated_at: 0 })) };
+      const record = { id: 'word', moduleId: 'module', moduleName: 'Psychology', name: 'Essay.docx', kind: 'docx', size: 100, createdAt: 0, available: true, contentId: 'base' };
+      window.wordSave = { base64, saves: 0 };
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'references') return window.moduleReferences;
+        if (command === 'modules') return [{ id: 'module', name: 'Psychology' }];
+        if (command === 'list_documents') return [{ ...record }];
+        if (command === 'read_document_content') return { contentId: record.contentId, base64: wordSave.base64 };
+        if (command === 'save_document_content') { wordSave.base64 = args.bytesBase64; record.contentId = 'save-' + ++wordSave.saves; return { ...record }; }
+        if (command === 'publish_document') return { ...record };
+        return [];
+      } } });
+    }, { base64, references });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    await page.locator('.word-engine:visible .layout-page').first().waitFor();
+    await page.waitForFunction(() => !document.querySelector('.word-loading'));
+    return page;
+  };
+  const page = await openWord(Buffer.from(await citationDocx()).toString('base64'));
   await page.locator('.layout-page').getByText('Tail paragraph', { exact: true }).click();
   await page.keyboard.press('End');
   await page.keyboard.type(' as later work shows ', { delay: 20 });
@@ -91,4 +94,11 @@ test('Word citations insert through the app and save as Word fields with sources
   assert.match(await styled.file('docProps/custom.xml').async('string'), /name="MemnoterCitationStyle"><vt:lpwstr>ieee</);
   assert.match(await styled.file('customXml/item1.xml').async('string'), /SelectedStyle="\\IEEE2006OfficeOnline\.xsl"/, "Word's own style follows the document's");
   assert.equal(await page.evaluate(() => localStorage.getItem('app-preference:citationStyle')), null, 'Settings keeps its style');
+
+  // Reopened, the document keeps its own style.
+  const saved = await page.evaluate(() => wordSave.base64);
+  await page.close();
+  const reopened = await openWord(saved);
+  await reopened.getByRole('button', { name: 'Insert', exact: true }).click();
+  await reopened.getByRole('menuitem', { name: /^Citation style.*IEEE/ }).waitFor();
 });
