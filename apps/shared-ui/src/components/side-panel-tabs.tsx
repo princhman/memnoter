@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { PanelRight, X } from "lucide-react";
+import { Files, MessageSquare, NotebookText, PanelRight, X } from "lucide-react";
 import { agentPanel, agentSettings, useChatShowing } from "@/lib/agent/settings";
 import { isTauri } from "@/lib/backend";
 import { closePanel, openTab, togglePanel, usePageSide, type SideTab } from "@/lib/side-panel";
@@ -9,6 +9,8 @@ import { Tabs, TabsList, TabsTab } from "./ui/tabs";
 import { ToolButton } from "./ui/tool-button";
 
 const NAMES: Record<SideTab, string> = { note: "Note", files: "Files", chat: "Chat" };
+// The same icons as the sidebar's Files and a note's chips.
+const ICONS = { note: NotebookText, files: Files, chat: MessageSquare };
 const ACTIVITY = { running: "replying", waiting: "waiting for approval" };
 
 export const useChatEnabled = () => useSelector(agentSettings, state => state.enabled) && isTauri();
@@ -69,14 +71,17 @@ export function SidePanelTabs({ tab, controls }: { tab: "page" | "chat"; control
       if (keyboard) focusSelectedTab();
     }}>
       <TabsList aria-label="Side panel">
-        {tabs.map(item => <TabsTab key={item} value={item}
-          aria-label={item === "chat" && value !== "chat" && activity ? `Chat, ${ACTIVITY[activity]}` : undefined}>
-          {NAMES[item]}
-          {item === "chat" && value !== "chat" && activity && dot(activity, "top-0.5 right-0.5")}
-        </TabsTab>)}
+        {tabs.map(item => {
+          const Icon = ICONS[item];
+          return <TabsTab key={item} value={item}
+            aria-label={item === "chat" && value !== "chat" && activity ? `Chat, ${ACTIVITY[activity]}` : undefined}>
+            <Icon aria-hidden="true" />{NAMES[item]}
+            {item === "chat" && value !== "chat" && activity && dot(activity, "top-0.5 right-0.5")}
+          </TabsTab>;
+        })}
       </TabsList>
     </Tabs>}
-    <div className="ml-auto flex shrink-0 gap-1">
+    <div className="ml-auto flex shrink-0 gap-0.5">
       {controls}
       {overlay && <ToolButton label="Close side panel" onClick={closePanel}><X /></ToolButton>}
     </div>

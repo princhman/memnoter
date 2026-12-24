@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { SquarePen } from "lucide-react";
+import { History, SquarePen } from "lucide-react";
 import { ResizablePdfPane } from "@/components/resizable-pdf-pane";
-import { PanelTitle, PanelTitleRow } from "@/components/panel-title";
+import { PanelTitleRow } from "@/components/panel-title";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { chat, newChat, restore, send, showChat, showHistory } from "@/lib/agent/chat";
@@ -30,15 +30,19 @@ function Empty() {
   </div>;
 }
 
-// The chat's name, which opens past chats and leads back from them.
+// Plain text in line with the note's title button above it, which has a border and padding.
 function Title() {
-  const view = useSelector(chat, state => state.view);
+  const past = useSelector(chat, state => state.view === "history");
   const title = useSelector(chat, state => state.title) || "New chat";
-  const past = view === "history";
-  return <PanelTitleRow>
-    <PanelTitle aria-label={`Chat: ${title}. ${past ? "Back to chat" : "Show past chats"}`} aria-expanded={past}
-      className="aria-expanded:[&>svg]:rotate-180" onClick={() => past ? showChat() : void showHistory()}>{title}</PanelTitle>
-  </PanelTitleRow>;
+  return <PanelTitleRow><h2 className="min-w-0 truncate px-[11px] text-[0.8rem] font-medium">{past ? "Past chats" : title}</h2></PanelTitleRow>;
+}
+
+function Controls() {
+  const past = useSelector(chat, state => state.view === "history");
+  return <>
+    <ToolButton label="Past chats" pressed={past} onClick={() => past ? showChat() : void showHistory()}><History /></ToolButton>
+    <ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>
+  </>;
 }
 
 /** Stays mounted behind the page's tabs, so the reply, draft and scroll position stay. */
@@ -54,7 +58,7 @@ export default function AgentPanel({ visible }: { visible: boolean }) {
 
   return <ResizablePdfPane chat hidden={!visible} paneRef={visible ? clearOutline : undefined} width={width} onWidthChange={setPanelWidth} label="Agent chat" dividerLabel="Resize agent chat">
     <div className="flex min-h-0 flex-1 flex-col text-sm">
-      <SidePanelTabs tab="chat" controls={<ToolButton label="New chat" onClick={newChat}><SquarePen /></ToolButton>} />
+      <SidePanelTabs tab="chat" controls={<Controls />} />
       <Title />
       {view === "history" ? <HistoryList /> : <>
         {empty ? <Empty /> : <Conversation />}

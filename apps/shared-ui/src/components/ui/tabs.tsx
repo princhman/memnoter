@@ -9,5 +9,5 @@ export function TabsList({ className, ...props }: TabsPrimitive.List.Props) {
 }
 
 export function TabsTab({ className, ...props }: TabsPrimitive.Tab.Props) {
-  return <TabsPrimitive.Tab className={cn("relative flex h-7 items-center rounded-md px-2.5 text-sm font-medium text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 data-active:bg-muted data-active:text-foreground", className)} {...props} />;
+  return <TabsPrimitive.Tab className={cn("relative flex h-7 items-center gap-1.5 rounded-md px-1.5 text-sm font-medium text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 data-active:bg-muted data-active:text-foreground [&>svg]:size-4 [&>svg]:shrink-0", className)} {...props} />;
 }

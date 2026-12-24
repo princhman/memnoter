@@ -199,18 +199,21 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     await message.fill("Half a question");
     assert.deepEqual(await chat.getByRole("tab", { name: "Chat" }).boundingBox(), at, "tabs stay put");
 
-    // The chat's name sits where the note's does, and leads to past chats and back.
-    const title = chat.getByRole("button", { name: "Chat: New chat. Show past chats" });
+    // The chat's name sits where the note's does; past chats have their own button.
+    const title = chat.getByRole("heading", { name: "New chat" });
     const line = await title.boundingBox();
-    await title.click();
+    const past = chat.getByRole("button", { name: "Past chats" });
+    await past.focus();
+    await page.keyboard.press("Enter");
     await chat.getByText("No past chats yet.").waitFor();
-    const back = chat.getByRole("button", { name: "Chat: New chat. Back to chat" });
-    assert.deepEqual(await back.boundingBox(), line);
-    await back.click();
+    await chat.getByRole("heading", { name: "Past chats" }).waitFor();
+    assert.equal(await past.getAttribute("aria-pressed"), "true");
+    await past.click();
     await message.waitFor();
     await chat.getByRole("tab", { name: "Note" }).click();
     const note = await panelOf(page).getByRole("button", { name: /^Note: Algebra/ }).boundingBox();
-    assert.deepEqual([note.x, note.y, note.height], [line.x, line.y, line.height]);
+    assert.equal(note.y + note.height / 2, line.y + line.height / 2);
+    assert.equal(note.x, line.x);
     await tab(page, "Chat").click();
 
     // Arrow keys move along the tabs, and focus follows into the other box.
@@ -238,6 +241,22 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     await page.keyboard.press("Control+j");
     await message.waitFor({ state: "hidden" });
     await button(page, "Show side panel").waitFor();
+
+    // Three tabs and the controls fit the narrowest panel, without shifting.
+    await button(page, "Show side panel").click();
+    const divider = page.locator("[role=separator]:visible");
+    for (let step = 0; step < 8; step++) { await divider.focus(); await page.keyboard.press("ArrowRight"); }
+    const places = [];
+    for (const name of ["Note", "Files", "Chat"]) {
+      const row = page.locator("[data-side-tabs]:visible");
+      await row.getByRole("tab", { name }).click();
+      assert.equal((await row.boundingBox()).width, 320);
+      assert.ok(await row.evaluate(row => row.scrollWidth <= row.clientWidth), `${name} fits`);
+      places.push(await row.getByRole("tab", { name: "Chat" }).boundingBox());
+    }
+    assert.deepEqual(places[1], places[0]);
+    assert.deepEqual(places[2], places[0]);
+    await button(page, "Hide side panel").click();
 
     await page.setViewportSize({ width: 900, height: 700 });
     await button(page, "Show side panel").click();
