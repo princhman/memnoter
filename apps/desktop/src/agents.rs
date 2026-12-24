@@ -1,9 +1,10 @@
-//! Agent chat: finds the user's Claude Code or Codex CLI, installs the matching
-//! ACP adapter into the app data directory, and relays JSON lines to it. The
+//! Agent chat: finds the user's Claude Code or Codex CLI, runs the matching
+//! ACP adapter from the app data directory, and relays JSON lines to it. The
 //! ACP client runs in the webview, which can only name one of the two agents.
 //! It also runs the CLI's own sign-in; Memnoter never touches credentials.
+//! Installing what is missing is `setup`, and only happens when asked.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{Manager, WebviewWindow};
+
+mod setup;
+use setup::{Cancel, Failure, Piece};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Agent {
@@ -109,14 +113,18 @@ fn search_path() -> &'static OsString {
 }
 
 fn find(name: &str) -> Option<PathBuf> {
+    find_all(name).next()
+}
+
+fn find_all(name: &str) -> impl Iterator<Item = PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![format!("{name}.exe"), format!("{name}.cmd")]
     } else {
         vec![name.into()]
     };
     std::env::split_paths(search_path())
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|path| path.is_file())
+        .flat_map(move |dir| names.clone().into_iter().map(move |name| dir.join(name)))
+        .filter(|path| path.is_file())
 }
 
 /// Stdout of a short command, or nothing if it fails or hangs.
@@ -170,6 +178,70 @@ fn version(text: &str) -> Option<[u64; 3]> {
     Some([parts.next()??, parts.next()??, parts.next()??])
 }
 
+/// Where the vendor's own installer puts each CLI.
+fn vendor_cli(agent: Agent, windows: bool, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let read = |name| env(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let name = if windows { format!("{}.exe", agent.id()) } else { agent.id().into() };
+    let chosen = (agent == Agent::Codex).then(|| read("CODEX_INSTALL_DIR")).flatten();
+    let dir = match (chosen, windows) {
+        (Some(dir), _) => dir,
+        (None, false) => read("HOME")?.join(".local/bin"),
+        (None, true) if agent == Agent::Claude => read("USERPROFILE")?.join(".local").join("bin"),
+        (None, true) => read("LOCALAPPDATA")?.join("Programs").join("OpenAI").join("Codex").join("bin"),
+    };
+    Some(dir.join(name))
+}
+
+/// The first CLI new enough, else the first there is, with its version. The
+/// vendor's own comes first, so an old one from npm or brew is left alone.
+fn choose_cli(
+    paths: impl Iterator<Item = PathBuf>,
+    minimum: [u64; 3],
+    version_of: impl Fn(&Path) -> Option<[u64; 3]>,
+) -> Option<(PathBuf, Option<[u64; 3]>)> {
+    let mut old = None;
+    for path in paths.filter(|path| path.is_file()) {
+        let version = version_of(&path);
+        if version.is_some_and(|version| version >= minimum) {
+            return Some((path, version));
+        }
+        old.get_or_insert((path, version));
+    }
+    old
+}
+
+fn cli(agent: Agent) -> Option<(PathBuf, Option<[u64; 3]>)> {
+    let vendor = vendor_cli(agent, cfg!(windows), |name| std::env::var_os(name));
+    choose_cli(vendor.into_iter().chain(find_all(agent.id())), agent.minimum(), version_of)
+}
+
+/// The CLI to run, new enough or not.
+fn cli_path(agent: Agent) -> Option<PathBuf> {
+    cli(agent).map(|(path, _)| path)
+}
+
+/// Node to run the adapter with, and how to run its npm.
+struct Node {
+    node: PathBuf,
+    npm: Vec<PathBuf>,
+}
+
+/// The system's Node 22 or newer with npm if there is one, else ours.
+fn node(data: &Path) -> Option<Node> {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    find_all("node")
+        .filter(|node| version_of(node).is_some_and(|version| version >= NODE_MINIMUM))
+        .find_map(|node| {
+            let beside = node.with_file_name(npm);
+            let npm = if beside.is_file() { beside } else { find("npm")? };
+            Some(Node { node, npm: vec![npm] })
+        })
+        .or_else(|| {
+            let (node, npm) = setup::private_node(data, cfg!(windows))?;
+            Some(Node { npm: vec![node.clone(), npm], node })
+        })
+}
+
 fn version_of(path: &Path) -> Option<[u64; 3]> {
     let mut command = Command::new(path);
     command.arg("--version").env("PATH", search_path());
@@ -178,10 +250,15 @@ fn version_of(path: &Path) -> Option<[u64; 3]> {
 
 #[derive(Serialize)]
 pub struct Probe {
-    /// "ready", "cli-missing", "cli-old", "node-missing" or "not-installed".
+    /// "ready", "setup" when Set up can fix it, or "unsupported".
     state: &'static str,
+    /// The CLI's version, when it is there but older than `minimum`.
     version: Option<String>,
     minimum: String,
+    /// What Set up would install.
+    missing: Vec<Piece>,
+    /// Roughly how much it would download.
+    megabytes: u32,
 }
 
 struct Tools {
@@ -189,70 +266,106 @@ struct Tools {
     node: PathBuf,
 }
 
-fn probe(agent: Agent, data: &Path) -> (Probe, Option<Tools>) {
-    let text = |v: [u64; 3]| format!("{}.{}.{}", v[0], v[1], v[2]);
-    let report = |state, found: Option<[u64; 3]>| Probe {
-        state,
-        version: found.map(text),
-        minimum: text(agent.minimum()),
-    };
-    let Some(cli) = find(agent.id()) else {
-        return (report("cli-missing", None), None);
-    };
-    let found = version_of(&cli);
-    if found.is_none_or(|v| v < agent.minimum()) {
-        return (report("cli-old", found), None);
-    }
-    let node = find("node").filter(|node| version_of(node).is_some_and(|v| v >= NODE_MINIMUM));
-    let Some(node) = node else {
-        return (report("node-missing", found), None);
-    };
-    let state = if agent.install_dir(data).join(agent.entry()).is_file() {
-        "ready"
-    } else {
-        "not-installed"
-    };
-    (report(state, found), Some(Tools { cli, node }))
+fn connector_installed(agent: Agent, data: &Path) -> bool {
+    agent.install_dir(data).join(agent.entry()).is_file()
 }
 
-fn install(agent: Agent, data: &Path, agents: &Agents) -> Result<(), String> {
-    static INSTALLING: Mutex<()> = Mutex::new(());
-    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+fn probe(agent: Agent, data: &Path) -> (Probe, Option<Tools>) {
+    let text = |v: [u64; 3]| format!("{}.{}.{}", v[0], v[1], v[2]);
+    let found = cli(agent);
+    let old = found.as_ref().and_then(|(_, version)| *version).filter(|v| *v < agent.minimum());
+    let cli = found.filter(|(_, version)| version.is_some_and(|v| v >= agent.minimum()));
+    let node = node(data);
+    let missing: Vec<Piece> = [
+        (Piece::Cli, cli.is_none()),
+        (Piece::Node, node.is_none()),
+        (Piece::Connector, !connector_installed(agent, data)),
+    ]
+    .into_iter()
+    .filter_map(|(piece, missing)| missing.then_some(piece))
+    .collect();
+    let state = if missing.is_empty() {
+        "ready"
+    } else if missing.contains(&Piece::Node) && setup::node_build().is_none() {
+        "unsupported"
+    } else {
+        "setup"
+    };
+    let report = Probe {
+        state,
+        version: old.map(text),
+        minimum: text(agent.minimum()),
+        megabytes: setup::megabytes(agent, &missing, cfg!(windows), find("zstd").is_some()),
+        missing,
+    };
+    let tools = cli.zip(node).filter(|_| state == "ready");
+    (report, tools.map(|((cli, _), node)| Tools { cli, node: node.node }))
+}
+
+/// Installs the adapter from our lockfile.
+fn install_connector(agent: Agent, data: &Path, node: &Node, cancel: &Cancel) -> Result<(), Failure> {
     let target = agent.install_dir(data);
-    if target.join(agent.entry()).is_file() {
-        return Ok(());
-    }
-    let npm = find("npm").ok_or("npm was not found. Install Node.js 22 or newer.")?;
-    let staging = data.join("agents").join(format!(".install-{}", agent.id()));
-    let io = |e: std::io::Error| e.to_string();
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(io)?;
+    let name = format!(".install-{}", agent.id());
+    let staging = data.join("agents").join(&name);
+    setup::clear_staging(data, &name);
+    std::fs::create_dir_all(&staging)?;
     let (_, package, lock) = agent.package();
-    std::fs::write(staging.join("package.json"), package).map_err(io)?;
-    std::fs::write(staging.join("package-lock.json"), lock).map_err(io)?;
-    let mut command = Command::new(npm);
+    std::fs::write(staging.join("package.json"), package)?;
+    std::fs::write(staging.join("package-lock.json"), lock)?;
+    let mut command = Command::new(&node.npm[0]);
+    // npm's scripts look for `node` themselves.
+    let dirs = node.node.parent().map(Path::to_path_buf).into_iter().chain(std::env::split_paths(search_path()));
     command
+        .args(&node.npm[1..])
         // Optional dependencies are the bundled CLIs; we use the user's own.
         .args(["ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"])
         .current_dir(&staging)
-        .env("PATH", search_path());
-    let output = agents.run_until_quit(command)?;
-    if !output.status.success() {
-        let _ = std::fs::remove_dir_all(&staging);
-        let error = String::from_utf8_lossy(&output.stderr);
-        return Err(tail(&error, 600).to_string());
+        .env("PATH", std::env::join_paths(dirs).unwrap_or_default());
+    let (status, output) = setup::run_step(command, cancel, Duration::from_secs(10 * 60))?;
+    if !status.success() {
+        return Err(setup::reason(&output));
     }
     let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&staging, &target).map_err(io)?;
+    std::fs::rename(&staging, &target)?;
     // Drop adapters an earlier app version installed.
     let prefix = format!("{}-", agent.id());
-    for entry in std::fs::read_dir(data.join("agents")).map_err(io)?.flatten() {
+    for entry in std::fs::read_dir(data.join("agents"))?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(&prefix) && entry.path() != target {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
     Ok(())
+}
+
+/// This computer, for one agent's set up.
+struct Computer<'a> {
+    agent: Agent,
+    data: &'a Path,
+    progress: &'a dyn Fn(u8),
+}
+
+impl setup::Machine for Computer<'_> {
+    fn missing(&self, piece: Piece) -> bool {
+        match piece {
+            Piece::Cli => !cli(self.agent).is_some_and(|(_, v)| v.is_some_and(|v| v >= self.agent.minimum())),
+            Piece::Node => node(self.data).is_none(),
+            Piece::Connector => !connector_installed(self.agent, self.data),
+        }
+    }
+    fn install(&mut self, piece: Piece, cancel: &Cancel) -> Result<(), Failure> {
+        match piece {
+            Piece::Cli => setup::install_cli(self.agent, self.data, cancel, |command| {
+                leave_parent_session(command);
+                command.env("PATH", search_path());
+            }),
+            Piece::Node => setup::install_node(self.data, cancel, self.progress),
+            Piece::Connector => {
+                let node = node(self.data).ok_or(Failure::Installer)?;
+                install_connector(self.agent, self.data, &node, cancel)
+            }
+        }
+    }
 }
 
 fn tail(text: &str, max: usize) -> &str {
@@ -318,7 +431,13 @@ fn workspace(data: &Path, in_use: bool) -> Result<PathBuf, String> {
 fn isolated(program: &Path, data: &Path, in_use: bool) -> Result<Command, String> {
     let mut command = Command::new(program);
     command.current_dir(workspace(data, in_use)?);
-    // A terminal launched from inside an agent session would mark the child as nested.
+    leave_parent_session(&mut command);
+    command.env("PATH", search_path());
+    Ok(command)
+}
+
+/// A terminal launched from inside an agent session would mark the child as nested.
+fn leave_parent_session(command: &mut Command) {
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
         if name == "CLAUDECODE"
@@ -330,8 +449,6 @@ fn isolated(program: &Path, data: &Path, in_use: bool) -> Result<Command, String
             command.env_remove(name);
         }
     }
-    command.env("PATH", search_path());
-    Ok(command)
 }
 
 fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Command, String> {
@@ -491,8 +608,8 @@ fn end(running: &mut HashMap<u64, Running>, matches: impl Fn(u64, &Running) -> b
 pub struct Agents {
     next: AtomicU64,
     running: Mutex<HashMap<u64, Running>>,
-    /// Installers at work, so that quitting ends them.
-    installing: Mutex<HashSet<u32>>,
+    /// The one set up at work: its window, and how to stop it.
+    setup: Mutex<Option<(String, Cancel)>>,
     /// How often each window, or (under "") everything, was told to stop. A
     /// start that began before the latest time must not go through.
     stops: Mutex<HashMap<String, u64>>,
@@ -516,13 +633,65 @@ impl Agents {
     pub fn stop_window(&self, label: &str) {
         self.count_stop(label);
         self.stop_where(|_, agent| agent.window == label);
+        self.cancel_setup(Some(label));
     }
     /// Quitting, or the feature was turned off.
     pub fn stop_all(&self) {
         self.count_stop("");
         self.stop_where(|_, _| true);
-        for pid in self.installing.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            kill_tree(*pid);
+        self.cancel_setup(None);
+        // Give a set up a moment to end its installer and clear up.
+        let started = Instant::now();
+        while self.slot().is_some() && started.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(String, Cancel)>> {
+        self.setup.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Stops the set up, or only the one `window` started.
+    fn cancel_setup(&self, window: Option<&str>) {
+        if let Some((owner, cancel)) = self.slot().as_ref() {
+            if window.is_none_or(|window| window == owner) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    /// Takes the one set up slot. `since` is as for `add`.
+    fn begin_setup(&self, window: &str, since: Stops) -> Result<Cancel, Failure> {
+        let mut slot = self.slot();
+        if slot.is_some() {
+            return Err(Failure::Busy);
+        }
+        if self.stops(window) != since {
+            return Err(Failure::Cancelled);
+        }
+        let cancel = Cancel::default();
+        *slot = Some((window.into(), cancel.clone()));
+        Ok(cancel)
+    }
+    /// One set up, with its partial files cleared before and after.
+    fn set_up(
+        &self,
+        window: &str,
+        since: Stops,
+        agent: Agent,
+        data: &Path,
+        work: impl FnOnce(&Cancel) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let cancel = self.begin_setup(window, since)?;
+        let clear = || {
+            setup::clear_staging(data, ".setup");
+            setup::clear_staging(data, &format!(".install-{}", agent.id()));
+        };
+        clear();
+        let result = work(&cancel);
+        clear();
+        *self.slot() = None;
+        // Whatever a stopped step reported, it was stopped.
+        match result {
+            Err(_) if cancel.load(Ordering::SeqCst) => Err(Failure::Cancelled),
+            result => result,
         }
     }
     /// Makes room for the window's next agent.
@@ -532,21 +701,6 @@ impl Agents {
     fn busy(&self) -> bool {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
             .values().any(|agent| !agent.exited.load(Ordering::SeqCst))
-    }
-    /// Like `output`, but `stop_all` ends it and everything it started.
-    fn run_until_quit(&self, mut command: Command) -> Result<std::process::Output, String> {
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        own_group(&mut command);
-        let started = self.stops("").1;
-        let child = command.spawn().map_err(|e| e.to_string())?;
-        let pid = child.id();
-        self.installing.lock().unwrap_or_else(|e| e.into_inner()).insert(pid);
-        if self.stops("").1 != started {
-            kill_tree(pid);
-        }
-        let output = child.wait_with_output().map_err(|e| e.to_string());
-        self.installing.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
-        output
     }
     /// `since` is `stops(window)` from when this start began.
     fn add(&self, window: &str, job: Job, since: Stops, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
@@ -666,11 +820,41 @@ pub async fn agent_probe(window: WebviewWindow, agent: String) -> Result<Probe, 
     blocking(move || Ok(probe(agent, &data).0)).await
 }
 
+/// What the webview learns of a set up as it goes.
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SetupEvent {
+    Step { piece: Piece },
+    Progress { percent: u8 },
+}
+
+/// Installs what the agent is missing. Fails with a `Failure` code.
 #[tauri::command]
-pub async fn agent_install(window: WebviewWindow, agent: String) -> Result<(), String> {
+pub async fn agent_setup(window: WebviewWindow, agent: String, events: Channel<SetupEvent>) -> Result<(), String> {
     let agent = Agent::parse(&agent)?;
     let data = data_dir(&window);
-    blocking(move || install(agent, &data, &window.state::<Agents>())).await
+    let label = window.label().to_string();
+    let since = window.state::<Agents>().stops(&label);
+    blocking(move || {
+        let progress = |percent| {
+            let _ = events.send(SetupEvent::Progress { percent });
+        };
+        let step = |piece| {
+            let _ = events.send(SetupEvent::Step { piece });
+        };
+        let mut computer = Computer { agent, data: &data, progress: &progress };
+        window
+            .state::<Agents>()
+            .set_up(&label, since, agent, &data, |cancel| setup::run(&mut computer, cancel, &step))
+            .map_err(|failure| failure.code().into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_setup_cancel(window: WebviewWindow) -> Result<(), String> {
+    window.state::<Agents>().cancel_setup(Some(window.label()));
+    Ok(())
 }
 
 /// Returns the running id and the directory to open the session in.
@@ -706,7 +890,7 @@ pub async fn agent_account(window: WebviewWindow, agent: String) -> Result<&'sta
     let agent = Agent::parse(&agent)?;
     let data = data_dir(&window);
     blocking(move || {
-        let Some(cli) = find(agent.id()) else {
+        let Some(cli) = cli_path(agent) else {
             return Ok("missing");
         };
         let command = isolated(&cli, &data, window.state::<Agents>().busy())?;
@@ -733,7 +917,7 @@ pub async fn agent_sign_in(window: WebviewWindow, agent: String, method: String,
     let since = window.state::<Agents>().stops(&label);
     blocking(move || {
         let agents = window.state::<Agents>();
-        let cli = find(agent.id()).ok_or("cli-missing")?;
+        let cli = cli_path(agent).ok_or("cli-missing")?;
         let mut command = isolated(&cli, &data, agents.busy())?;
         command.args(args);
         let job = Job::SignIn { limit: Duration::from_secs(10 * 60) };
@@ -876,19 +1060,6 @@ mod tests {
             assert!(agents.add("main", Job::Chat, since, sleeper(), |_| {}).is_err());
             assert!(!agents.busy());
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn quitting_ends_an_install() {
-        let agents = Arc::new(Agents::default());
-        let installing = agents.clone();
-        let work = std::thread::spawn(move || installing.run_until_quit(sleeper()));
-        while agents.installing.lock().unwrap().is_empty() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        agents.stop_all();
-        assert!(!work.join().unwrap().unwrap().status.success());
     }
 
     #[cfg(target_os = "linux")]
@@ -1037,6 +1208,79 @@ mod tests {
         assert_eq!(ask("exit 1"), "signed-out");
         assert_eq!(ask("exit 2"), "unknown");
         assert_eq!(ask("sleep 30"), "unknown");
+    }
+
+    #[test]
+    fn the_vendors_cli_is_preferred_and_an_old_one_left_alone() {
+        let env = |name: &str| Some(OsString::from(match name { "HOME" => "/home/u", "USERPROFILE" => "/u", "LOCALAPPDATA" => "/local", _ => return None }));
+        assert_eq!(vendor_cli(Agent::Claude, false, env).unwrap(), Path::new("/home/u/.local/bin/claude"));
+        assert_eq!(vendor_cli(Agent::Codex, false, env).unwrap(), Path::new("/home/u/.local/bin/codex"));
+        assert_eq!(vendor_cli(Agent::Claude, true, env).unwrap(), Path::new("/u/.local/bin/claude.exe"));
+        assert_eq!(vendor_cli(Agent::Codex, true, env).unwrap(), Path::new("/local/Programs/OpenAI/Codex/bin/codex.exe"));
+
+        let dir = std::env::temp_dir().join(format!("memnoter-cli-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [vendor, brew, absent] = ["vendor", "brew", "absent"].map(|name| dir.join(name));
+        std::fs::write(&vendor, "").unwrap();
+        std::fs::write(&brew, "").unwrap();
+        let pick = |versions: [u64; 2]| {
+            let found = choose_cli([absent.clone(), vendor.clone(), brew.clone()].into_iter(), [2, 0, 0], |path| {
+                Some([if path == vendor { versions[0] } else { versions[1] }, 0, 0])
+            });
+            found.map(|(path, version)| (path, version.unwrap()[0]))
+        };
+        assert_eq!(pick([3, 4]), Some((vendor.clone(), 3)));
+        assert_eq!(pick([3, 1]), Some((vendor.clone(), 3)));
+        assert_eq!(pick([1, 4]), Some((brew.clone(), 4)));
+        assert_eq!(pick([1, 1]), Some((vendor.clone(), 1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_set_up_at_a_time_stopped_by_its_window_or_a_quit() {
+        let agents = Agents::default();
+        let data = std::env::temp_dir().join(format!("memnoter-slot-test-{}", std::process::id()));
+        let staging = data.join("agents/.setup");
+        let cancel = agents.begin_setup("main", agents.stops("main")).unwrap();
+        assert_eq!(agents.begin_setup("note-1", agents.stops("note-1")).unwrap_err(), Failure::Busy);
+        agents.stop_window("note-1");
+        assert!(!cancel.load(Ordering::SeqCst));
+        agents.stop_window("main");
+        assert!(cancel.load(Ordering::SeqCst));
+        *agents.slot() = None;
+
+        // Staging is cleared however it ends, and a stopped step counts as cancelled.
+        let result = agents.set_up("main", agents.stops("main"), Agent::Claude, &data, |cancel| {
+            std::fs::create_dir_all(&staging).unwrap();
+            agents.cancel_setup(Some("main"));
+            assert!(cancel.load(Ordering::SeqCst));
+            Err(Failure::Installer)
+        });
+        assert_eq!(result, Err(Failure::Cancelled));
+        assert!(!staging.exists() && agents.slot().is_none());
+
+        // A close before it began.
+        let since = agents.stops("main");
+        agents.stop_window("main");
+        assert_eq!(agents.begin_setup("main", since).unwrap_err(), Failure::Cancelled);
+
+        // Quitting waits for the set up to end.
+        let agents = Arc::new(agents);
+        let running = agents.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let work = std::thread::spawn(move || {
+            running.set_up("main", running.stops("main"), Agent::Claude, &data, |cancel| {
+                started.send(()).unwrap();
+                while !cancel.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(Failure::Cancelled)
+            })
+        });
+        ready.recv().unwrap();
+        agents.stop_all();
+        assert!(agents.slot().is_none());
+        assert_eq!(work.join().unwrap(), Err(Failure::Cancelled));
     }
 
     #[test]
