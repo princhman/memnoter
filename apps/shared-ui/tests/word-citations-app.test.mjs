@@ -74,4 +74,21 @@ test('Word citations insert through the app and save as Word fields with sources
   assert.match(xml, /BIBLIOGRAPHY [\s\S]*Lee, M\., &amp; Park, J\.-W\. \(2019\)[\s\S]*Nguyen, A\. \(2021\)[\s\S]*Smith, J\. \(2020\)[\s\S]*w:fldCharType="end"/);
   const sources = await zip.file('customXml/item1.xml').async('string');
   for (const tag of ['Smi20', 'lee2019', 'nguyen2021']) assert.match(sources, new RegExp(`<b:Tag>${tag}</b:Tag>`));
+
+  // This document only: IEEE, while Settings stays on APA.
+  await page.getByRole('button', { name: 'Insert', exact: true }).click();
+  await page.getByRole('menuitem', { name: /^Citation style/ }).click();
+  await page.getByRole('menuitem', { name: 'IEEE', exact: true }).hover();
+  if (proof) await page.screenshot({ path: join(proof, 'word-3-style-menu.png') });
+  await page.getByRole('menuitem', { name: 'IEEE', exact: true }).click();
+  await page.locator('.layout-page').getByText('Tail paragraph as later work shows [2], [3]').waitFor();
+  await page.locator('.layout-page').getByText(/^\[1\] J\. Smith/).waitFor();
+  if (proof) await page.screenshot({ path: join(proof, 'word-4-own-style.png') });
+  const before = await page.evaluate(() => wordSave.saves);
+  await page.keyboard.press('Control+s');
+  await page.waitForFunction(count => wordSave.saves > count, before, { timeout: 30_000 });
+  const styled = await JSZip.loadAsync(Buffer.from(await page.evaluate(() => wordSave.base64), 'base64'));
+  assert.match(await styled.file('docProps/custom.xml').async('string'), /name="MemnoterCitationStyle"><vt:lpwstr>ieee</);
+  assert.match(await styled.file('customXml/item1.xml').async('string'), /SelectedStyle="\\IEEE2006OfficeOnline\.xsl"/, "Word's own style follows the document's");
+  assert.equal(await page.evaluate(() => localStorage.getItem('app-preference:citationStyle')), null, 'Settings keeps its style');
 });

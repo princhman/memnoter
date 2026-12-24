@@ -80,3 +80,20 @@ test('numbered styles number works by first appearance in the document', () => {
   assert.match(ieee[0], /^\[1\] J\. Smith/);
   assert.match(ieee[1], /^\[2\] M\. Lee/);
 });
+
+test("a document's own citation style is a custom property Word and PowerPoint keep", async () => {
+  const { readDocumentStyle, withDocumentStyle } = await import('../src/lib/document-style.ts');
+  const bytes = await citationDocx();
+  assert.equal(await readDocumentStyle(bytes), null, 'a document follows Settings until it has a style');
+  const mla = await withDocumentStyle(bytes, 'mla');
+  const zip = await JSZip.loadAsync(mla);
+  assert.match(await zip.file('docProps/custom.xml').async('string'), /<property fmtid="\{D5CDD505-2E9C-101B-9397-08002B2CF9AE\}" pid="2" name="MemnoterCitationStyle"><vt:lpwstr>mla<\/vt:lpwstr><\/property>/);
+  assert.match(await zip.file('[Content_Types].xml').async('string'), /PartName="\/docProps\/custom.xml"/);
+  assert.match(await zip.file('_rels/.rels').async('string'), /relationships\/custom-properties" Target="docProps\/custom.xml"/);
+  assert.equal(await readDocumentStyle(mla), 'mla');
+  assert.equal(await withDocumentStyle(mla, 'mla'), mla, 'the same style leaves the package alone');
+  const ieee = await withDocumentStyle(mla, 'ieee');
+  assert.equal(await readDocumentStyle(ieee), 'ieee');
+  assert.equal((await (await JSZip.loadAsync(ieee)).file('docProps/custom.xml').async('string')).match(/MemnoterCitationStyle/g).length, 1);
+  assert.equal(await readDocumentStyle(await withDocumentStyle(ieee, null)), null, 'back to the Settings default');
+});

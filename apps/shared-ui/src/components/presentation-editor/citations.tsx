@@ -4,7 +4,8 @@ import { BookMarked, Quote } from "lucide-react";
 import { toast } from "sonner";
 import { ToolButton } from "@/components/ui/tool-button";
 import { ReferencePicker } from "@/components/reference-picker";
-import { citationLabel, citationStyle, formatBibliography, formatCitation, listReferences, useReferencesEnabled, type ModuleReference } from "@/lib/reference-adapter";
+import { citationLabel, documentCitationStyle, formatBibliography, formatCitation, listReferences, useDocumentCitationStyle, useReferencesEnabled, type ModuleReference } from "@/lib/reference-adapter";
+import type { DocumentStyle } from "@/lib/document-style";
 
 const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -18,8 +19,9 @@ function paste(editor: PptxEditorInstance, paragraphs: ReturnType<typeof textCli
 }
 
 /** The toolbar owns the picker: the compact insert menu closes before it opens. */
-export function usePresentationCitations(editor: PptxEditorInstance, moduleId: string | null) {
+export function usePresentationCitations(editor: PptxEditorInstance, moduleId: string | null, own?: DocumentStyle) {
   const enabled = useReferencesEnabled();
+  const style = useDocumentCitationStyle(own);
   const [picking, setPicking] = useState(false);
   // Works cited in this session, in order: numeric styles number by it, since
   // "[1]" on a slide cannot be traced back to its reference.
@@ -27,13 +29,13 @@ export function usePresentationCitations(editor: PptxEditorInstance, moduleId: s
   if (!enabled || !moduleId) return null;
   const insert = (picked: ModuleReference[]) => {
     setPicking(false);
-    const text = formatCitation(picked.map(reference => reference.csl), citationStyle(), cited.current.map(reference => reference.csl));
+    const text = formatCitation(picked.map(reference => reference.csl), documentCitationStyle(own), cited.current.map(reference => reference.csl));
     for (const reference of picked) if (!cited.current.some(other => other.id === reference.id)) cited.current.push(reference);
     paste(editor, textClipboardParagraphs({ text }));
   };
   return {
-    moduleId, cited, pick: () => setPicking(true),
-    picker: picking && <ReferencePicker moduleId={moduleId} onClose={() => { setPicking(false); editor.focus(); }} onInsert={insert} />,
+    moduleId, cited, own, pick: () => setPicking(true),
+    picker: picking && <ReferencePicker moduleId={moduleId} style={style} onClose={() => { setPicking(false); editor.focus(); }} onInsert={insert} />,
   };
 }
 
@@ -43,7 +45,7 @@ export function PresentationCitationTools({ editor, citations, disabled, close }
   const referencesSlide = async () => {
     close?.();
     const references = await listReferences(moduleId);
-    const style = citationStyle();
+    const style = documentCitationStyle(citations.own);
     const inDeck = references.filter(reference => editor.find.matches(citationLabel(reference.csl, style), { matchCase: true, wholeWord: false }).length);
     const cited = [...citations.cited.current, ...inDeck.filter(reference => !citations.cited.current.some(other => other.id === reference.id))];
     if (!cited.length) { toast.message("Cite a reference on a slide first"); return; }

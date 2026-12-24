@@ -64,4 +64,17 @@ test('slides take an in-text citation and a references slide that PowerPoint kee
   assert.ok(list, 'a slide lists the reference');
   assert.match(list[1], /<a:t>References<\/a:t>[\s\S]*<a:t>Lee, M., &amp; Park, J.-W. \(2019\)\. Spacing effects in long-term retention\. Memory, 12\(3\), 1–9\.<\/a:t>/);
   assert.ok(!list[1].includes('Nguyen'), 'only cited works are listed');
+
+  // The deck's own style: kept in the file, used by the next citation.
+  await page.getByRole('button', { name: 'Citation style', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'MLA 9', exact: true }).click();
+  await page.getByRole('button', { name: 'Citation', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Insert citation' }).getByRole('option', { name: /Retrieval Practice/ }).click();
+  await page.getByRole('dialog', { name: 'Insert citation' }).getByRole('button', { name: 'Insert', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.presentation-canvas')?.textContent.includes('(Nguyen)'));
+  const saves = await page.evaluate(() => deck.saves);
+  await page.keyboard.press('Control+s');
+  await page.waitForFunction(count => deck.saves > count, saves, { timeout: 30_000 });
+  const styled = await JSZip.loadAsync(Buffer.from(await page.evaluate(() => deck.base64), 'base64'));
+  assert.match(await styled.file('docProps/custom.xml').async('string'), /name="MemnoterCitationStyle"><vt:lpwstr>mla</);
 });

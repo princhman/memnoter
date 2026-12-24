@@ -25,7 +25,8 @@ import { Input } from "@/components/ui/input";
 import { wordCaptionFields } from "@/lib/word-caption-fields";
 import { updateTableOfContents } from "./table-of-contents";
 import { WordReferencesContext, type WordReferences } from "./references-menu";
-import { citationStyle, listReferences } from "@/lib/reference-adapter";
+import { documentCitationStyle, listReferences } from "@/lib/reference-adapter";
+import { documentStyle, readDocumentStyle, withDocumentStyle } from "@/lib/document-style";
 import { withWordSources } from "@/lib/word-bibliography";
 import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
@@ -138,11 +139,16 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   // Folio copies the sources part through saves untouched; once this session
   // cites a module reference, each save adds the sources Word needs for it.
   const cited = useRef(false);
+  // The document's own citation style; each save writes it, as Folio keeps no custom properties it did not load.
+  const ownStyle = useMemo(() => documentStyle(), [doc.id]);
   const withSources = useCallback(async (bytes: ArrayBuffer | null) => {
-    if (!bytes || !cited.current) return bytes;
-    try { return await withWordSources(bytes, await listReferences(doc.moduleId), citationStyle()); }
-    catch { return bytes; }
-  }, [doc.moduleId]);
+    if (!bytes) return bytes;
+    try {
+      let out = ownStyle.needsWrite ? await withDocumentStyle(bytes, ownStyle.get()) : bytes;
+      if (cited.current) out = await withWordSources(out, await listReferences(doc.moduleId), documentCitationStyle(ownStyle));
+      return out;
+    } catch { return bytes; }
+  }, [doc.moduleId, ownStyle]);
   const serializer = useCallback(async (mode: "background" | "immediate") => {
     const view = editor.current?.getEditorRef()?.getActiveView();
     // Blur lets Folio commit the native composition before a closing capture.
@@ -178,6 +184,9 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
   }, []);
   const scroll = useRef(scrollPositions.get(doc.id) ?? 0);
   const buffer = useMemo(() => state.bytes, [session, state.revision]);
+  useEffect(() => {
+    if (buffer) readDocumentStyle(buffer).then(style => ownStyle.load(style), () => ownStyle.load(null));
+  }, [buffer, ownStyle]);
   // A new source remounts only DocxEditor; its partial page must stay inert.
   useLayoutEffect(() => {
     readyRef.current = false;
@@ -319,7 +328,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     onPrint: () => { void printPages(editor.current); },
   };
   const needsPassword = !!loadError && /password|encrypt/i.test(loadError);
-  const references = useMemo<WordReferences>(() => ({ moduleId: doc.moduleId, sourceBytes: () => session.getSnapshot().bytes ?? null, onCited: () => { cited.current = true; } }), [doc.moduleId, session]);
+  const references = useMemo<WordReferences>(() => ({ moduleId: doc.moduleId, sourceBytes: () => session.getSnapshot().bytes ?? null, onCited: () => { cited.current = true; }, style: ownStyle, onStyleChanged: changed }), [doc.moduleId, session, ownStyle, changed]);
   const readError = !state.bytes && !state.downloading ? state.error : null;
   const waiting = !state.bytes && !doc.available && !readError;
   const placeholder = <div className="word-loading" role="status" aria-label="Opening document"><div className="word-loading-page" /></div>;

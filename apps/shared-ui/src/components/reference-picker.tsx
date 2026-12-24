@@ -3,11 +3,12 @@ import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { citationLabel, formatCitation, listReferences, useCitationStyle, type ModuleReference } from "@/lib/reference-adapter";
+import { citationLabel, formatCitation, listReferences, useCitationStyle, type CitationStyle, type ModuleReference } from "@/lib/reference-adapter";
 
 /** Picks one or more of a module's references for a citation. */
-export function ReferencePicker({ moduleId, onClose, onInsert }: { moduleId: string; onClose: () => void; onInsert: (picked: ModuleReference[]) => void }) {
-  const style = useCitationStyle();
+export function ReferencePicker({ moduleId, onClose, onInsert, style: own }: { moduleId: string; onClose: () => void; onInsert: (picked: ModuleReference[]) => void; style?: CitationStyle }) {
+  const fallback = useCitationStyle();
+  const style = own ?? fallback;
   const [references, setReferences] = useState<ModuleReference[] | null>(null);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string[]>([]);

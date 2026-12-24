@@ -1,4 +1,6 @@
+import { useSyncExternalStore } from "react";
 import { useSelector } from "@tanstack/react-store";
+import type { DocumentStyle } from "./document-style";
 import { call } from "@/lib/backend";
 import { appStore } from "@/lib/store";
 import type { CslItem } from "@/lib/references/index.ts";
@@ -25,3 +27,12 @@ export async function listReferences(moduleId: string | null): Promise<ModuleRef
 }
 
 export { citationLabel, formatBibliography, formatCitation, isNumericStyle, issuedYear, type CitationStyle } from "./reference-format";
+
+/** The style a document cites in: its own, else the one in Settings. */
+export const documentCitationStyle = (own: DocumentStyle | null | undefined) => own?.get() ?? citationStyle();
+export function useDocumentCitationStyle(own: DocumentStyle | null | undefined) {
+  const global = useCitationStyle();
+  const value = useSyncExternalStore(own?.subscribe ?? noSubscribe, () => own?.get() ?? null);
+  return value ?? global;
+}
+const noSubscribe = () => () => {};

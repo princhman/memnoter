@@ -1,4 +1,5 @@
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
+import { documentStyle, readDocumentStyle, withDocumentStyle } from "@/lib/document-style";
 import { DocumentOpenState } from "../word-editor/document-open-state";
 import { toast } from "sonner";
 import { IS_IOS } from "@/lib/platform";
@@ -69,14 +70,19 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   const loadedBytes = useRef<Uint8Array | null>(null);
   const loadedRevision = useRef(-1);
   const saving = useMemo(() => backgroundPresentationSave(editor), [editor]);
+  // The deck's own citation style; each save writes it, and choosing one is a change to save.
+  const ownStyle = useMemo(() => documentStyle(), [doc.id]);
+  const styleChanged = useRef(false);
   const serializer = useMemo(() => async (mode: "background" | "immediate") => {
     while (mode === "background" && host.current?.isConnected && (interacting.current || performance.now() - activity.current < 1500)) await new Promise(resolve => setTimeout(resolve, 100));
     editor.commitComposition();
     const revision = editor.snapshot().revision;
-    const bytes = await saving.save();
-    if (bytes) savedRevision.current = revision;
+    const styled = styleChanged.current;
+    let bytes = await saving.save();
+    if (bytes && ownStyle.needsWrite) bytes = await withDocumentStyle(bytes, ownStyle.get()).catch(() => bytes);
+    if (bytes) { savedRevision.current = revision; if (styled) styleChanged.current = false; }
     return bytes;
-  }, [editor, saving]);
+  }, [editor, saving, ownStyle]);
   useLayoutEffect(() => {
     setHeader(fullscreen ? document.getElementById("pdf-toolbar") : null);
     setHistory(fullscreen ? document.getElementById("history-actions") : null);
@@ -108,12 +114,13 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     editor.commitComposition();
     editor.setMode("view"); setOwned(false); loadedBytes.current = null;
     const source = state.bytes;
+    readDocumentStyle(source).then(style => ownStyle.load(style), () => ownStyle.load(null));
     performance.mark("pptx:host-load");
     if (state.bytes) void editor.load(state.bytes, { startSlide: Math.max(0, Number(localStorage.getItem(`presentation-slide-${doc.id}`)) || 0) }).then(result => {
       if (cancelled) return;
       if (!result.ok) { setError("This presentation could not be opened."); return; }
       savedRevision.current = editor.snapshot().revision; loadedBytes.current = source; loadedRevision.current = state.revision;
-      const claim = () => { if (attached.current && host.current?.isConnected && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
+      const claim = () => { if (attached.current && host.current?.isConnected && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current || styleChanged.current, loadedBytes.current, () => editor.hasPendingComposition())); };
       claim(); setOpened(true);
     }).catch(reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { cancelled = true; };
@@ -137,7 +144,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     });
   }, [editor, session, serializer, doc.id]);
   useEffect(() => {
-    const claim = () => { if (attached.current && host.current?.isConnected && loadedBytes.current && editor.snapshot().status === "ready" && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current, loadedBytes.current, () => editor.hasPendingComposition())); };
+    const claim = () => { if (attached.current && host.current?.isConnected && loadedBytes.current && editor.snapshot().status === "ready" && !(editor.snapshot().pendingSlides ?? 0)) setOwned(session.attach(serializer, () => editor.hasPendingComposition() || editor.snapshot().revision !== savedRevision.current || styleChanged.current, loadedBytes.current, () => editor.hasPendingComposition())); };
     const offSession = session.subscribe(claim), offEditor = editor.subscribe(claim);
     return () => { offSession(); offEditor(); };
   }, [editor, session, serializer]);
@@ -280,7 +287,7 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
     {history && createPortal(<PresentationHistory editor={editor} />, history)}
     <div className="presentation-edit-controls">
     {header ? createPortal(<>{leading}{controls}</>, header) : <div className="presentation-header">{!fullscreen && <PresentationHistory editor={editor} />}{leading}{!IS_IOS && !leading && <span className="min-w-0 flex-1 truncate text-sm">{doc.name}</span>}{controls}</div>}
-    <PresentationToolbar editor={editor} moduleId={doc.moduleId} />
+    <PresentationToolbar editor={editor} moduleId={doc.moduleId} documentStyle={ownStyle} onStyleChanged={() => { styleChanged.current = true; session.change(serializer); }} />
     </div>
     {opened && !loadError && state.error && state.bytes && <p role="alert" className="max-h-24 overflow-auto px-3 py-1 text-sm text-destructive [overflow-wrap:anywhere]">{state.error}</p>}
     {opened && !owned && state.bytes && session.serializer && session.serializer !== serializer && <p className="px-3 py-1 text-xs text-muted-foreground">Open for editing in another pane</p>}

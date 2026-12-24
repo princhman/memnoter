@@ -1,11 +1,14 @@
 import { PresentationCitationTools, usePresentationCitations } from "./citations";
 import { DocumentZoom } from "../document-zoom";
 import { toast } from "sonner";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { DocumentStyle } from "@/lib/document-style";
+import { useCitationStyle } from "@/lib/reference-adapter";
+import { CITATION_STYLES, type CitationStyle } from "@/lib/references/index.ts";
 import { slideThemeFonts } from "@pptx-editor.dev/core/editor";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
-import { Bold, Italic, Underline, Scan, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Pencil, Crop, AlignLeft, List, ListOrdered, AlignVerticalSpaceAround, Layers, Minus, LayoutTemplate, AlignCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, BringToFront, CopyPlus, Trash2, Clipboard, CaseSensitive, Download, FlipHorizontal, FlipVertical, Folder, Folders, Group, Heading, Maximize, PanelBottom, Pilcrow, Printer, RotateCcw, RotateCw, Search, Replace, SendToBack, Ungroup, ZoomIn } from "lucide-react";
+import { Bold, Italic, Underline, Scan, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Pencil, Crop, AlignLeft, List, ListOrdered, AlignVerticalSpaceAround, Layers, Minus, LayoutTemplate, AlignCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, BringToFront, CopyPlus, Trash2, Clipboard, CaseSensitive, Download, FlipHorizontal, FlipVertical, Folder, Folders, Group, Heading, Maximize, PanelBottom, BookType, Pilcrow, Printer, RotateCcw, RotateCw, Search, Replace, SendToBack, Ungroup, ZoomIn } from "lucide-react";
 import { HistoryButtons } from "../undo-redo";
 import { ToolButton } from "../ui/tool-button";
 import { Button } from "../ui/button";
@@ -119,11 +122,16 @@ function PresentationFontItems({ families, theme, current, source, choose }: {
 }
 
 const chromeValue = (s: EditorSnapshot) => ({ mode: s.mode, status: s.status, selection: s.selection.kind, geometry: s.geometry?.kind, fill: s.geometry?.fill, lineColor: s.geometry?.lineColor, format: s.format, image: !!s.image, cropping: s.image?.cropping, cropShape: s.image?.shape, transparency: s.image?.transparency, table: !!s.table });
-export function PresentationToolbar({ editor, moduleId = null }: { editor: PptxEditorInstance; moduleId?: string | null }) {
+const noSubscribe = () => () => {};
+export function PresentationToolbar({ editor, moduleId = null, documentStyle, onStyleChanged }: { editor: PptxEditorInstance; moduleId?: string | null; documentStyle?: DocumentStyle; onStyleChanged?: () => void }) {
   const state = usePresentationValue(editor, chromeValue);
   const disabled = state.mode === "view" || state.status !== "ready";
   const run = (command: EditorCommand) => { editor.exec(command); editor.focus(); };
-  const citations = usePresentationCitations(editor, moduleId);
+  const citations = usePresentationCitations(editor, moduleId, documentStyle);
+  const ownStyle = useSyncExternalStore(documentStyle?.subscribe ?? noSubscribe, () => documentStyle?.get() ?? null);
+  const defaultStyle = useCitationStyle();
+  const styleLabel = (style: CitationStyle) => CITATION_STYLES.find(entry => entry.id === style)?.label ?? style;
+  const chooseStyle = (style: CitationStyle | null) => { documentStyle?.set(style); onStyleChanged?.(); editor.focus(); };
   const file = useRef<HTMLInputElement>(null);
   const newSlideGroup = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -171,6 +179,11 @@ export function PresentationToolbar({ editor, moduleId = null }: { editor: PptxE
       onMouseDown={event => event.preventDefault()} onClick={() => { close?.(); run({ type: "insertTextBox" }); }}><Type /></ToolButton>
     <ToolButton label="Image" hint={presentationHint("image")} disabled={disabled} onClick={() => { close?.(); file.current?.click(); }}><ImagePlus /></ToolButton>
     <PresentationCitationTools editor={editor} citations={citations} disabled={disabled} close={close} />
+    {citations && documentStyle && <Menu label="Citation style" icon={<BookType />} disabled={disabled}>
+      <DropdownMenuItem className={ownStyle === null ? "bg-accent text-accent-foreground" : undefined} onClick={() => chooseStyle(null)}><MenuIcon icon={BookType} />Settings default ({styleLabel(defaultStyle)})</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      {CITATION_STYLES.map(style => <DropdownMenuItem key={style.id} className={ownStyle === style.id ? "bg-accent text-accent-foreground" : undefined} onClick={() => chooseStyle(style.id)}><MenuIcon icon={BookType} />{style.label}</DropdownMenuItem>)}
+    </Menu>}
   </>;
   const layouts = <LayoutMenu editor={editor} insert anchor={narrow ? undefined : newSlideGroup.current} />;
   const listOptions = <Menu triggerClassName="h-7 w-4" label="Bulleted list options" icon={<ChevronDown className="size-3" />} disabled={disabled}><TextListItems editor={editor} /></Menu>;
