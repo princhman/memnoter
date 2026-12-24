@@ -46,22 +46,14 @@ Answered even when references are off.
       "groups": [
         { "id": "g1", "name": "Transformers" },
         { "id": "g2", "name": "Attention", "parentId": "g1" }
-      ],
-      "folders": [{ "id": "f1", "name": "Papers" }]
+      ]
     }
-  ],
-  "destinations": {
-    "reference": { "moduleId": "...", "groupId": "g2" },
-    "page": { "moduleId": "...", "folderId": "f1" }
-  }
+  ]
 }
 ```
 
 `groups` are the module's reference groups in display order. `parentId` is
-absent or null for a top-level group. `folders` are its file folders.
-`destinations` holds the places fixed in the app's References settings; it, or
-either entry, is null for "Last used", which the extension remembers itself. A
-place that no longer exists counts as "Last used".
+absent or null for a top-level group.
 
 ### `POST /v1/groups`
 
@@ -108,7 +100,7 @@ Files. Reply: `{}`.
 
 ### `POST /v1/pages/find`
 
-`{ "moduleId": "...", "folderId": "f1", "url": "..." }` replies
+`{ "moduleId": "...", "url": "..." }` replies
 `{ "documentId": "..." }` when Files has, or can make from a reference's page
 copy, the module's saved page of that address, and `{ "documentId": null }`
 when the page has to be captured.
@@ -121,7 +113,6 @@ keeps `csl` with the file, so it can be referenced later.
 ```json
 {
   "moduleId": "...",
-  "folderId": "f1",
   "update": false,
   "csl": { "type": "webpage", "title": "..." },
   "url": "https://...",
@@ -133,11 +124,11 @@ keeps `csl` with the file, so it can be referenced later.
 ```
 
 With `update`, the module's saved page of the same address is replaced.
-`folderId` is optional. Reply: `{ "documentId": "..." }`.
+Reply: `{ "documentId": "..." }`.
 
 ### `POST /v1/highlights`
 
-`{ "moduleId": "...", "folderId": "f1", "url": "...", "text": "..." }` marks the
+`{ "moduleId": "...", "url": "...", "text": "..." }` marks the
 text on the module's saved page of that address. Reply:
 `{ "highlightId": "...", "created": true, "documentId": "..." }`. A null
 `documentId` asks the extension to save the page with `POST /v1/pages`.

@@ -20,7 +20,6 @@ struct Shared {
     enabled: AtomicBool,
     token: RwLock<String>,
     /// Where References settings say new items go, passed on to the extension.
-    destinations: RwLock<Value>,
     changed: Box<dyn Fn() + Send + Sync>,
     connections: AtomicUsize,
 }
@@ -68,7 +67,6 @@ impl Bridge {
                 core,
                 enabled: AtomicBool::new(false),
                 token: RwLock::new(token),
-                destinations: RwLock::new(Value::Null),
                 changed: Box::new(changed),
                 connections: AtomicUsize::new(0),
             }),
@@ -101,12 +99,7 @@ impl Bridge {
 }
 
 #[tauri::command]
-pub fn set_reference_bridge(
-    bridge: tauri::State<'_, Bridge>,
-    enabled: bool,
-    destinations: Value,
-) -> Result<(), String> {
-    *bridge.shared.destinations.write().unwrap() = destinations;
+pub fn set_reference_bridge(bridge: tauri::State<'_, Bridge>, enabled: bool) -> Result<(), String> {
     bridge.set_enabled(enabled)
 }
 
@@ -313,23 +306,14 @@ fn groups(core: &Core, module_id: &str) -> Result<Vec<Value>, Failure> {
 
 fn modules(shared: &Shared) -> Result<Value, Failure> {
     let core = &shared.core;
-    let folders = run(core, "file_folder_items", json!({}))?;
     let modules = module_rows(core)?
         .into_iter()
         .map(|module| {
             let id = module["id"].as_str().unwrap_or_default();
-            let folders: Vec<Value> = folders
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|item| item["kind"] == "folder" && item["deleted"] != true && item["module_id"] == id)
-                .map(|folder| json!({ "id": folder["id"], "name": folder["name"] }))
-                .collect();
-            Ok(json!({ "id": id, "name": module["name"], "groups": groups(core, id)?, "folders": folders }))
+            Ok(json!({ "id": id, "name": module["name"], "groups": groups(core, id)? }))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
-    let destinations = shared.destinations.read().unwrap().clone();
-    Ok(json!({ "modules": modules, "destinations": destinations }))
+    Ok(json!({ "modules": modules }))
 }
 
 fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Failure> {
@@ -405,25 +389,14 @@ fn reference_copy(core: &Core, body: &[u8]) -> Result<Value, Failure> {
 #[serde(rename_all = "camelCase")]
 struct Destination {
     module_id: String,
-    folder_id: Option<String>,
     url: String,
-}
-
-/// The place in Files; a folder since deleted means the module's root.
-fn place(core: &Core, module_id: String, folder_id: Option<String>) -> Result<saved_pages::Place, Failure> {
-    check_module(core, &module_id)?;
-    let folders = run(core, "file_folder_items", json!({}))?;
-    let folder_id = folder_id.filter(|id| {
-        folders.as_array().into_iter().flatten().any(|item| item["id"] == id.as_str() && item["deleted"] != true)
-    });
-    Ok(saved_pages::Place { module_id, folder_id })
 }
 
 /// Whether Files already holds the page, so it needn't be captured.
 fn find_page(core: &Core, body: &[u8]) -> Result<Value, Failure> {
     let new: Destination = parse(body)?;
-    let place = place(core, new.module_id, new.folder_id)?;
-    let found = saved_pages::existing_page(core.data_dir(), &core.db, &place, &new.url).map_err(bad)?;
+    check_module(core, &new.module_id)?;
+    let found = saved_pages::existing_page(core.data_dir(), &core.db, &new.module_id, &new.url).map_err(bad)?;
     Ok(json!({ "documentId": found }))
 }
 
@@ -431,7 +404,6 @@ fn find_page(core: &Core, body: &[u8]) -> Result<Value, Failure> {
 #[serde(rename_all = "camelCase")]
 struct NewPage {
     module_id: String,
-    folder_id: Option<String>,
     /// Replace the module's saved page of this address.
     #[serde(default)]
     update: bool,
@@ -441,11 +413,11 @@ struct NewPage {
 
 fn page(core: &Core, body: &[u8]) -> Result<Value, Failure> {
     let new: NewPage = parse(body)?;
-    let place = place(core, new.module_id, new.folder_id)?;
+    check_module(core, &new.module_id)?;
     let id = if new.update {
-        saved_pages::update_page(core.data_dir(), &core.db, place, new.page)
+        saved_pages::update_page(core.data_dir(), &core.db, &new.module_id, new.page)
     } else {
-        saved_pages::save_page(core.data_dir(), &core.db, &place, new.page)
+        saved_pages::save_page(core.data_dir(), &core.db, &new.module_id, new.page)
     }
     .map_err(bad)?
     .ok_or_else(too_large)?;
@@ -462,9 +434,10 @@ struct NewHighlight {
 /// `documentId` is the saved page holding it; null means it is still to be saved.
 fn highlight(core: &Core, body: &[u8]) -> Result<Value, Failure> {
     let NewHighlight { text, destination } = parse(body)?;
-    let place = place(core, destination.module_id, destination.folder_id)?;
-    let (id, created) = memnoter_core::highlight(&core.db, &place.module_id, &text, &destination.url).map_err(bad)?;
-    let found = saved_pages::existing_page(core.data_dir(), &core.db, &place, &destination.url).map_err(bad)?;
+    let module_id = destination.module_id;
+    check_module(core, &module_id)?;
+    let (id, created) = memnoter_core::highlight(&core.db, &module_id, &text, &destination.url).map_err(bad)?;
+    let found = saved_pages::existing_page(core.data_dir(), &core.db, &module_id, &destination.url).map_err(bad)?;
     Ok(json!({ "highlightId": id, "created": created, "documentId": found }))
 }
 
@@ -649,6 +622,10 @@ mod tests {
         assert_eq!(library()["references"].as_array().unwrap().len(), 1);
         assert_eq!(library()["quotes"].as_array().unwrap().len(), 2);
         assert_eq!(documents().as_array().unwrap().len(), 2);
+        // Highlighting it there marks the page without another reference.
+        run(&core, "highlight_saved_page", json!({ "documentId": saved, "text": "z" })).ok().unwrap();
+        assert_eq!(library()["highlights"][0]["text"], "z");
+        assert_eq!(library()["references"].as_array().unwrap().len(), 1);
         run(&core, "delete_reference", json!({ "id": id })).ok().unwrap();
         assert_eq!(documents().as_array().unwrap().len(), 1);
         assert!(changes.load(Ordering::SeqCst) > 1);

@@ -189,6 +189,13 @@ test("the bubble references and highlights a selection, and stays out of fields"
   const article = await context.newPage();
   await article.goto(`${pageUrl}?bubble`);
   const bubble = article.locator("memnoter-bubble");
+  // Off until switched on in the popup.
+  await article.locator(".styled").selectText();
+  await article.locator(".styled").dispatchEvent("mouseup");
+  await article.waitForTimeout(300);
+  assert.equal(await bubble.count(), 0);
+  const worker = context.serviceWorkers()[0];
+  await worker.evaluate(() => chrome.storage.local.set({ bubble: true }));
   await article.locator("#typed").selectText();
   await article.locator("#typed").dispatchEvent("mouseup");
   await article.waitForTimeout(300);

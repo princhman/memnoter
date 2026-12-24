@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
 import { BridgePairing } from "@/components/settings/bridge-pairing";
 import { CitationStylePicker } from "@/components/settings/citation-style";
-import { ReferenceDestinationPickers } from "@/components/settings/reference-destinations";
+import { ReferencePlaces } from "@/components/settings/reference-places";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setReferences, setSwipeToNavigate } from "@/lib/store";
@@ -62,7 +62,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean, references: boo
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
-    references: hasReferencesSetting ? [copy.references, ...(references ? [copy.citationStyle, ...(hasBridge ? [copy.destinations, copy.pairing] : [])] : [])] : [],
+    references: hasReferencesSetting ? [copy.references, ...(references ? [copy.referencesPlace, copy.savedPagesPlace, copy.citationStyle, ...(hasBridge ? [copy.pairing] : [])] : [])] : [],
     "import-export": cardTransfers.map(({ setting }) => setting),
     about: [copy.about],
   };
@@ -217,7 +217,7 @@ function Settings() {
             {(visitedSections.has("references") || (searching && showSection("references"))) && <div className="flex flex-col gap-8">
               {showSetting(settingsCopy.references) && <SettingSwitch setting={settingsCopy.references} checked={references}
                 onCheckedChange={setReferences} />}
-              {hasBridge && references && showSetting(settingsCopy.destinations) && <ReferenceDestinationPickers />}
+              {references && showSetting(settingsCopy.referencesPlace, settingsCopy.savedPagesPlace) && <ReferencePlaces />}
               {hasBridge && references && showSetting(settingsCopy.pairing) && <BridgePairing />}
               {references && showSetting(settingsCopy.citationStyle) && <CitationStylePicker />}
             </div>}

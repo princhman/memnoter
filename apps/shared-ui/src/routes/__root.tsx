@@ -185,7 +185,7 @@ const NormalRootLayout = () => {
   const reviewSubview = sessionPage || visiblePath === "/cards" || visiblePath === "/statistics";
   const reviewFromNote = useRouterState({ select: state => state.location.state.reviewFromNote }) && sessionPage;
   const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
-  const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
+  const ownScroll = !["/", "/references", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
   const backToReview = useBackToReview();
   const openStatistics = useOpenStatistics();
   useStatisticsShortcut(openStatistics);

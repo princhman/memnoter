@@ -1,7 +1,7 @@
 import { Bridge, BridgeError } from "../bridge.ts";
 import type { ContentApi } from "../content.ts";
 import { enrich } from "../extract/crossref.ts";
-import type { Added, CopyStatus, CslItem, Destinations, Module, SaveAction, SaveRequest, SaveResult } from "../types.ts";
+import type { Added, CopyStatus, CslItem, Module, SaveAction, SaveRequest, SaveResult } from "../types.ts";
 import { formValues, fromValues } from "./fields.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -19,9 +19,7 @@ let connected = false;
 let saving = false;
 let pageSavable = false;
 let selection = "";
-let destinations: Destinations | null = null;
 /** Set once the reader picks a module here, over the app's fixed places. */
-let picked = false;
 /** What the bubble just saved, to be moved if Reference picks another place. */
 let change: { url: string; moduleId: string; groupId?: string; added: Added; name: string; text: string } | undefined;
 let tabUrl = "";
@@ -70,28 +68,11 @@ function fillGroups(selected?: string) {
   groupSelect.replaceChildren(...options);
   groupSelect.value = options.some((option) => option.value === selected) ? selected! : "";
   showNewGroup(false);
-  showPagePlace();
 }
 
 function showNewGroup(show: boolean) {
   $("new-group").hidden = !show;
   if (show) $<HTMLInputElement>("group-name").focus();
-}
-
-/** "Save page" follows the app's fixed place until a module is picked here. */
-function pagePlace() {
-  const fixed = destinations?.page;
-  const module = modules.find((each) => each.id === (!picked && fixed ? fixed.moduleId : moduleSelect.value))
-    ?? modules.find((each) => each.id === moduleSelect.value);
-  const folder = module?.folders.find((each) => each.id === (module.id === fixed?.moduleId ? fixed.folderId : undefined));
-  return { moduleId: module?.id ?? "", folderId: folder?.id, name: [module?.name, folder?.name].filter(Boolean).join(" / ") };
-}
-
-function showPagePlace() {
-  const place = pagePlace();
-  const elsewhere = !!place.folderId || place.moduleId !== moduleSelect.value;
-  $("page-place").textContent = `Save page goes to ${place.name}`;
-  $("page-place").hidden = !elsewhere;
 }
 
 async function createGroup() {
@@ -120,11 +101,10 @@ async function connect() {
     const { bridge, status } = await Bridge.connect(stored.token, stored.port);
     if (!status.referencesEnabled) throw new BridgeError("references_disabled");
     await chrome.storage.local.set({ port: bridge.port });
-    ({ modules, destinations } = await bridge.modules());
+    ({ modules } = await bridge.modules());
     moduleSelect.replaceChildren(...modules.map((module) => new Option(module.name, module.id)));
     const has = (id?: string) => modules.some((module) => module.id === id);
-    const fixed = has(destinations?.reference?.moduleId) ? destinations!.reference : undefined;
-    const wanted = change ?? fixed ?? stored;
+    const wanted = change ?? stored;
     if (has(wanted.moduleId)) moduleSelect.value = wanted.moduleId!;
     fillGroups(wanted.groupId ?? undefined);
     connected = true;
@@ -217,7 +197,7 @@ function show(saved: SaveResult, request: SaveRequest) {
   const name = modules.find((module) => module.id === request.moduleId)?.name ?? "Memnoter";
   const title = `“${shortened(saved.title ?? "this page")}”`;
   if (request.action === "page") {
-    result(saved.reused ? `${title} is already in Files.` : `Saving ${title} to Files in ${pagePlace().name}.`);
+    result(saved.reused ? `${title} is already saved.` : `Saving ${title} to ${name}.`);
   } else {
     result(saved.quoted ? `Added the selection to ${title} in ${name}.` : `Referenced ${title} in ${name}.`);
     if (request.text) chrome.tabs.sendMessage(request.tabId, { type: "mark" }).catch(() => {});
@@ -240,21 +220,19 @@ async function save(action: SaveAction, update = false) {
   result("Saving...");
   const values = Object.fromEntries(new FormData(form)) as Record<string, string>;
   const groupId = groupSelect.value === NEW_GROUP ? undefined : groupSelect.value || undefined;
-  const page = pagePlace();
   const request: SaveRequest = update && lastRequest ? { ...lastRequest, update } : {
     type: "save",
     action,
     tabId,
     copyable: pageSavable,
-    moduleId: action === "page" ? page.moduleId : moduleSelect.value,
+    moduleId: moduleSelect.value,
     groupId: action === "page" ? undefined : groupId,
-    folderId: action === "page" ? page.folderId : undefined,
     csl: fromValues(original, values),
     text: action === "reference" ? selection || undefined : undefined,
   };
   lastRequest = request;
   if (action === "reference") await chrome.storage.local.set({ moduleId: request.moduleId, groupId: request.groupId ?? "" });
-  else if (picked) await chrome.storage.local.set({ moduleId: request.moduleId });
+  else await chrome.storage.local.set({ moduleId: request.moduleId });
   try {
     // A place changed after the bubble saved moves what it added.
     if (action === "reference" && change && (change.moduleId !== request.moduleId || change.groupId !== request.groupId)) {
@@ -291,12 +269,14 @@ $("group-name").addEventListener("keydown", (event) => {
 groupSelect.addEventListener("change", () => showNewGroup(groupSelect.value === NEW_GROUP));
 $("edit").addEventListener("click", () => showDetails($("details").hidden === true));
 moduleSelect.addEventListener("change", () => {
-  picked = true;
   fillGroups();
   updateButtons();
 });
 $("retry").addEventListener("click", () => void connect());
 $("settings").addEventListener("click", () => showPairing(pairing.hidden === true));
+const bubble = $<HTMLInputElement>("bubble");
+void chrome.storage.local.get<{ bubble?: boolean }>("bubble").then((stored) => (bubble.checked = !!stored.bubble));
+bubble.addEventListener("change", () => void chrome.storage.local.set({ bubble: bubble.checked }));
 pairing.addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = $<HTMLInputElement>("token");

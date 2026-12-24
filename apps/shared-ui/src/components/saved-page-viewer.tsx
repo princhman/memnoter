@@ -4,12 +4,13 @@ import { BookText, Highlighter, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { PdfViewer } from "@/components/pdf-viewer";
 import { ReaderTools } from "@/components/reader-tools";
+import { SavedPageSelection } from "@/components/saved-page-selection";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { fileUrl, isTauri } from "@/lib/backend";
 import { fromBase64 } from "@/lib/base64";
 import { documentPath, readDocumentContent } from "@/lib/documents";
-import { deleteQuote, referenceFromSavedPage, useReferences } from "@/lib/references/library";
+import { deleteQuote, highlightSavedPage, referenceFromSavedPage, useReferences } from "@/lib/references/library";
 import { findRanges } from "@/lib/references/marks";
 import { documentsKey } from "@/lib/use-documents";
 import { frameDocument, parseSavedPage, readerDocument, type ReaderColours } from "@/lib/references/saved-page";
@@ -77,17 +78,26 @@ export function SavedPageViewer({ doc, fullscreen = false, leading, trailing }: 
     onSettled: () => client.invalidateQueries({ queryKey: documentsKey }),
     onError: error => toast.error(error instanceof Error ? error.message : String(error)),
   });
+  const shorten = (title: string) => title.length > 60 ? `${title.slice(0, 59).trimEnd()}…` : title;
+  const highlight = useMutation({
+    mutationFn: (text: string) => highlightSavedPage(doc.id, text),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: documentsKey });
+      toast(`Highlighted in “${shorten(data?.title || "this page")}”`);
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : String(error)),
+  });
   const reference = useMutation({
     mutationFn: (text: string) => referenceFromSavedPage(doc.id, text),
     onSuccess: added => {
       void client.invalidateQueries({ queryKey: documentsKey });
-      const title = added.title.length > 60 ? `${added.title.slice(0, 59).trimEnd()}…` : added.title;
+      const title = shorten(added.title);
       toast(added.quote_id ? `Quote added to “${title}”` : `“${title}” is in References`);
     },
     onError: error => toast.error(error instanceof Error ? error.message : String(error)),
   });
 
-  return <div data-saved-page className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+  return <div data-saved-page className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col">
     <ReaderTools fullscreen={fullscreen} leading={leading} trailing={trailing}>
       <div className="flex shrink-0 gap-1" role="group" aria-label="Page view">
         {(["reader", "snapshot"] as const).map(value => <Button key={value} size="xs" variant={view === value ? "pressed" : "ghost"}
@@ -103,14 +113,13 @@ export function SavedPageViewer({ doc, fullscreen = false, leading, trailing }: 
           </DropdownMenuItem>)}
         </DropdownMenuContent>
       </DropdownMenu>}
-      {/* Keeps the selection in the page while the button is pressed. */}
       <Button size="xs" variant="outline" disabled={!doc.moduleId || !html || reference.isPending}
-        title={doc.moduleId ? undefined : "Move this page to a module first"}
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => reference.mutate(frame.current?.contentWindow?.getSelection()?.toString().trim() ?? "")}>
+        title={doc.moduleId ? "Reference the whole page" : "Move this page to a module first"}
+        onClick={() => reference.mutate("")}>
         <BookText />Reference
       </Button>
     </ReaderTools>
+    {!!doc.moduleId && !!html && <SavedPageSelection key={view} frame={frame} onReference={reference.mutate} onHighlight={highlight.mutate} />}
     {html === undefined
       ? <p role={error ? "alert" : undefined} className={`p-8 text-center text-sm ${error ? "text-destructive" : "text-muted-foreground"}`}>
         {error ? error.message : doc.available ? "Loading document…" : "Downloading"}

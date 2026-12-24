@@ -96,6 +96,7 @@ commands! { core;
     rename_reference_group(id: String, name: String) => crate::references::rename_reference_group(&core.db, id, name);
     delete_reference_group(id: String) => crate::references::delete_reference_group(&core.db, id);
     delete_reference_quote(id: String) => crate::references::delete_quote(&core.db, id);
+    highlight_saved_page(document_id: String, text: String) => crate::saved_pages::highlight_saved_page(core.data_dir(), &core.db, document_id, text);
     reference_from_saved_page(document_id: String, text: String) => crate::saved_pages::reference_saved_page(core.data_dir(), &core.db, document_id, text);
     sidebar_items() => crate::sidebar::sidebar_items(&core.db);
     save_sidebar_items(items: Vec<crate::sidebar::SidebarItem>) => crate::sidebar::save_sidebar_items(&core.db, items);

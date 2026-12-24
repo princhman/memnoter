@@ -53,32 +53,18 @@ fn fits(bytes: &[u8]) -> bool {
     documents::validate_size(bytes.len() as u64).is_ok()
 }
 
-/// Where "Save page" puts a file.
-pub struct Place {
-    pub module_id: String,
-    pub folder_id: Option<String>,
-}
-
 /// "Save page": a file in the module's Files. None when it is too large.
-pub fn save_page(data_dir: &Path, db: &Db, place: &Place, page: Page) -> CommandResult<Option<String>> {
+pub fn save_page(data_dir: &Path, db: &Db, module_id: &str, page: Page) -> CommandResult<Option<String>> {
     let bytes = compose(&page)?;
     if !fits(&bytes) {
         return Ok(None);
     }
-    add_file(data_dir, db, place, &page.title, &page.url, bytes).map(Some)
+    add_file(data_dir, db, module_id, &page.title, &page.url, bytes).map(Some)
 }
 
-fn add_file(data_dir: &Path, db: &Db, place: &Place, title: &str, url: &str, bytes: Vec<u8>) -> CommandResult<String> {
-    let id = add_page(data_dir, db, &place.module_id, title, bytes)?;
-    references::record_page(db, &id, &place.module_id, None, url)?;
-    if let Some(folder_id) = &place.folder_id {
-        let item = FileFolderItem::Placement {
-            id: id.clone(),
-            folder_id: Some(folder_id.clone()),
-            sort_order: chrono::Utc::now().timestamp_millis(),
-        };
-        crate::file_folders::save_file_folder_item(db, item)?;
-    }
+fn add_file(data_dir: &Path, db: &Db, module_id: &str, title: &str, url: &str, bytes: Vec<u8>) -> CommandResult<String> {
+    let id = add_page(data_dir, db, module_id, title, bytes)?;
+    references::record_page(db, &id, module_id, None, url)?;
     Ok(id)
 }
 
@@ -97,31 +83,36 @@ fn bytes_of(data_dir: &Path, db: &Db, document_id: &str) -> Option<Vec<u8>> {
 
 /// The module's saved page of `url` in Files, made from a reference's copy of
 /// it when there is only that. None when the page has to be captured.
-pub fn existing_page(data_dir: &Path, db: &Db, place: &Place, url: &str) -> CommandResult<Option<String>> {
-    for id in references::saved_page_ids(db, &place.module_id, url)? {
+pub fn existing_page(data_dir: &Path, db: &Db, module_id: &str, url: &str) -> CommandResult<Option<String>> {
+    for id in references::saved_page_ids(db, module_id, url)? {
         if exists(db, &id)? {
             return Ok(Some(id));
         }
     }
-    let Some(bytes) = references::copy_at(db, &place.module_id, url)?.and_then(|copy| bytes_of(data_dir, db, &copy)) else {
+    let Some(bytes) = references::copy_at(db, module_id, url)?.and_then(|copy| bytes_of(data_dir, db, &copy)) else {
         return Ok(None);
     };
     let title = trailer(&bytes).map(|trailer| trailer.title).unwrap_or_default();
-    add_file(data_dir, db, place, &title, url, bytes).map(Some)
+    add_file(data_dir, db, module_id, &title, url, bytes).map(Some)
 }
 
 /// "Update copy" of a saved page: the new capture takes the place of the old.
 /// None when it is too large.
-pub fn update_page(data_dir: &Path, db: &Db, mut place: Place, page: Page) -> CommandResult<Option<String>> {
-    let old = references::saved_page_ids(db, &place.module_id, &page.url)?;
+pub fn update_page(data_dir: &Path, db: &Db, module_id: &str, page: Page) -> CommandResult<Option<String>> {
+    let old = references::saved_page_ids(db, module_id, &page.url)?;
     let folder = crate::file_folders::file_folder_items(db)?.into_iter().find_map(|item| match item {
         FileFolderItem::Placement { id, folder_id, .. } if old.contains(&id) => folder_id,
         _ => None,
     });
-    place.folder_id = folder.or(place.folder_id);
-    let Some(id) = save_page(data_dir, db, &place, page)? else {
+    let Some(id) = save_page(data_dir, db, module_id, page)? else {
         return Ok(None);
     };
+    // It stays in the folder it was filed in.
+    if let Some(folder_id) = folder {
+        let sort_order = chrono::Utc::now().timestamp_millis();
+        let item = FileFolderItem::Placement { id: id.clone(), folder_id: Some(folder_id), sort_order };
+        crate::file_folders::save_file_folder_item(db, item)?;
+    }
     for previous in old {
         documents::delete_page_copy(data_dir, db, previous)?;
     }
@@ -215,6 +206,18 @@ fn trailer(bytes: &[u8]) -> CommandResult<Trailer> {
         .ok_or("This file has no page details")
         .map_err(str::to_owned)
         .and_then(|json| serde_json::from_str(json).map_err(|error| error.to_string()))
+}
+
+/// "Highlight" on a saved page: marks `text` there, with no reference.
+pub fn highlight_saved_page(data_dir: &Path, db: &Db, document_id: String, text: String) -> CommandResult<()> {
+    let module_id: Option<String> = db
+        .lock()?
+        .query_row("select module_id from documents where id = ?1", [&document_id], |row| row.get(0))
+        .map_err(db_err)?;
+    let module_id = module_id.ok_or("Move this page to a module first")?;
+    let bytes = bytes_of(data_dir, db, &document_id).ok_or("This page isn't downloaded yet")?;
+    references::highlight(db, &module_id, &text, &trailer(&bytes)?.url)?;
+    Ok(())
 }
 
 /// "Reference" in the app's page viewer, from the metadata captured with the

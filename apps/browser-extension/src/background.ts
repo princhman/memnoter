@@ -86,17 +86,17 @@ async function connect() {
 async function save(request: SaveRequest): Promise<SaveResult & { pending?: Promise<string | undefined> }> {
   try {
     const { bridge } = await connect();
-    const { action, tabId, moduleId, groupId, folderId, csl, text, copyable, update } = request;
+    const { action, tabId, moduleId, groupId, csl, text, copyable, update } = request;
     const tab = await chrome.tabs.get(tabId);
     const url = tab.url ?? csl.URL ?? "";
     const title = csl.title ?? tab.title ?? "";
     if (action === "page") {
       if (!update) {
-        const documentId = await bridge.findPage({ moduleId, folderId, url });
+        const documentId = await bridge.findPage({ moduleId, url });
         if (documentId) return { title, reused: true };
       }
       const pending = later(tabId, action, () =>
-        sendPage(tabId, url, title, (copy) => bridge.addPage({ moduleId, folderId, update, csl, url, ...copy })),
+        sendPage(tabId, url, title, (copy) => bridge.addPage({ moduleId, update, csl, url, ...copy })),
       );
       return { title, copying: true, pending };
     }
@@ -117,24 +117,15 @@ async function save(request: SaveRequest): Promise<SaveResult & { pending?: Prom
 type Place = { moduleId: string; groupId?: string; name: string };
 type BubbleSave = { type: "bubble:reference" | "bubble:highlight"; text: string };
 
-/** Where the bubble saves: the app's fixed place, else the last one used. */
+/** Where the bubble saves: the module and group the popup used last. */
 async function places(bridge: Bridge) {
-  const { modules, destinations } = await bridge.modules();
+  const { modules } = await bridge.modules();
   const stored = await chrome.storage.local.get<{ moduleId?: string; groupId?: string }>(["moduleId", "groupId"]);
-  const module = (id?: string) => modules.find((each) => each.id === id);
-  const named = (moduleId: string, inner?: string) => [module(moduleId)!.name, inner].filter(Boolean).join(" / ");
-  const lastModule = module(stored.moduleId) ?? modules[0];
-  if (!lastModule) throw new Error("Create a module in Memnoter first.");
-
-  const fixed = module(destinations?.reference?.moduleId);
-  const referenceModule = fixed ?? lastModule;
-  const wantedGroup = fixed ? destinations!.reference!.groupId : stored.groupId;
-  const group = referenceModule.groups.find((each) => each.id === wantedGroup);
-  const reference: Place = { moduleId: referenceModule.id, groupId: group?.id, name: named(referenceModule.id, group?.name) };
-
-  const pageModule = module(destinations?.page?.moduleId) ?? lastModule;
-  const folder = pageModule.folders.find((each) => each.id === destinations?.page?.folderId);
-  return { reference, page: { moduleId: pageModule.id, folderId: folder?.id, name: named(pageModule.id, folder?.name) } };
+  const module = modules.find((each) => each.id === stored.moduleId) ?? modules[0];
+  if (!module) throw new Error("Create a module in Memnoter first.");
+  const group = module.groups.find((each) => each.id === stored.groupId);
+  const reference: Place = { moduleId: module.id, groupId: group?.id, name: [module.name, group?.name].filter(Boolean).join(" / ") };
+  return { reference, page: { moduleId: module.id, name: module.name } };
 }
 
 /** What the last bubble action added, so Undo and Change can take it back. */
@@ -152,12 +143,12 @@ async function bubbleSave(tabId: number, { type, text }: BubbleSave) {
     const title = csl.title ?? tab.title ?? "";
 
     if (type === "bubble:highlight") {
-      const { moduleId, folderId, name } = where.page;
-      const reply = await bridge.highlight({ moduleId, folderId, url, text });
+      const { moduleId, name } = where.page;
+      const reply = await bridge.highlight({ moduleId, url, text });
       const added: Added = reply.created ? { quoteId: reply.highlightId } : {};
       const pending = reply.documentId
         ? undefined
-        : later(tabId, "page", () => sendPage(tabId, url, title, (copy) => bridge.addPage({ moduleId, folderId, csl, url, ...copy })));
+        : later(tabId, "page", () => sendPage(tabId, url, title, (copy) => bridge.addPage({ moduleId, csl, url, ...copy })));
       bubbled.set(tabId, { added, pending });
       return { place: name, copying: !reply.documentId };
     }

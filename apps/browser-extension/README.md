@@ -8,7 +8,8 @@ the [localhost bridge](BRIDGE.md).
   only when the reference has none ("Update copy" takes a new one).
 - **Save page** puts an offline snapshot and reader copy in the module's Files.
 - **The selection bubble** on any page offers Reference and Highlight, saving
-  to the places set in the app's References settings.
+  to the module and group last used in the popup. It is off until switched on
+  in the popup's settings.
 
 ## Run it
 

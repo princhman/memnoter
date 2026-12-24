@@ -20,7 +20,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Files, CircleHelp, Layers, ListTodo, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Files, CircleHelp, Layers, Library, ListTodo, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -30,7 +30,7 @@ import { reorderSidebarSection } from "@/lib/section-reorder";
 import { SidebarSectionRow } from "./sidebar-section-row";
 import { addFilesLabel, pickPdfs } from "./add-pdf";
 import { openDesktopWindow } from "@/lib/desktop-windows";
-import { isSecondaryWindow, isTauri } from "@/lib/backend";
+import { isSecondaryWindow, isNativeHost, isTauri } from "@/lib/backend";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -233,6 +233,7 @@ const AppSidebar = () => {
     { id: "files" as const, label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     { id: "todo" as const, label: "Todo", icon: ListTodo, active: !moduleId && !!matchRoute({ to: "/todo" }) },
   ];
+  const referencesInSidebar = useSelector(appStore, state => state.references && state.referencesInSidebar) && !isNativeHost();
 
   const router = useRouter();
   const { toggleSidebar, openMobile, setOpenMobile } = useSidebar();
@@ -267,6 +268,11 @@ const AppSidebar = () => {
                 {section.id === "todo" && todoCount > 0 && <span className="ml-auto tabular-nums text-muted-foreground" aria-label={`${todoCount} due`}>{todoCount}</span>}
               </SidebarMenuButton></SectionTooltip>
             </SidebarMenuItem>)}
+            {referencesInSidebar && <SidebarMenuItem>
+              <SidebarMenuButton isActive={!!matchRoute({ to: "/references" })} render={<Link to="/references" />}>
+                <Library /><span>References</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>}
           </SidebarMenu>
         </SidebarGroup>
         <SidebarGroup>

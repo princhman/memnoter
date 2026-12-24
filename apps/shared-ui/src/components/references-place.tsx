@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BookText, ChevronRight, Download, Folder, FolderInput, FolderPlus, FolderX, Globe, Library, Pencil, Plus, Quote as QuoteIcon, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { FileRowActions } from "@/components/document-actions";
+import { DocumentActions, FileRowActions } from "@/components/document-actions";
 import { rowClass, rowFocus } from "@/components/file-row";
 import { MiddleTruncate } from "@/components/middle-truncate";
 import { NameDialog } from "@/components/name-dialog";
@@ -11,6 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { openExternalLink } from "@/lib/backend";
 import type { DocumentRecord } from "@/lib/documents";
+import { documentName } from "@/lib/pdf-state";
+import { appStore } from "@/lib/store";
+import { useSelector } from "@tanstack/react-store";
 import { createCitationFormatter } from "@/lib/references";
 import { useDocuments } from "@/lib/use-documents";
 import {
@@ -45,7 +48,10 @@ type Dialogs =
 
 const report = (error: unknown) => toast.error(error instanceof Error ? error.message : String(error));
 
-/** A module's References row in the Files view: its groups, then the ungrouped references. */
+/**
+ * A module's References row, in Files or on the References page: its groups,
+ * the ungrouped references and, when they are kept here, its saved pages.
+ */
 export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
   moduleId: string; moduleName: string; onOpenPage: (doc: DocumentRecord) => void;
 }) {
@@ -73,6 +79,8 @@ export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
   const exportBib = (fileName: string, entries: Reference[]) => void exportBibtex(fileName, entries).catch(report);
   const add = (groupId: string | null) => openDialog({ kind: "add", groupId });
   const unassigned = references.filter(reference => !reference.group_id);
+  const pagesHere = useSelector(appStore, state => state.savedPagesInReferences);
+  const pages = pagesHere ? documents.filter(doc => doc.moduleId === moduleId && doc.kind === "webpage" && !doc.referenceId) : [];
 
   const row = (reference: Reference, indent: number) => {
     const title = reference.csl.title || "Untitled";
@@ -127,6 +135,7 @@ export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
           </GroupRows>;
         })}
         {unassigned.map(reference => row(reference, 36))}
+        {pages.length > 0 && <SavedPageRows moduleId={moduleId} pages={pages} onOpenPage={onOpenPage} />}
       </ul>
       {data && !references.length && <div style={{ paddingInlineStart: "min(36px, 30%)" }}>
         <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => add(null)}><Plus />Add reference</Button>
@@ -189,6 +198,28 @@ export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
       </DialogContent>
     </Dialog>
   </div>;
+}
+
+function SavedPageRows({ moduleId, pages, onOpenPage }: { moduleId: string; pages: DocumentRecord[]; onOpenPage: (doc: DocumentRecord) => void }) {
+  const [open, setOpen] = useFold(`pages:${moduleId}`, true);
+  return <li>
+    <button type="button" aria-expanded={open} style={{ marginInlineStart: "min(16px, 30%)" }}
+      className={`${rowClass} w-[calc(100%-min(16px,30%))] select-none text-left hover:bg-accent ${rowFocus}`} onClick={() => setOpen(!open)}>
+      <Chevron open={open} />
+      <Globe className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate">Saved pages</span>
+    </button>
+    {open && <ul aria-label="Saved pages">
+      {pages.map(page => <li key={page.id} style={{ paddingInlineStart: "min(52px, 30%)" }}>
+        <DocumentActions doc={page} disabled={false} onOpen={() => onOpenPage(page)}>
+          <button type="button" className={`${rowClass} flex-1 text-left ${rowFocus}`} onClick={() => onOpenPage(page)}>
+            <Globe className="size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1"><MiddleTruncate text={documentName(page.name)} title={page.name} /></span>
+          </button>
+        </DocumentActions>
+      </li>)}
+    </ul>}
+  </li>;
 }
 
 /** A reference's quotes, under it. Each opens the page at the quoted text. */

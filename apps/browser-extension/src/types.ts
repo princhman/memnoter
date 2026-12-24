@@ -39,14 +39,6 @@ export interface Module {
   id: string;
   name: string;
   groups: Group[];
-  /** File folders of the module, for saved pages. */
-  folders: { id: string; name: string }[];
-}
-
-/** Fixed places chosen in the app's References settings; null means last used. */
-export interface Destinations {
-  reference?: { moduleId: string; groupId?: string | null } | null;
-  page?: { moduleId: string; folderId?: string | null } | null;
 }
 
 export interface Capture {
@@ -68,7 +60,6 @@ export interface SaveRequest {
   copyable: boolean;
   moduleId: string;
   groupId?: string;
-  folderId?: string;
   csl: CslItem;
   /** The selected text, kept as a quote of the reference. */
   text?: string;

@@ -13,6 +13,7 @@ import { Route as TodoRouteImport } from './routes/todo'
 import { Route as StatisticsRouteImport } from './routes/statistics'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ReviewRouteImport } from './routes/review'
+import { Route as ReferencesRouteImport } from './routes/references'
 import { Route as QuestionsRouteImport } from './routes/questions'
 import { Route as CardsRouteImport } from './routes/cards'
 import { Route as IndexRouteImport } from './routes/index'
@@ -38,6 +39,11 @@ const SettingsRoute = SettingsRouteImport.update({
 const ReviewRoute = ReviewRouteImport.update({
   id: '/review',
   path: '/review',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReferencesRoute = ReferencesRouteImport.update({
+  id: '/references',
+  path: '/references',
   getParentRoute: () => rootRouteImport,
 } as any)
 const QuestionsRoute = QuestionsRouteImport.update({
@@ -75,6 +81,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cards': typeof CardsRoute
   '/questions': typeof QuestionsRoute
+  '/references': typeof ReferencesRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
   '/statistics': typeof StatisticsRoute
@@ -87,6 +94,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/cards': typeof CardsRoute
   '/questions': typeof QuestionsRoute
+  '/references': typeof ReferencesRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
   '/statistics': typeof StatisticsRoute
@@ -100,6 +108,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/cards': typeof CardsRoute
   '/questions': typeof QuestionsRoute
+  '/references': typeof ReferencesRoute
   '/review': typeof ReviewRoute
   '/settings': typeof SettingsRoute
   '/statistics': typeof StatisticsRoute
@@ -114,6 +123,7 @@ export interface FileRouteTypes {
     | '/'
     | '/cards'
     | '/questions'
+    | '/references'
     | '/review'
     | '/settings'
     | '/statistics'
@@ -126,6 +136,7 @@ export interface FileRouteTypes {
     | '/'
     | '/cards'
     | '/questions'
+    | '/references'
     | '/review'
     | '/settings'
     | '/statistics'
@@ -138,6 +149,7 @@ export interface FileRouteTypes {
     | '/'
     | '/cards'
     | '/questions'
+    | '/references'
     | '/review'
     | '/settings'
     | '/statistics'
@@ -151,6 +163,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CardsRoute: typeof CardsRoute
   QuestionsRoute: typeof QuestionsRoute
+  ReferencesRoute: typeof ReferencesRoute
   ReviewRoute: typeof ReviewRoute
   SettingsRoute: typeof SettingsRoute
   StatisticsRoute: typeof StatisticsRoute
@@ -188,6 +201,13 @@ declare module '@tanstack/react-router' {
       path: '/review'
       fullPath: '/review'
       preLoaderRoute: typeof ReviewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/references': {
+      id: '/references'
+      path: '/references'
+      fullPath: '/references'
+      preLoaderRoute: typeof ReferencesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/questions': {
@@ -239,6 +259,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CardsRoute: CardsRoute,
   QuestionsRoute: QuestionsRoute,
+  ReferencesRoute: ReferencesRoute,
   ReviewRoute: ReviewRoute,
   SettingsRoute: SettingsRoute,
   StatisticsRoute: StatisticsRoute,

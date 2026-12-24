@@ -14,7 +14,7 @@ import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions, FileRowActions } from "@/components/document-actions";
 import { FileCreateMenuItems } from "@/components/file-create-menu";
 import { MiddleTruncate } from "./middle-truncate";
-import { rowClass, rowFocus } from "./file-row";
+import { rowClass, rowFocus, useFileRowHover } from "./file-row";
 import { ReferencesPlace } from "./references-place";
 import { useReferences } from "@/lib/references/library";
 import { useSelector } from "@tanstack/react-store";
@@ -262,7 +262,11 @@ export function FileBrowser({
   listClassName, compact = false, canCreate = true, references = false,
 }: FileBrowserProps) {
   const referencesEnabled = useSelector(appStore, state => state.references);
-  const showReferences = references && referencesEnabled;
+  const referencesInSidebar = useSelector(appStore, state => state.referencesInSidebar);
+  const savedPagesInReferences = useSelector(appStore, state => state.savedPagesInReferences);
+  const showReferences = references && referencesEnabled && !referencesInSidebar;
+  // Saved pages listed under References leave the Files view.
+  const hidePages = references && referencesEnabled && savedPagesInReferences;
   const { data: library } = useReferences(moduleId ?? "", showReferences && !!moduleId);
   const native = isNativeHost();
   const canChangeOwner = useDocumentOwnershipMoves();
@@ -270,7 +274,8 @@ export function FileBrowser({
   const { data: modules = [] } = useModules();
   // Across all modules the References rows are content; in one, its references.
   const hasReferences = showReferences && (moduleId ? !!library?.references.length : modules.length > 0);
-  const docs = moduleId ? allDocs.filter(doc => doc.moduleId === moduleId) : allDocs;
+  const listed = hidePages ? allDocs.filter(doc => doc.kind !== "webpage" || !doc.moduleId) : allDocs;
+  const docs = moduleId ? listed.filter(doc => doc.moduleId === moduleId) : listed;
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
   });
@@ -328,47 +333,8 @@ export function FileBrowser({
   const filesIn = (parent: string | null, scope?: string | null) =>
     (docsByParent.get(parent) ?? []).filter(doc => doc.moduleId === scope);
   const client = useQueryClient();
-  const hoverBoundary = useRef<HTMLDivElement>(null);
-  const hoveredRow = useRef<HTMLElement | null>(null);
   const draggingPointer = useRef(false);
-  const clearRowHover = useCallback(() => {
-    // Clear every row: React may reuse a DOM node while its file changes after a drop.
-    hoverBoundary.current?.querySelectorAll("[data-file-hovered]").forEach(row => row.removeAttribute("data-file-hovered"));
-    hoveredRow.current?.removeAttribute("data-file-hovered");
-    hoveredRow.current = null;
-  }, []);
-  useEffect(() => {
-    const updateHover = (event: PointerEvent) => {
-      if (event.pointerType === "touch" || draggingPointer.current) {
-        clearRowHover();
-        return;
-      }
-      // Pointer capture during a drag keeps event.target on the picked-up row.
-      const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-file-hover-row]");
-      const next = row && hoverBoundary.current?.contains(row) ? row : null;
-      if (next === hoveredRow.current) return;
-      clearRowHover();
-      next?.setAttribute("data-file-hovered", "");
-      hoveredRow.current = next;
-    };
-    // Tabbing away should not leave a second row and its actions highlighted.
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Tab") clearRowHover();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("pointermove", updateHover, true);
-    window.addEventListener("scroll", clearRowHover, true);
-    window.addEventListener("pointercancel", clearRowHover, true);
-    window.addEventListener("blur", clearRowHover);
-    return () => {
-      clearRowHover();
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("pointermove", updateHover, true);
-      window.removeEventListener("scroll", clearRowHover, true);
-      window.removeEventListener("pointercancel", clearRowHover, true);
-      window.removeEventListener("blur", clearRowHover);
-    };
-  }, [clearRowHover]);
+  const { boundary: hoverBoundary, clear: clearRowHover } = useFileRowHover(draggingPointer);
   const [dragged, setDragged] = useState<FileFolderSource>();
   const [draggedFolderScope, setDraggedFolderScope] = useState<string | null>();
   const [draggedDocuments, setDraggedDocuments] = useState<FileFolderSource[]>([]);

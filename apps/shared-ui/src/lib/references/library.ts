@@ -51,6 +51,8 @@ export const deleteQuote = (id: string) => write<null>("delete_reference_quote",
 /** "Reference" on a saved page: the whole page, or `text` as a quote of it. */
 export const referenceFromSavedPage = (documentId: string, text: string) =>
   write<{ reference_id: string; title: string; quote_id: string | null }>("reference_from_saved_page", { documentId, text });
+export const highlightSavedPage = (documentId: string, text: string) =>
+  write<null>("highlight_saved_page", { documentId, text });
 
 /** Saves the references as a .bib file the reader chooses a place for. */
 export async function exportBibtex(name: string, references: Reference[]) {

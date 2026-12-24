@@ -1,5 +1,5 @@
 // Client for the desktop app's localhost bridge. The contract is BRIDGE.md.
-import type { Added, CslItem, Destinations, Group, Module } from "./types.ts";
+import type { Added, CslItem, Group, Module } from "./types.ts";
 
 export const PORTS = [47113, 47114, 47115, 47116, 47117];
 export const MAX_PAGE_BYTES = 50 * 1024 * 1024;
@@ -90,7 +90,7 @@ export class Bridge {
   }
 
   async modules() {
-    return this.request<{ modules: Module[]; destinations: Destinations | null }>("/v1/modules");
+    return this.request<{ modules: Module[] }>("/v1/modules");
   }
 
   /** "Reference". The page's copy follows with `copyReference` unless `hasCopy`. */
@@ -106,17 +106,17 @@ export class Bridge {
   }
 
   /** The saved page Files already holds for `url`, so it needn't be captured. */
-  async findPage(place: { moduleId: string; folderId?: string; url: string }) {
+  async findPage(place: { moduleId: string; url: string }) {
     return (await this.post<{ documentId: string | null }>("/v1/pages/find", place)).documentId;
   }
 
   /** "Save page": a file, with no reference. */
-  async addPage(page: { moduleId: string; folderId?: string; update?: boolean; csl: CslItem; url: string } & PageCopy) {
+  async addPage(page: { moduleId: string; update?: boolean; csl: CslItem; url: string } & PageCopy) {
     return (await this.post<{ documentId: string }>("/v1/pages", page)).documentId;
   }
 
   /** `documentId` is null while the page is not saved yet. */
-  highlight(highlight: { moduleId: string; folderId?: string; url: string; text: string }) {
+  highlight(highlight: { moduleId: string; url: string; text: string }) {
     return this.post<{ highlightId: string; created: boolean; documentId: string | null }>("/v1/highlights", highlight);
   }
 

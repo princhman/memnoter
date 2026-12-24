@@ -1,5 +1,5 @@
-// On every web page: a small bubble by a selection, with Reference and
-// Highlight. It lives in a closed shadow root, so the page can't style or
+// On every web page, when switched on in the popup: a small bubble by a
+// selection, with Reference and Highlight. It lives in a closed shadow root, so the page can't style or
 // press it.
 import type { CopyStatus } from "../types.ts";
 
@@ -157,7 +157,18 @@ function editable(node: Node | null) {
 
 let ready: { at: number; answer: Promise<{ ready: boolean; hint?: string }> } | undefined;
 
+/** The popup's switch; off until the person turns it on. */
+let enabled = false;
+const settled = chrome.storage.local.get<{ bubble?: boolean }>("bubble").then((stored) => void (enabled = !!stored.bubble));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.bubble) return;
+  enabled = !!changes.bubble.newValue;
+  if (!enabled) hide();
+});
+
 async function offer() {
+  await settled;
+  if (!enabled) return;
   const selection = getSelection();
   const text = selection?.toString().trim();
   const field = document.activeElement?.matches("input, textarea, select") ?? false;

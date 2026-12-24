@@ -14,7 +14,7 @@ let starting: Promise<void> = Promise.resolve();
 
 /** Tells the app whether to answer the extension. */
 function apply(): Promise<void> {
-  const args = { enabled: appStore.state.references, destinations: appStore.state.referenceDestinations };
+  const args = { enabled: appStore.state.references };
   const next = JSON.stringify(args);
   if (next !== applied) {
     applied = next;

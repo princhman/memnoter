@@ -12,17 +12,16 @@ export const MODULES = [
   {
     id: "m1",
     name: "Machine Learning",
-    folders: [{ id: "f1", name: "Papers" }],
     groups: [
       { id: "g1", name: "Transformers" },
       { id: "g2", name: "Attention", parentId: "g1" },
       { id: "g3", name: "Optimisation" },
     ],
   },
-  { id: "m2", name: "Modern History", groups: [], folders: [] },
+  { id: "m2", name: "Modern History", groups: [] },
 ];
 
-export function createMockBridge({ token = "dev-token", out, referencesEnabled = true, destinations = null } = {}) {
+export function createMockBridge({ token = "dev-token", out, referencesEnabled = true } = {}) {
   const references = [];
   const pages = [];
   let written = 0;
@@ -38,7 +37,7 @@ export function createMockBridge({ token = "dev-token", out, referencesEnabled =
     const route = `${request.method} ${request.url}`;
     if (route === "GET /v1/status") return send(200, { app: "memnoter", version: "0.0.0-mock", referencesEnabled });
     if (!referencesEnabled) return fail(403, "references_disabled");
-    if (route === "GET /v1/modules") return send(200, { modules: MODULES, destinations });
+    if (route === "GET /v1/modules") return send(200, { modules: MODULES });
 
     const chunks = [];
     let size = 0;
