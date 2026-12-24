@@ -22,7 +22,7 @@ mod sync_credentials;
 mod development_data;
 #[cfg(target_os = "macos")]
 mod drawing;
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 mod recording;
 #[derive(Default)]
 struct ExitGate(AtomicBool);
@@ -44,7 +44,7 @@ fn confirm_restart(window: tauri::WebviewWindow) -> Result<(), String> {
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
     app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
-    #[cfg(target_os = "macos")]
+    #[cfg(desktop)]
     recording::shutdown(app);
     app.state::<agents::Agents>().stop_all();
     app.restart();
@@ -207,7 +207,7 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(3600));
                 }
             });
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::start(app.handle(), core.clone());
             Ok(())
         })
@@ -218,27 +218,29 @@ pub fn run() {
             drawing::drawing_committed,
             #[cfg(target_os = "macos")]
             menu::set_editor_history,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_status,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_configure,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_download,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_cancel_download,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_delete_model,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_wav,
+            #[cfg(desktop)]
             recording::recording_start,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_stop,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_cut,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_take_saved,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_progress,
-            #[cfg(target_os = "macos")]
+            #[cfg(desktop)]
             recording::recording_retry,
             windows::open_window,
             windows::show_main_settings,
@@ -302,7 +304,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
-                #[cfg(target_os = "macos")]
+                #[cfg(desktop)]
                 recording::shutdown(app);
                 app.state::<agents::Agents>().stop_all();
             }

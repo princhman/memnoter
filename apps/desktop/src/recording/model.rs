@@ -4,7 +4,6 @@ use super::store::{Transcriber, Word};
 use super::voices::Turn;
 use sha2::Digest;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 use transcribe_cpp::{RunOptions, Session};
 
 pub struct Spec {
@@ -43,16 +42,30 @@ impl Spec {
         self.path(dir).is_file()
     }
 
+    fn url(&self) -> String {
+        format!("https://huggingface.co/handy-computer/{}/resolve/{}/{}", self.repo, self.revision, self.file)
+    }
+
     /// curl ships with macOS and resumes a partial file on retry.
-    pub fn fetch(&self, dir: &Path) -> Result<Child, String> {
+    #[cfg(target_os = "macos")]
+    pub fn fetch(&self, dir: &Path) -> Result<Fetch, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        Command::new("/usr/bin/curl")
+        std::process::Command::new("/usr/bin/curl")
             .args(["--fail", "--location", "--silent", "--show-error", "--continue-at", "-", "--output"])
             .arg(self.partial(dir))
-            .arg(format!("https://huggingface.co/handy-computer/{}/resolve/{}/{}", self.repo, self.revision, self.file))
+            .arg(self.url())
             .stderr(std::process::Stdio::piped())
             .spawn()
+            .map(Fetch)
             .map_err(|e| e.to_string())
+    }
+
+    /// Downloads in the app, since a PC may have no curl. A partial file is
+    /// continued on retry.
+    #[cfg(not(target_os = "macos"))]
+    pub fn fetch(&self, dir: &Path) -> Result<Fetch, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        Ok(Fetch::start(self.url(), self.partial(dir)))
     }
 
     /// Moves a finished download into place if it is the pinned file.
@@ -68,6 +81,79 @@ impl Spec {
     }
 }
 
+/// A download in progress.
+#[cfg(target_os = "macos")]
+pub struct Fetch(std::process::Child);
+
+#[cfg(target_os = "macos")]
+impl Fetch {
+    /// `None` while still downloading, then whether it succeeded.
+    pub fn finished(&mut self) -> Result<Option<bool>, String> {
+        self.0.try_wait().map(|status| status.map(|status| status.success())).map_err(|e| e.to_string())
+    }
+
+    /// Returns once nothing more will be written.
+    pub fn cancel(mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct Fetch {
+    /// Held around every write, so cancelling cannot overlap one.
+    cancelled: std::sync::Arc<std::sync::Mutex<bool>>,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Fetch {
+    fn start(url: String, partial: PathBuf) -> Self {
+        let cancelled = std::sync::Arc::default();
+        let thread = {
+            let cancelled = std::sync::Arc::clone(&cancelled);
+            std::thread::spawn(move || download(&url, &partial, &cancelled).inspect_err(|e| eprintln!("Downloading {url}: {e}")))
+        };
+        Self { cancelled, thread: Some(thread) }
+    }
+
+    pub fn finished(&mut self) -> Result<Option<bool>, String> {
+        if self.thread.as_ref().is_some_and(|thread| !thread.is_finished()) {
+            return Ok(None);
+        }
+        Ok(Some(self.thread.take().is_some_and(|thread| thread.join().is_ok_and(|result| result.is_ok()))))
+    }
+
+    /// Returns once nothing more will be written.
+    pub fn cancel(self) {
+        *self.cancelled.lock().unwrap() = true;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn download(url: &str, partial: &Path, cancelled: &std::sync::Mutex<bool>) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let text = |e: &dyn std::fmt::Display| e.to_string();
+    let have = std::fs::metadata(partial).map_or(0, |m| m.len());
+    let mut request = ureq::get(url);
+    if have > 0 {
+        request = request.header("Range", format!("bytes={have}-"));
+    }
+    let response = request.call().map_err(|e| text(&e))?;
+    let resumed = response.status() == 206;
+    let mut body = response.into_body().into_reader();
+    let mut file = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(partial).map_err(|e| text(&e))?;
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let read = body.read(&mut buffer).map_err(|e| text(&e))?;
+        let cancelled = cancelled.lock().unwrap();
+        if *cancelled || read == 0 {
+            return Ok(());
+        }
+        file.write_all(&buffer[..read]).map_err(|e| text(&e))?;
+    }
+}
+
 pub struct Loaded {
     pub id: &'static str,
     session: Session,
@@ -77,6 +163,7 @@ pub struct Loaded {
 
 impl Loaded {
     pub fn open(spec: &'static Spec, dir: &Path) -> Result<Self, String> {
+        supported()?;
         let model = transcribe_cpp::Model::load(spec.path(dir)).map_err(|e| e.to_string())?;
         let timestamps = model.capabilities().map_err(|e| e.to_string())?.max_timestamp_kind;
         let session = model.session().map_err(|e| e.to_string())?;
@@ -110,9 +197,24 @@ impl Transcriber for Loaded {
     }
 }
 
+/// The Windows and Linux builds use instructions from 2013 on; without them
+/// the model would take the app down.
+pub fn supported() -> Result<(), String> {
+    #[cfg(all(target_arch = "x86_64", not(target_os = "macos")))]
+    if !(std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("fma")
+        && std::arch::is_x86_feature_detected!("f16c")
+        && std::arch::is_x86_feature_detected!("bmi2"))
+    {
+        return Err("This computer's processor is too old to transcribe. Recordings are still saved.".into());
+    }
+    Ok(())
+}
+
 /// Who spoke when. The model is loaded for each recording: it runs once, and
 /// the memory is better free. `None` if `stop` asked to give way.
 pub fn turns(model: &Path, pcm: &[i16], stop: &dyn Fn() -> bool) -> Result<Option<Vec<Turn>>, String> {
+    supported()?;
     let began = std::time::Instant::now();
     let model = transcribe_cpp::Model::load(model).map_err(|e| e.to_string())?;
     let mut session = model.diarize_session().map_err(|e| e.to_string())?;

@@ -1,10 +1,14 @@
-//! Lecture recording (macOS): commands for the interface and the worker that
+//! Lecture recording on desktop: commands for the interface and the worker that
 //! files recordings and transcribes them in the background.
+mod awake;
 mod capture;
+#[cfg(not(target_os = "macos"))]
+mod codec;
 mod model;
 mod store;
 mod voices;
 
+use awake::Awake;
 use memnoter_core::Core;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -35,7 +39,7 @@ struct Recording {
 #[derive(Default)]
 struct Download {
     model: Option<&'static str>,
-    child: Option<std::process::Child>,
+    child: Option<model::Fetch>,
     error: Option<(&'static str, String)>,
 }
 
@@ -111,7 +115,8 @@ impl Recorder {
             downloaded: spec.downloaded(&dir),
             downloading: download.model == Some(spec.id),
             received: std::fs::metadata(spec.partial(&dir)).map_or(0, |m| m.len()),
-            error: download.error.as_ref().filter(|(id, _)| *id == spec.id).map(|(_, error)| error.clone()),
+            error: model::supported().err()
+                .or_else(|| download.error.as_ref().filter(|(id, _)| *id == spec.id).map(|(_, error)| error.clone())),
         };
         let models = model::MODELS.iter().map(state).collect();
         let voices = state(&model::VOICES);
@@ -159,8 +164,8 @@ impl Recorder {
         if spec.downloaded(&dir) || download.model == Some(spec.id) {
             return Ok(());
         }
-        if let Some(mut child) = download.child.take() {
-            let _ = child.kill();
+        if let Some(child) = download.child.take() {
+            child.cancel();
         }
         // A partial file of the full size only needs checking.
         let complete = std::fs::metadata(spec.partial(&dir)).is_ok_and(|m| m.len() == spec.size);
@@ -175,11 +180,11 @@ impl Recorder {
                     return;
                 }
                 let Some(child) = download.child.as_mut() else { break Ok(()) };
-                match child.try_wait() {
+                match child.finished() {
                     Ok(None) => {}
-                    Ok(Some(status)) if status.success() => break Ok(()),
-                    Ok(Some(_)) => break Err("The download stopped. Check the connection and try again.".into()),
-                    Err(error) => break Err(error.to_string()),
+                    Ok(Some(true)) => break Ok(()),
+                    Ok(Some(false)) => break Err("The download stopped. Check the connection and try again.".into()),
+                    Err(error) => break Err(error),
                 }
                 drop(download);
                 std::thread::sleep(Duration::from_millis(300));
@@ -198,9 +203,8 @@ impl Recorder {
 
     fn cancel_download(&self) {
         let mut download = self.download.lock().unwrap();
-        if let Some(mut child) = download.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = download.child.take() {
+            child.cancel();
         }
         download.model = None;
     }
@@ -347,30 +351,12 @@ impl Recorder {
     }
 }
 
-/// Holds off App Nap and idle system sleep until dropped.
-pub(crate) struct Awake(objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>);
-
-impl Awake {
-    fn new(reason: &str) -> Self {
-        Self(objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-            objc2_foundation::NSActivityOptions::UserInitiated,
-            &objc2_foundation::NSString::from_str(reason),
-        ))
-    }
-}
-
-impl Drop for Awake {
-    fn drop(&mut self) {
-        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0) };
-    }
-}
-
 /// Quitting closes the audio file cleanly; the next launch files it.
 pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(recorder) = app.try_state::<Arc<Recorder>>() {
         recorder.stop();
         store::release_guards(recorder.core.data_dir());
-        // Otherwise curl outlives the app and a retry writes the same file.
+        // Otherwise a download outlives the app and a retry writes the same file.
         recorder.cancel_download();
     }
 }
@@ -450,6 +436,19 @@ pub fn recording_delete_model(recorder: tauri::State<'_, Arc<Recorder>>, model: 
         }
     }
     Ok(recorder.status())
+}
+
+/// A recording decoded for a webview without an AAC decoder.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub async fn recording_wav(recorder: tauri::State<'_, Arc<Recorder>>, document_id: String) -> Result<tauri::ipc::Response, String> {
+    let core = recorder.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let audio = memnoter_core::recording_audio(core.data_dir(), &core.db, &document_id)?.ok_or("The audio is not on this computer yet")?;
+        Ok(tauri::ipc::Response::new(codec::wav(&codec::decode(&audio.path)?)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

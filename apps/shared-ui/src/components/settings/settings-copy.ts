@@ -15,7 +15,7 @@ const syncActions = "Sign in Sign out Email Send code Send new code Forgot your 
 
 export const settingsCopy = {
   lecture: setting("lecture", "Lecture recording",
-    "Record lectures from a note and transcribe them on this Mac.", "audio transcript transcription microphone speech model"),
+    "Record lectures from a note and transcribe them on this computer.", "audio transcript transcription microphone speech model"),
   agentChat: setting("agent-chat", "Agent chat", "Chat with Claude Code or Codex about your notes, cards and files, using your own login. What the agent reads is sent to Anthropic or OpenAI.", "AI assistant ACP"),
   agentDefault: setting("agent-default", "Agent", undefined, "default Claude Codex"),
   agentApproval: setting("agent-approval", "Ask before changes", "When the agent needs your approval.", "approval permission delete"),

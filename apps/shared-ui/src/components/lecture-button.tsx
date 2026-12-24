@@ -6,7 +6,12 @@ import { ToolButton } from "@/components/ui/tool-button";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { useActiveEditor } from "@/lib/active-editor-context";
+import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { canRecordLectures, clock, lectureCommand, openRecording, useLectureStatus } from "@/lib/lecture";
+
+const microphoneHelp = IS_MAC ? "Check System Settings, Privacy & Security, Microphone."
+  : IS_WINDOWS ? "Check Settings, Privacy & security, Microphone."
+  : "Check the input device and its volume in your sound settings.";
 
 const fail = (error: unknown) => toast.error("Lecture recording", { description: String(error instanceof Error ? error.message : error) });
 
@@ -16,19 +21,19 @@ export function LectureButton({ notePage }: { notePage: boolean }) {
   const navigate = useNavigate();
   const silent = status?.active?.silent ?? false;
   useEffect(() => {
-    if (silent) toast.warning("No sound from the microphone", { id: "lecture-silent", description: "Check System Settings, Privacy & Security, Microphone." });
+    if (silent) toast.warning("No sound from the microphone", { id: "lecture-silent", description: microphoneHelp });
     else toast.dismiss("lecture-silent");
   }, [silent]);
   const unwritten = status?.active?.unwritten ?? false;
   useEffect(() => {
-    if (unwritten) toast.error("The recording is not being saved", { id: "lecture-unwritten", duration: Infinity, description: "Free some space on this Mac. What was recorded before is kept." });
+    if (unwritten) toast.error("The recording is not being saved", { id: "lecture-unwritten", duration: Infinity, description: "Free some space on this computer. What was recorded before is kept." });
     else toast.dismiss("lecture-unwritten");
   }, [unwritten]);
   const unsaved = JSON.stringify(status?.unsaved ?? []);
   useEffect(() => {
     const shown = (JSON.parse(unsaved) as { id: string; name: string }[]).map(({ id, name }) =>
       toast.error(`“${name}” could not be saved`, {
-        id: `lecture-unsaved-${id}`, duration: Infinity, description: "The audio is still on this Mac. Free some space, then retry.",
+        id: `lecture-unsaved-${id}`, duration: Infinity, description: "The audio is still on this computer. Free some space, then retry.",
         action: { label: "Retry", onClick: event => {
           // Stays up until the recording is in Files.
           event.preventDefault();

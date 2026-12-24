@@ -1,4 +1,5 @@
 //! Microphone capture on its own thread, so it outlives any window.
+use super::awake::Awake;
 use super::store::{Writer, RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,7 +22,7 @@ pub struct Meter {
 const STALLED: Duration = Duration::from_secs(3);
 
 /// Averages input frames down to 16 kHz mono.
-struct Resampler {
+pub(super) struct Resampler {
     step: f64,
     position: f64,
     sum: f32,
@@ -29,11 +30,11 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new(rate: u32) -> Self {
+    pub(super) fn new(rate: u32) -> Self {
         Self { step: RATE as f64 / rate as f64, position: 0.0, sum: 0.0, count: 0 }
     }
 
-    fn push(&mut self, input: &[f32], out: &mut Vec<i16>) {
+    pub(super) fn push(&mut self, input: &[f32], out: &mut Vec<i16>) {
         for &sample in input {
             self.sum += sample;
             self.count += 1;
@@ -62,9 +63,44 @@ fn mono<T: Copy>(data: &[T], channels: usize, convert: impl Fn(T) -> f32, send: 
     let _ = send.send(frames.collect());
 }
 
+#[cfg(not(target_os = "linux"))]
+fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, cpal::Error> {
+    device.default_input_config()
+}
+
+/// ALSA's own default can be an unusual rate or layout that the sound server
+/// only pretends to have, so ask for an ordinary one.
+#[cfg(target_os = "linux")]
+fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, cpal::Error> {
+    use cpal::SampleFormat::{F32, I16, I32};
+    let configs: Vec<_> = device.supported_input_configs()?.collect();
+    let ordinary = [48_000, 44_100, 32_000, 16_000].into_iter().find_map(|rate| {
+        [1, 2].into_iter().find_map(|channels| {
+            [F32, I16, I32].into_iter().find_map(|format| {
+                configs.iter()
+                    .filter(|c| c.channels() == channels && c.sample_format() == format)
+                    .find_map(|c| c.try_with_sample_rate(rate))
+            })
+        })
+    });
+    match ordinary {
+        Some(config) => Ok(config),
+        None => device.default_input_config(),
+    }
+}
+
+fn explain(error: cpal::Error) -> String {
+    let message = error.to_string();
+    // Windows reports a privacy setting as "access denied".
+    if cfg!(windows) && (message.contains("0x80070005") || message.contains("-2147024891")) {
+        return "Windows is not letting Memnoter use the microphone. Open Settings, Privacy & security, Microphone, and turn on access for desktop apps.".into();
+    }
+    message
+}
+
 fn open_input() -> Result<Input, String> {
     let device = cpal::default_host().default_input_device().ok_or("No microphone was found")?;
-    let config = device.default_input_config().map_err(|e| e.to_string())?;
+    let config = input_config(&device).map_err(explain)?;
     let (channels, rate) = (config.channels() as usize, config.sample_rate());
     let (send, frames) = channel();
     let failed = Arc::new(AtomicBool::new(false));
@@ -78,27 +114,30 @@ fn open_input() -> Result<Input, String> {
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(config.into(), move |data: &[f32], _: &_| mono(data, channels, |s| s, &send), on_error, None),
         cpal::SampleFormat::I16 => device.build_input_stream(config.into(), move |data: &[i16], _: &_| mono(data, channels, |s| s as f32 / 32768.0, &send), on_error, None),
+        #[cfg(not(target_os = "macos"))]
+        cpal::SampleFormat::I32 => device.build_input_stream(config.into(), move |data: &[i32], _: &_| mono(data, channels, |s| s as f32 / 2_147_483_648.0, &send), on_error, None),
         format => return Err(format!("Unsupported microphone format {format}")),
     }
-    .map_err(|e| e.to_string())?;
-    stream.play().map_err(|e| e.to_string())?;
+    .map_err(explain)?;
+    stream.play().map_err(explain)?;
     Ok(Input { _stream: stream, frames, failed, rate })
 }
 
-/// Debug builds can record a 16 kHz mono WAV file in real time instead of the
-/// microphone, so the feature can be tried without recording a room.
-#[cfg(debug_assertions)]
+/// Debug and Windows smoke builds can record a 16 kHz mono WAV file in real
+/// time instead of the microphone, so the feature can be tried without
+/// recording a room, or on a runner that has no microphone.
+#[cfg(any(debug_assertions, feature = "windows-smoke"))]
 fn file_input() -> Option<std::path::PathBuf> {
     std::env::var_os("MEMNOTER_RECORD_FILE").map(Into::into)
 }
-#[cfg(not(debug_assertions))]
+#[cfg(not(any(debug_assertions, feature = "windows-smoke")))]
 fn file_input() -> Option<std::path::PathBuf> {
     None
 }
 
 fn play_file(path: std::path::PathBuf, writer: &mut Writer, meter: &Meter) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let samples: Vec<i16> = bytes.get(44..).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let samples: Vec<i16> = bytes.get(44..).unwrap_or_default().as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect();
     let mut blocks = samples.chunks(RATE / 10).cycle();
     let begun = std::time::Instant::now();
     while !meter.stop.load(Ordering::SeqCst) {
@@ -116,11 +155,7 @@ fn play_file(path: std::path::PathBuf, writer: &mut Writer, meter: &Meter) -> Re
 /// Records until stopped. `started` reports whether the input could be opened.
 pub fn run(mut writer: Writer, meter: Arc<Meter>, started: Sender<Result<(), String>>) {
     // Holds off App Nap and idle sleep for the length of the recording.
-    let process = objc2_foundation::NSProcessInfo::processInfo();
-    let activity = process.beginActivityWithOptions_reason(
-        objc2_foundation::NSActivityOptions::UserInitiated,
-        &objc2_foundation::NSString::from_str("Recording a lecture"),
-    );
+    let _awake = Awake::new("Recording a lecture");
     if let Some(path) = file_input() {
         let _ = started.send(Ok(()));
         if let Err(error) = play_file(path, &mut writer, &meter) {
@@ -129,7 +164,6 @@ pub fn run(mut writer: Writer, meter: Arc<Meter>, started: Sender<Result<(), Str
     } else {
         record(&mut writer, &meter, started);
     }
-    unsafe { process.endActivity(&activity) };
 }
 
 fn record(writer: &mut Writer, meter: &Meter, started: Sender<Result<(), String>>) {

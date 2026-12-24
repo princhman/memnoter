@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { TranscriptLines } from "@/components/recording-transcript";
 import { canFilter, showEverything, skippedRanges, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
-import { call, fileUrl, isNativeHost } from "@/lib/backend";
+import { call, fileUrl, isNativeHost, isTauri } from "@/lib/backend";
+import { IS_IOS, IS_MAC } from "@/lib/platform";
 import { documentDisplayName } from "@/lib/document-kinds";
 import { queryClient } from "@/lib/query-client";
 import { useDocuments } from "@/lib/use-documents";
@@ -14,7 +15,13 @@ import { canRecordLectures, clock, lectureCommand, useLectureStatus, useRecordin
 import type { DocumentRecord } from "@/lib/documents";
 import { cn } from "@/lib/utils";
 
-async function readRecording(contentId: string) {
+/** A desktop webview may lack an AAC decoder, as Linux often does, so the app
+ * decodes the audio for it. */
+const needsDecoding = () => !IS_MAC && !IS_IOS && isTauri()
+  && !document.createElement("audio").canPlayType('audio/mp4; codecs="mp4a.40.2"');
+
+async function readRecording(documentId: string, contentId: string) {
+  if (needsDecoding()) return new Blob([await call<ArrayBuffer>("recording_wav", { documentId })], { type: "audio/wav" });
   const path = await call<string>("resolve_card_image", { fileId: contentId });
   const response = await fetch(fileUrl(path));
   if (!response.ok) throw new Error("The audio could not be read");
@@ -81,7 +88,7 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
     let mounted = true;
     let created: string | undefined;
     setFailed(false);
-    void readRecording(doc.contentId ?? doc.id).then(blob => {
+    void readRecording(doc.id, doc.contentId ?? doc.id).then(blob => {
       if (!mounted) return;
       setUrl(created = URL.createObjectURL(blob));
     }).catch(() => { if (mounted) setFailed(true); });

@@ -1,0 +1,69 @@
+name: Windows lecture recording
+
+# Installs the packaged Windows app and records, transcribes, separates, plays
+# and deletes a lecture in it, from a file of synthetic speech.
+on:
+  workflow_dispatch:
+  # Until this file is on main, it can only be started by a push.
+  push:
+    branches:
+      - feat/lecture-recording
+  pull_request:
+    paths:
+      - .github/workflows/windows-lecture.yml
+      - apps/desktop/src/recording/**
+      - apps/desktop/Cargo.toml
+      - apps/shared-ui/tests/windows/lecture-*
+
+concurrency:
+  group: windows-lecture-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      # A release build with its own name and data folder.
+      - run: pnpm tauri build --bundles nsis --features windows-smoke --config apps/shared-ui/tests/windows/lecture-smoke.conf.json
+      # A clean PC has no Visual C++ runtime; this runner does, so check instead.
+      - name: Check for Visual C++ runtime imports
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $imports = & $dumpbin.FullName /dependents target/release/memnoter.exe
+          $imports
+          if ($imports -match 'msvcp|vcruntime') { throw 'The app needs the Visual C++ runtime' }
+      - name: Install
+        shell: pwsh
+        run: |
+          $installer = Get-Item "target/release/bundle/nsis/Memnoter Lecture Smoke_*-setup.exe"
+          $setup = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "The installer failed with $($setup.ExitCode)" }
+      - name: Make the speech
+        shell: powershell
+        run: apps/shared-ui/tests/windows/lecture-speech.ps1 -Path "$env:RUNNER_TEMP\speech.wav"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/models
+          key: lecture-models-${{ hashFiles('apps/desktop/src/recording/model.rs') }}
+      - name: Record a lecture in the installed app
+        shell: pwsh
+        run: node apps/shared-ui/tests/windows/lecture-smoke.mjs "$env:LOCALAPPDATA\Memnoter Lecture Smoke\memnoter.exe" "$env:RUNNER_TEMP\speech.wav" "$env:RUNNER_TEMP\windows-lecture" "$env:RUNNER_TEMP\models"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-lecture
+          path: ${{ runner.temp }}/windows-lecture

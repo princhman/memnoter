@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -201,6 +202,7 @@ impl Drop for Writer {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn afconvert(args: &[&str], input: &Path, output: &Path) -> Result<(), String> {
     let result = Command::new("/usr/bin/afconvert").args(args).arg(input).arg(output).output().map_err(text)?;
     if result.status.success() {
@@ -210,6 +212,7 @@ fn afconvert(args: &[&str], input: &Path, output: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn read_wav_samples(path: &Path) -> Result<Vec<u8>, String> {
     let bytes = fs::read(path).map_err(text)?;
     let mut at = 12;
@@ -223,11 +226,31 @@ fn read_wav_samples(path: &Path) -> Result<Vec<u8>, String> {
     Err("The audio could not be decoded".into())
 }
 
-fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+/// The captured samples, ready to encode.
+fn captured(dir: &Path) -> Result<Vec<u8>, String> {
     let mut pcm = fs::read(dir.join("audio.pcm")).map_err(text)?;
     // A crash can cut a sample in half; an empty file cannot be encoded.
     pcm.truncate(pcm.len() & !1);
     pcm.resize(pcm.len().max(RATE), 0);
+    Ok(pcm)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+    let m4a = dir.join("audio.m4a");
+    super::codec::encode(&captured(dir)?, &m4a)?;
+    fs::read(m4a).map_err(text)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn decode(path: &Path, dir: &Path) -> Result<Vec<u8>, String> {
+    fs::create_dir_all(dir).map_err(text)?;
+    super::codec::decode(path)
+}
+
+#[cfg(target_os = "macos")]
+fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+    let pcm = captured(dir)?;
     let wav = dir.join("audio.wav");
     let size = pcm.len() as u32;
     let mut header = Vec::with_capacity(44);
@@ -255,6 +278,7 @@ fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     fs::read(m4a).map_err(text)
 }
 
+#[cfg(target_os = "macos")]
 /// Decodes stored audio to 16 kHz mono samples, using `dir` as scratch space.
 fn decode(path: &Path, dir: &Path) -> Result<Vec<u8>, String> {
     fs::create_dir_all(dir).map_err(text)?;
@@ -336,7 +360,7 @@ fn advance(core: &Core, dir: &Path, id: &str, live: bool, model: &mut dyn Transc
         file.seek(SeekFrom::Start(progress.offset as u64 * 2)).map_err(text)?;
         let mut bytes = Vec::new();
         file.take(size as u64 * 2).read_to_end(&mut bytes).map_err(text)?;
-        let pcm: Vec<f32> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        let pcm: Vec<f32> = samples(&bytes).into_iter().map(|s| s as f32 / 32768.0).collect();
         let end = if pcm.len() == size && (live || left > size) { cut(&pcm, size) } else { pcm.len() };
         // Models invent words for silence.
         if energy(&pcm[..end]) > 1e-7 {
@@ -563,7 +587,7 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
 }
 
 fn samples(bytes: &[u8]) -> Vec<i16> {
-    bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    bytes.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect()
 }
 
 /// Who spoke when in the samples, or `None` if it gave way to other work.
@@ -992,13 +1016,14 @@ mod tests {
         let (core, root, id) = setup();
         drop(record(&root, &Live::default(), &id, 12));
         // Stands in for a full disk: the audio cannot be written for encoding.
-        fs::create_dir(root.join(&id).join("audio.wav")).unwrap();
+        let scratch = if cfg!(target_os = "macos") { "audio.wav" } else { "audio.m4a" };
+        fs::create_dir(root.join(&id).join(scratch)).unwrap();
         let mut failed = HashSet::new();
         step(&core, &root, &Live::default(), None, &mut failed).unwrap();
         assert_eq!(unsaved(&root, &failed).iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["Lecture"]);
         assert!(!has_work(&root, &failed));
         // Retrying saves it.
-        fs::remove_dir(root.join(&id).join("audio.wav")).unwrap();
+        fs::remove_dir(root.join(&id).join(scratch)).unwrap();
         failed.clear();
         step(&core, &root, &Live::default(), None, &mut failed).unwrap();
         assert_eq!(documents(&core).len(), 1);

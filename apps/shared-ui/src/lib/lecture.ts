@@ -7,11 +7,11 @@ import { documentDisplayName } from "./document-kinds";
 import { listDocuments, type DocumentRecord } from "./documents";
 import { openPdfDestination } from "./pdf-destinations";
 import { call, isTauri, listen } from "./backend";
-import { IS_MAC } from "./platform";
+import { IS_IOS } from "./platform";
 import { queryClient } from "./query-client";
 
-/** Recording lectures is a Mac desktop feature for now. */
-export const canRecordLectures = () => IS_MAC && isTauri();
+/** The desktop apps record here; iPhone and iPad have their own recorder. */
+export const canRecordLectures = () => !IS_IOS && isTauri();
 
 export type LectureModel = {
   id: string; name: string; size: number;
