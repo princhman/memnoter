@@ -1,5 +1,5 @@
 // Saving runs here so that closing the popup does not cut it short.
-import { Bridge, BridgeError } from "./bridge.ts";
+import { Bridge, BridgeError, type PageCopy } from "./bridge.ts";
 import type { ContentApi } from "./content.ts";
 import type { Capture, SaveRequest, SaveResult } from "./types.ts";
 
@@ -37,41 +37,48 @@ async function capturePage(tabId: number, maxResourceBytes: number): Promise<Cap
   return { snapshotHtml, readerHtml, byline: sizes.byline, missing: sizes.missing };
 }
 
-async function save(request: SaveRequest): Promise<SaveResult> {
-  const result: SaveResult = { reference: request.reference };
-  const { token, port } = await chrome.storage.local.get<{ token?: string; port?: number }>(["token", "port"]);
-  let bridge: Bridge;
-  try {
-    ({ bridge } = await Bridge.connect(token ?? "", port));
-    result.reference ??= await bridge.addReference(request.moduleId, request.groupId, request.csl);
-  } catch (error) {
-    return { ...result, error: (error as Error).message };
+/** Sends the page's copy, leaving out ever smaller files until it fits the bridge's limit. */
+async function sendPage<T>(tabId: number, title: string, send: (copy: PageCopy) => Promise<T>) {
+  for (const max of [10 * MB, MB, 100 * 1024]) {
+    const { snapshotHtml, readerHtml, byline, missing } = await capturePage(tabId, max);
+    try {
+      return { reply: await send({ snapshotHtml, readerHtml, byline, title }), missing };
+    } catch (error) {
+      if (!(error instanceof BridgeError && error.code === "payload_too_large") || max === 100 * 1024) throw error;
+    }
   }
-  if (!request.withPage) return result;
+  throw new BridgeError("payload_too_large");
+}
+
+async function save(request: SaveRequest): Promise<SaveResult> {
+  const { token, port } = await chrome.storage.local.get<{ token?: string; port?: number }>(["token", "port"]);
   try {
-    const tab = await chrome.tabs.get(request.tabId);
-    // Leave out ever smaller files until the page fits the bridge's limit.
-    for (const max of [10 * MB, MB, 100 * 1024]) {
-      const page = await capturePage(request.tabId, max);
+    const { bridge } = await Bridge.connect(token ?? "", port);
+    const { action, tabId, moduleId, groupId, csl, text, copyable } = request;
+    const tab = await chrome.tabs.get(tabId);
+    const url = tab.url ?? csl.URL ?? "";
+    const title = csl.title ?? tab.title ?? "";
+    if (action === "page") {
+      const { missing } = await sendPage(tabId, title, (copy) => bridge.addPage({ moduleId, csl, url, ...copy }));
+      return { missing };
+    }
+    const reference = { moduleId, groupId, csl, url, text };
+    let noCopy = "This page can't be copied.";
+    if (copyable) {
       try {
-        await bridge.addPage({
-          referenceId: result.reference.id,
-          snapshotHtml: page.snapshotHtml,
-          readerHtml: page.readerHtml,
-          byline: page.byline,
-          title: request.csl.title ?? tab.title ?? "",
-          url: tab.url ?? request.csl.URL ?? "",
-        });
-        result.missing = page.missing;
-        return result;
+        const { reply, missing } = await sendPage(tabId, title, (copy) => bridge.addReference({ ...reference, ...copy }));
+        return { citationKey: reply.citationKey, quoted: !!reply.quoteId, missing };
       } catch (error) {
-        if (!(error instanceof BridgeError && error.code === "payload_too_large") || max === 100 * 1024) throw error;
+        // The bridge's own refusals stand; a page that can't be copied is still referenced.
+        if (error instanceof BridgeError && error.code !== "payload_too_large") throw error;
+        noCopy = (error as Error).message;
       }
     }
+    const reply = await bridge.addReference(reference);
+    return { citationKey: reply.citationKey, quoted: !!reply.quoteId, noCopy };
   } catch (error) {
-    result.pageError = (error as Error).message;
+    return { error: (error as Error).message };
   }
-  return result;
 }
 
 async function fetchResource(url: string) {

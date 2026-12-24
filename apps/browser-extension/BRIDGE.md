@@ -55,33 +55,59 @@ Answered even when references are off.
 `groups` are the module's reference groups in display order. `parentId` is
 absent or null for a top-level group.
 
-### `POST /v1/references`
-
-```json
-{ "moduleId": "...", "groupId": "g2", "csl": { "type": "article-journal", "title": "..." } }
-```
-
-`groupId` is optional. `csl` is one CSL-JSON item. Its `id` is only a
-placeholder (DOI or URL); the app assigns its own. Reply:
-
-```json
-{ "id": "...", "citationKey": "vaswani2017" }
-```
-
-### `POST /v1/pages`
+### `POST /v1/references` ("Reference")
 
 ```json
 {
-  "referenceId": "...",
+  "moduleId": "...",
+  "groupId": "g2",
+  "csl": { "type": "article-journal", "title": "..." },
+  "url": "https://...",
+  "text": "The selected text,\none line per paragraph.",
   "snapshotHtml": "<!DOCTYPE html>...",
   "readerHtml": "<div>...</div>",
   "byline": "Ada Lovelace",
-  "title": "...",
-  "url": "https://..."
+  "title": "..."
 }
 ```
 
-The whole request body is at most 50 MiB (52,428,800 bytes). Reply: `{}`.
+The app creates or updates the module's reference for this work: the one with
+the same DOI, else the same `csl.URL` when the two don't name different DOIs.
+`csl.id` is only a placeholder; the app assigns its own. An update moves the
+reference to `groupId` when given and fills fields it lacks, keeping the ones it
+has.
+
+`text`, when present, is kept as a quote of the reference, with a text fragment
+(`#:~:text=`) added to `url`. The same text twice makes one quote.
+
+`snapshotHtml`, `readerHtml`, `byline` and `title` are the reference's local
+copy of the page; it replaces the previous one and is not listed in Files. They
+are left out when the page can't be copied, as with a PDF. Reply:
+
+```json
+{ "referenceId": "...", "citationKey": "vaswani2017", "quoteId": "..." }
+```
+
+`quoteId` is null without `text`.
+
+### `POST /v1/pages` ("Save page")
+
+Saves the page as a file in the module's Files and makes no reference. The app
+keeps `csl` with the file, so it can be referenced later.
+
+```json
+{
+  "moduleId": "...",
+  "csl": { "type": "webpage", "title": "..." },
+  "url": "https://...",
+  "snapshotHtml": "<!DOCTYPE html>...",
+  "readerHtml": "<div>...</div>",
+  "byline": "Ada Lovelace",
+  "title": "..."
+}
+```
+
+A request body is at most 50 MiB (52,428,800 bytes). Reply: `{}`.
 
 - `snapshotHtml` is one self-contained document: no scripts, event handlers or
   iframes; images, CSS and fonts as data URLs; a Content-Security-Policy that
@@ -105,7 +131,7 @@ execution or app privileges (for example a sandboxed iframe without
 | 400 | `bad_request` | Body is not what this document describes. |
 | 401 | `unauthorized` | Token missing or wrong. |
 | 403 | `references_disabled` | References are off; every endpoint except status. |
-| 404 | `not_found` | Unknown module, group, reference or path. |
+| 404 | `not_found` | Unknown module, group or path. |
 | 413 | `payload_too_large` | Body over the limit. |
 
 The extension shows its own wording for each code, and "Memnoter isn't

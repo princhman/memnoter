@@ -317,12 +317,34 @@ fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Failure> {
     serde_json::from_slice(body).map_err(|error| bad(error.to_string()))
 }
 
+fn check_module(core: &Core, module_id: &str) -> Result<(), Failure> {
+    if !module_rows(core)?.iter().any(|module| module["id"] == module_id) {
+        return Err(not_found("That module no longer exists"));
+    }
+    Ok(())
+}
+
+fn too_large() -> Failure {
+    fail(413, "payload_too_large", "The saved page is over 50 MB")
+}
+
+/// "Reference": the page's copy is optional, its parts come together.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewReference {
     module_id: String,
     group_id: Option<String>,
     csl: Value,
+    #[serde(default)]
+    text: String,
+    url: String,
+    snapshot_html: Option<String>,
+    #[serde(default)]
+    reader_html: String,
+    #[serde(default)]
+    byline: String,
+    #[serde(default)]
+    title: String,
 }
 
 fn reference(core: &Core, body: &[u8]) -> Result<Value, Failure> {
@@ -330,41 +352,50 @@ fn reference(core: &Core, body: &[u8]) -> Result<Value, Failure> {
     if !new.csl["type"].is_string() {
         return Err(bad("csl must be a CSL-JSON item"));
     }
-    if !module_rows(core)?.iter().any(|module| module["id"] == new.module_id.as_str()) {
-        return Err(not_found("That module no longer exists"));
-    }
+    check_module(core, &new.module_id)?;
     if let Some(group_id) = &new.group_id {
         if !groups(core, &new.module_id)?.iter().any(|group| group["id"] == group_id.as_str()) {
             return Err(not_found("That group no longer exists"));
         }
     }
-    let created = run(
-        core,
-        "create_references",
-        json!({ "moduleId": new.module_id, "groupId": new.group_id, "entries": [{ "csl": new.csl }] }),
-    )?;
-    Ok(json!({ "id": created[0]["id"], "citationKey": created[0]["citation_key"] }))
+    let page = new.snapshot_html.map(|snapshot_html| saved_pages::Page {
+        snapshot_html,
+        reader_html: new.reader_html,
+        byline: new.byline,
+        title: new.title,
+        url: new.url.clone(),
+        csl: Some(new.csl.clone()),
+    });
+    let citing = saved_pages::Citing {
+        module_id: new.module_id,
+        group_id: new.group_id,
+        csl: new.csl,
+        text: new.text,
+        url: new.url,
+        page,
+    };
+    let done = saved_pages::reference_page(core.data_dir(), &core.db, citing)
+        .map_err(bad)?
+        .ok_or_else(too_large)?;
+    Ok(json!({ "referenceId": done.reference_id, "citationKey": done.citation_key,
+        "quoteId": done.quote_id }))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewPage {
-    reference_id: String,
+    module_id: String,
     #[serde(flatten)]
     page: saved_pages::Page,
 }
 
 fn page(core: &Core, body: &[u8]) -> Result<Value, Failure> {
     let new: NewPage = parse(body)?;
-    match saved_pages::save_page(core.data_dir(), &core.db, &new.reference_id, new.page)
+    check_module(core, &new.module_id)?;
+    saved_pages::save_page(core.data_dir(), &core.db, new.module_id, new.page)
         .map_err(bad)?
-    {
-        saved_pages::SavedPage::Saved(_) => Ok(json!({})),
-        saved_pages::SavedPage::NoReference => Err(not_found("That reference no longer exists")),
-        saved_pages::SavedPage::TooLarge => {
-            Err(fail(413, "payload_too_large", "The saved page is over 50 MB"))
-        }
-    }
+        .ok_or_else(too_large)?;
+    Ok(json!({}))
 }
 
 #[cfg(test)]
@@ -439,24 +470,50 @@ mod tests {
             413
         );
 
-        // Saving a reference and its page links the two.
+        // "Save page" makes a file and no reference.
         run(&core, "create_module", json!({ "name": "Memory" })).ok().unwrap();
         let module = module_rows(&core).ok().unwrap()[0]["id"].as_str().unwrap().to_owned();
-        let new = json!({ "moduleId": module, "csl": { "type": "webpage", "title": "Spacing" } });
-        let (status, reply) = send(port, "POST /v1/references", &ok, &new.to_string());
-        assert_eq!(status, 200, "{reply}");
-        let library = run(&core, "references", json!({ "moduleId": module })).ok().unwrap();
-        let id = library["references"][0]["id"].as_str().unwrap();
-        let page = json!({ "referenceId": id, "snapshotHtml": "<!DOCTYPE html><p>-->x</p>",
-            "readerHtml": "<p>x</p>", "byline": "", "title": "Spacing: a/b", "url": "https://x.test/" });
+        let csl = json!({ "type": "webpage", "title": "Spacing", "URL": "https://x.test/" });
+        let page = json!({ "moduleId": module, "snapshotHtml": "<!DOCTYPE html><p>-->x</p>",
+            "readerHtml": "<p>x</p>", "byline": "", "title": "Spacing: a/b", "url": "https://x.test/",
+            "csl": csl });
         let (status, reply) = send(port, "POST /v1/pages", &ok, &page.to_string());
         assert_eq!(status, 200, "{reply}");
-        assert_eq!(changes.load(Ordering::SeqCst), 2);
-        let documents = run(&core, "list_documents", json!({})).ok().unwrap();
-        assert_eq!(documents[0]["kind"], "webpage");
-        assert_eq!(documents[0]["name"], "Spacing a b.html");
-        let library = run(&core, "references", json!({ "moduleId": module })).ok().unwrap();
-        assert_eq!(library["references"][0]["saved_page_file_id"], documents[0]["id"]);
+        let documents = || run(&core, "list_documents", json!({})).ok().unwrap();
+        let library = || run(&core, "references", json!({ "moduleId": module })).ok().unwrap();
+        assert_eq!(documents()[0]["kind"], "webpage");
+        assert_eq!(documents()[0]["name"], "Spacing a b.html");
+        assert_eq!(documents()[0]["referenceId"], Value::Null);
+        assert_eq!(library()["references"], json!([]));
+
+        // "Reference" keeps its own copy, replaced when referenced again.
+        let mut new = page.clone();
+        new["text"] = json!("x");
+        for _ in 0..2 {
+            let (status, reply) = send(port, "POST /v1/references", &ok, &new.to_string());
+            assert_eq!(status, 200, "{reply}");
+        }
+        assert_eq!(library()["references"].as_array().unwrap().len(), 1);
+        assert_eq!(library()["quotes"].as_array().unwrap().len(), 1);
+        let id = library()["references"][0]["id"].clone();
+        let copies = || {
+            documents().as_array().unwrap().iter().filter(|doc| doc["referenceId"] == id).count()
+        };
+        assert_eq!(copies(), 1);
+        assert_eq!(documents().as_array().unwrap().len(), 2);
+
+        // Referencing the saved file in the app lands on the same reference.
+        let saved = documents().as_array().unwrap().iter()
+            .find(|doc| doc["referenceId"].is_null()).unwrap()["id"].clone();
+        run(&core, "reference_from_saved_page", json!({ "documentId": saved, "text": "y" }))
+            .ok()
+            .unwrap();
+        assert_eq!(library()["references"].as_array().unwrap().len(), 1);
+        assert_eq!(library()["quotes"].as_array().unwrap().len(), 2);
+        assert_eq!(documents().as_array().unwrap().len(), 2);
+        run(&core, "delete_reference", json!({ "id": id })).ok().unwrap();
+        assert_eq!(documents().as_array().unwrap().len(), 1);
+        assert_eq!(changes.load(Ordering::SeqCst), 3);
 
         // Off: only status answers. A regenerated token retires the old one.
         bridge.shared.enabled.store(false, Ordering::SeqCst);

@@ -96,7 +96,7 @@ after(async () => {
   await Promise.all([rm(profile, { recursive: true }), ...[cdn, site, mock.server].map((server) => server.close())]);
 });
 
-test("saves a reference with its page, and the snapshot renders offline", async () => {
+test("references and saves a page separately, and the snapshot renders offline", async () => {
   assert.ok(port, "no bridge port is free");
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
   const id = new URL(worker.url()).host;
@@ -104,27 +104,36 @@ test("saves a reference with its page, and the snapshot renders offline", async 
   await article.goto(pageUrl);
   const tabId = await worker.evaluate(async (url) => (await chrome.tabs.query({ url: "http://127.0.0.1/*" })).find((tab) => tab.url === url).id, pageUrl);
 
+  await article.locator(".styled").selectText();
   const popup = await context.newPage();
   const errors = [];
   popup.on("pageerror", (error) => errors.push(error.message));
   await popup.goto(`chrome-extension://${id}/popup.html?tabId=${tabId}`);
   await popup.fill("#token", "secret");
   await popup.click("text=Connect");
-  await popup.locator('[name="title"]').waitFor();
+  await popup.locator("#reference:enabled").waitFor();
+  assert.equal(await popup.textContent("#summary"), "Spacing works, Ebbinghaus");
+  await popup.click("#edit");
   assert.equal(await popup.inputValue('[name="title"]'), "Spacing works");
   assert.equal(await popup.inputValue('[name="author"]'), "Ebbinghaus, Hermann");
   await popup.fill('[name="volume"]', "7");
   await popup.selectOption("#group", "g2");
+  assert.match(await popup.textContent("#quote"), /^Spacing reviews over days/);
+  await popup.click("#reference");
+  await popup.locator("#result", { hasText: "Added the selection to ebbinghaus1885 in Machine Learning." }).waitFor();
   await popup.click("#save-page");
-  await popup.locator("#result", { hasText: "Added ebbinghaus1885 and its page to Machine Learning." }).waitFor().catch(async (error) => {
+  await popup.locator("#result", { hasText: "Saved the page to Files in Machine Learning." }).waitFor().catch(async (error) => {
     console.log("RESULT", await popup.textContent("#result"));
     throw error;
   });
   assert.deepEqual(errors, []);
   assert.equal(mock.references[0].groupId, "g2");
   assert.equal(mock.references[0].csl.volume, "7");
+  assert.match(mock.references[0].text, /^Spacing reviews over days/);
+  assert.match(mock.references[0].snapshotHtml, /Spacing works/);
 
-  const [{ snapshotHtml, readerHtml, title, url }] = mock.pages;
+  const [{ snapshotHtml, readerHtml, title, url, csl }] = mock.pages;
+  assert.equal(csl.volume, "7");
   assert.equal(title, "Spacing works");
   assert.equal(url, pageUrl);
   assert.doesNotMatch(snapshotHtml, /<script|<iframe|<noscript|\sonload=|\sonclick=|javascript:|hunter2|steal\(/i);

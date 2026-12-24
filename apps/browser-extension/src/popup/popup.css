@@ -37,7 +37,7 @@
 [hidden] { display: none !important; }
 
 body {
-  width: 400px;
+  width: 340px;
   margin: 0;
   padding: 0 12px;
   background: var(--background);
@@ -48,7 +48,8 @@ body {
 header { display: flex; align-items: center; justify-content: space-between; padding: 10px 0 8px; }
 h1 { margin: 0; font: 600 15px "DM Sans Variable", sans-serif; }
 p { margin: 0; }
-form { display: flex; flex-direction: column; gap: 8px; }
+form, #details, .actions { display: flex; flex-direction: column; gap: 8px; }
+#citation { padding-bottom: 12px; }
 #pairing, .notice { padding-bottom: 12px; }
 label { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; font-weight: 500; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -78,9 +79,12 @@ button.icon svg { display: block; width: 16px; height: 16px; fill: none; stroke:
 
 .notice { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 
-/* The actions stay in reach while the fields scroll. */
-footer { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; margin: 0 -12px; padding: 10px 12px 12px; border-top: 1px solid var(--border); background: var(--background); }
-.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.actions { align-items: stretch; margin-top: 4px; }
+h2 { margin: 0 0 3px; font: inherit; font-weight: 500; }
+blockquote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin: 0; padding: 6px 9px; border-radius: 0.625rem; background: var(--muted); color: var(--muted-foreground); white-space: pre-line; overflow-wrap: anywhere; }
+.summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.summary p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary button { flex: none; height: 26px; padding: 0 8px; }
 .result { overflow-wrap: anywhere; }
 .result.error { color: var(--destructive); }
-.result button { height: 26px; margin-left: 6px; }
+#pairing .actions { align-items: flex-end; }

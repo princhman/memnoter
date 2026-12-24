@@ -17,7 +17,9 @@ export type Reference = {
   updated_at: number;
 };
 export type ReferenceGroup = { id: string; module_id: string; name: string; created_at: number; updated_at: number };
-export type ReferenceLibrary = { groups: ReferenceGroup[]; references: Reference[] };
+/** Text selected on a web page; `url` opens the page at it. */
+export type Quote = { id: string; module_id: string; reference_id: string; text: string; url: string; created_at: number; updated_at: number };
+export type ReferenceLibrary = { groups: ReferenceGroup[]; references: Reference[]; quotes: Quote[] };
 export type NewReference = { csl: CslItem; citationKey?: string; savedPageFileId?: string };
 
 // Under the documents key, so sync and other windows refresh it with Files.
@@ -41,6 +43,11 @@ export const createReferenceGroup = (moduleId: string, name: string) =>
   write<ReferenceGroup>("create_reference_group", { moduleId, name });
 export const renameReferenceGroup = (id: string, name: string) => write<null>("rename_reference_group", { id, name });
 export const deleteReferenceGroup = (id: string) => write<null>("delete_reference_group", { id });
+
+export const deleteQuote = (id: string) => write<null>("delete_reference_quote", { id });
+/** "Reference" on a saved page: the whole page, or `text` as a quote of it. */
+export const referenceFromSavedPage = (documentId: string, text: string) =>
+  write<{ reference_id: string; citation_key: string; quote_id: string | null }>("reference_from_saved_page", { documentId, text });
 
 /** Saves the references as a .bib file the reader chooses a place for. */
 export async function exportBibtex(name: string, references: Reference[]) {

@@ -1,8 +1,9 @@
 # Memnoter browser extension
 
-Manifest V3, for Chrome, Edge and Brave. Saves a page's citation (CSL-JSON)
-and, optionally, an offline snapshot and reader copy into the desktop app
-through the [localhost bridge](BRIDGE.md).
+Manifest V3, for Chrome, Edge and Brave. Two actions, through the
+[localhost bridge](BRIDGE.md) into the desktop app. "Reference" adds the page to
+a module's references, with a local copy and any selected text as a quote.
+"Save page" puts an offline snapshot and reader copy in the module's Files.
 
 ## Run it
 

@@ -1,7 +1,7 @@
 import { Bridge, BridgeError } from "../bridge.ts";
 import type { ContentApi } from "../content.ts";
 import { enrich } from "../extract/crossref.ts";
-import type { CslItem, Module, Reference, SaveRequest, SaveResult } from "../types.ts";
+import type { CslItem, Module, SaveAction, SaveRequest, SaveResult } from "../types.ts";
 import { formValues, fromValues } from "./fields.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -9,7 +9,7 @@ const form = $<HTMLFormElement>("citation");
 const pairing = $<HTMLFormElement>("pairing");
 const moduleSelect = $<HTMLSelectElement>("module");
 const groupSelect = $<HTMLSelectElement>("group");
-const saveButton = $<HTMLButtonElement>("save");
+const referenceButton = $<HTMLButtonElement>("reference");
 const pageButton = $<HTMLButtonElement>("save-page");
 
 let tabId: number | undefined;
@@ -18,6 +18,7 @@ let modules: Module[] = [];
 let connected = false;
 let saving = false;
 let pageSavable = false;
+let selection = "";
 
 function notice(text?: string) {
   $("notice").hidden = !text;
@@ -26,8 +27,23 @@ function notice(text?: string) {
 
 function updateButtons() {
   const ready = connected && !saving && moduleSelect.value !== "";
-  saveButton.disabled = !ready;
+  referenceButton.disabled = !ready;
   pageButton.disabled = !ready || !pageSavable;
+}
+
+/** What is being saved, in one line. */
+function updateSummary() {
+  const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value.trim();
+  const authors = value("author").split("\n").map((line) => line.split(",")[0].trim()).filter(Boolean);
+  const byline = authors.length > 2 ? `${authors[0]} et al.` : authors.join(" and ");
+  $("summary").textContent = [value("title"), byline].filter(Boolean).join(", ");
+  $("summary").title = $("summary").textContent!;
+}
+
+function showDetails(show: boolean) {
+  $("details").hidden = !show;
+  $("edit").textContent = show ? "Hide details" : "Edit details";
+  $("edit").setAttribute("aria-expanded", String(show));
 }
 
 function fillGroups(selected?: string) {
@@ -94,10 +110,14 @@ async function readTab() {
       func: () => ({
         extraction: (globalThis as unknown as { __memnoter: ContentApi }).__memnoter.extract(),
         type: document.contentType,
+        selection: getSelection()?.toString().trim() ?? "",
       }),
     });
     extraction = injection.result!.extraction;
     pageSavable = /html/.test(injection.result!.type);
+    selection = injection.result!.selection;
+    $("quote").textContent = selection;
+    $("selection").hidden = !selection;
   } catch {
     // PDF viewers and the extension store refuse scripts.
     extraction = { csl: { type: "webpage", title: tab.title, URL: tab.url } };
@@ -111,67 +131,62 @@ async function readTab() {
     field.value = value;
   }
   pageButton.title = pageSavable ? "" : "Only web pages can be saved, not PDFs or browser pages.";
+  updateSummary();
   form.hidden = !pairing.hidden;
+  updateButtons();
 }
 
 function show(result: SaveResult, request: SaveRequest) {
   const output = $("result");
   const name = modules.find((module) => module.id === request.moduleId)?.name ?? "Memnoter";
-  let text = result.error ?? "";
-  if (result.reference) {
-    const key = result.reference.citationKey;
-    if (result.pageError) text = `Added ${key} to ${name}, but not the page: ${result.pageError}`;
-    else if (request.withPage) {
-      const missing = result.missing ? ` ${result.missing} ${result.missing === 1 ? "file" : "files"} could not be included.` : "";
-      text = `Added ${key} and its page to ${name}.${missing}`;
-    } else text = `Added ${key} to ${name}.`;
-  }
-  output.textContent = text;
-  output.classList.toggle("error", !!(result.error || result.pageError));
+  const missing = result.missing ? ` ${result.missing} ${result.missing === 1 ? "file" : "files"} could not be included.` : "";
+  const copy = result.noCopy ? ` No local copy: ${result.noCopy}` : missing;
+  output.textContent = result.error
+    ?? (request.action === "page" ? `Saved the page to Files in ${name}.${missing}`
+      : `${result.quoted ? "Added the selection to" : "Referenced"} ${result.citationKey} in ${name}.${copy}`);
+  output.classList.toggle("error", !!result.error);
   output.hidden = false;
-  if (result.pageError && result.reference) {
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "outline";
-    retry.textContent = "Retry page";
-    retry.onclick = () => void save(true, result.reference);
-    output.append(retry);
-  }
 }
 
-async function save(withPage: boolean, reference?: Reference) {
-  if (saving || tabId === undefined || !form.reportValidity()) return;
+async function save(action: SaveAction) {
+  if (saving || tabId === undefined) return;
+  if (!form.checkValidity()) {
+    showDetails(true);
+    form.reportValidity();
+    return;
+  }
   saving = true;
   updateButtons();
   const output = $("result");
   output.hidden = false;
   output.classList.remove("error");
-  output.textContent = withPage ? "Saving the page..." : "Saving...";
+  output.textContent = "Saving...";
   const values = Object.fromEntries(new FormData(form)) as Record<string, string>;
   const request: SaveRequest = {
     type: "save",
+    action,
     tabId,
+    copyable: pageSavable,
     moduleId: moduleSelect.value,
     groupId: groupSelect.value || undefined,
     csl: fromValues(original, values),
-    withPage,
-    reference,
+    text: action === "reference" ? selection || undefined : undefined,
   };
   await chrome.storage.local.set({ moduleId: request.moduleId, groupId: request.groupId ?? "" });
   try {
     show(await chrome.runtime.sendMessage(request), request);
   } catch (error) {
-    show({ error: (error as Error).message, reference }, request);
+    show({ error: (error as Error).message }, request);
   }
   saving = false;
   updateButtons();
 }
 
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  void save(false);
-});
-pageButton.addEventListener("click", () => void save(true));
+form.addEventListener("submit", (event) => event.preventDefault());
+form.addEventListener("input", updateSummary);
+referenceButton.addEventListener("click", () => void save("reference"));
+pageButton.addEventListener("click", () => void save("page"));
+$("edit").addEventListener("click", () => showDetails($("details").hidden === true));
 moduleSelect.addEventListener("change", () => {
   fillGroups();
   updateButtons();

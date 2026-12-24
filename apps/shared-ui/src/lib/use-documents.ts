@@ -14,9 +14,11 @@ export function useDocumentOwnershipMoves() {
     retry: false,
   }).data === true;
 }
-export function useDocuments(moduleId?: string) {
+/** The documents Files lists; `pageCopies` adds the references' own pages. */
+export function useDocuments(moduleId?: string, pageCopies = false) {
   // Saved pages are part of References: nothing of it shows while that is off.
   const references = useSelector(appStore, state => state.references);
-  const select = useCallback((docs: DocumentRecord[]) => references ? docs : docs.filter(doc => doc.kind !== "webpage"), [references]);
+  const select = useCallback((docs: DocumentRecord[]) => docs.filter(doc =>
+    (references || doc.kind !== "webpage") && (pageCopies || !doc.referenceId)), [references, pageCopies]);
   return useQuery({ queryKey: moduleId === undefined ? documentsKey : [...documentsKey, moduleId], queryFn: () => listDocuments({ moduleId }), select });
 }

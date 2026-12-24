@@ -6,7 +6,7 @@ import { EditorState } from "@tiptap/pm/state";
 import { prosemirrorJSONToYDoc, yDocToProsemirrorJSON } from "@tiptap/y-tiptap";
 import { noteSchema } from "../src/lib/editor-schema.ts";
 import { hasUnknownContent } from "../src/lib/schema-compatibility.ts";
-import { bibliographyContent, citationContent, citationRuns, parseCiteHref, refreshCitations } from "../src/lib/citations.ts";
+import { bibliographyContent, citationContent, citationRuns, parseCiteHref, quoteContent, refreshCitations } from "../src/lib/citations.ts";
 
 const schema = noteSchema();
 const reference = (id, family, year) => ({ id, csl: { type: "book", title: `${family} on things`,
@@ -79,4 +79,14 @@ test("a numbered style renumbers citations and the bibliography when one is cite
   assert.equal(refreshCitations(EditorState.create({ doc: renumbered }), library, "ieee"), null);
 
   assert.deepEqual(citationRuns(refreshedIn(renumbered, "apa")).map(run => run.content), ["(Hinton, 2015)", "(Vaswani, 2017, p. 3)"]);
+});
+
+test("an inserted quote is an ordinary blockquote and citation, which released builds keep", () => {
+  const content = quoteContent(schema.topNodeType.createAndFill(), library, "v", "First line.\nSecond line.", "3");
+  const doc = schema.nodeFromJSON({ type: "doc", content });
+  doc.check();
+  assert.deepEqual(doc.content.content.map(node => node.type.name), ["blockquote", "paragraph"]);
+  assert.equal(doc.child(0).childCount, 2);
+  assert.equal(citationRuns(doc)[0].content, "(Vaswani, 2017, p. 3)");
+  assert.equal(hasUnknownContent(prosemirrorJSONToYDoc(schema, doc.toJSON(), "default").getXmlFragment("default"), schema), false);
 });

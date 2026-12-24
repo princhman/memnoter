@@ -51,27 +51,26 @@ export function createMockBridge({ token = "dev-token", out, referencesEnabled =
     } catch {
       return fail(400, "bad_request");
     }
-    if (route === "POST /v1/references") {
+    if (route === "POST /v1/references" || route === "POST /v1/pages") {
       const module = MODULES.find((item) => item.id === body.moduleId);
       if (!module || (body.groupId && !module.groups.some((group) => group.id === body.groupId))) return fail(404, "not_found");
       if (!body.csl?.type) return fail(400, "bad_request");
+      if (out && body.snapshotHtml) {
+        const name = `${out}/page-${references.length + pages.length + 1}`;
+        await mkdir(out, { recursive: true });
+        await writeFile(`${name}-snapshot.html`, body.snapshotHtml);
+        await writeFile(`${name}-reader.html`, body.readerHtml);
+      }
+      if (route === "POST /v1/pages") {
+        pages.push(body);
+        console.log(`page for ${body.moduleId}: ${(size / 1024).toFixed(0)} KB from ${body.url}`);
+        return send(200, {});
+      }
       const family = body.csl.author?.[0]?.family ?? body.csl.author?.[0]?.literal ?? "ref";
       const citationKey = `${family.normalize("NFKD").replace(/[^a-z]/gi, "").toLowerCase()}${body.csl.issued?.["date-parts"][0][0] ?? ""}`;
-      const reference = { id: `r${references.length + 1}`, citationKey };
-      references.push({ ...reference, ...body });
-      console.log(`reference ${reference.id} ${citationKey}: ${body.csl.title}`);
-      return send(200, reference);
-    }
-    if (route === "POST /v1/pages") {
-      if (!references.some((item) => item.id === body.referenceId)) return fail(404, "not_found");
-      pages.push(body);
-      if (out) {
-        await mkdir(out, { recursive: true });
-        await writeFile(`${out}/${body.referenceId}-snapshot.html`, body.snapshotHtml);
-        await writeFile(`${out}/${body.referenceId}-reader.html`, body.readerHtml);
-      }
-      console.log(`page for ${body.referenceId}: ${(size / 1024).toFixed(0)} KB from ${body.url}`);
-      return send(200, {});
+      references.push(body);
+      console.log(`reference ${citationKey}: ${body.csl.title}${body.text ? `, quoting "${body.text}"` : ""}`);
+      return send(200, { referenceId: `r${references.length}`, citationKey, quoteId: body.text ? `q${references.length}` : null });
     }
     return fail(404, "not_found");
   });

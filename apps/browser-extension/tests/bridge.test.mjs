@@ -25,20 +25,21 @@ before(async () => {
 });
 after(() => [other, mock.server, off.server].forEach((server) => server.close()));
 
-test("finds the app past a taken port, saves a reference and its page", async () => {
+test("finds the app past a taken port, saves a reference and a page", async () => {
   const { bridge, status } = await Bridge.connect("secret", undefined, ports);
   assert.equal(bridge.port, ports[1]);
   assert.equal(status.referencesEnabled, true);
   assert.equal((await bridge.modules())[0].groups[1].parentId, "g1");
   const csl = { type: "book", title: "T", author: [{ family: "Norman" }], issued: { "date-parts": [[2013]] } };
-  const reference = await bridge.addReference("m1", "g1", csl);
+  const url = "https://a.example";
+  const copy = { snapshotHtml: "<p>", readerHtml: "", byline: "", title: "T" };
+  const reference = await bridge.addReference({ moduleId: "m1", groupId: "g1", csl, url, text: "Said", ...copy });
   assert.equal(reference.citationKey, "norman2013");
-  await bridge.addPage({ referenceId: reference.id, snapshotHtml: "<p>", readerHtml: "", byline: "", title: "T", url: "https://a.example" });
-  assert.equal(mock.pages.length, 1);
-  await assert.rejects(bridge.addReference("gone", undefined, csl), { code: "not_found" });
-  await assert.rejects(bridge.addPage({ referenceId: reference.id, snapshotHtml: "x".repeat(MAX_PAGE_BYTES), readerHtml: "", byline: "", title: "", url: "" }), {
-    code: "payload_too_large",
-  });
+  assert.ok(reference.quoteId);
+  await bridge.addPage({ moduleId: "m1", csl, url, ...copy });
+  assert.deepEqual([mock.references.length, mock.pages.length], [1, 1]);
+  await assert.rejects(bridge.addReference({ moduleId: "gone", csl, url }), { code: "not_found" });
+  await assert.rejects(bridge.addPage({ moduleId: "m1", csl, url, ...copy, snapshotHtml: "x".repeat(MAX_PAGE_BYTES) }), { code: "payload_too_large" });
 });
 
 test("says which of not running, wrong token and references off it is", async () => {

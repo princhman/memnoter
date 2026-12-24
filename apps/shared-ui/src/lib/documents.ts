@@ -14,6 +14,8 @@ export interface DocumentRecord {
   available: boolean;
   kind: DocumentKind;
   contentId: string;
+  /** Set on a reference's page copy, which lives in References, not Files. */
+  referenceId?: string | null;
 }
 
 type CoreDocumentRecord = Omit<DocumentRecord, "moduleId" | "moduleName"> & { moduleId: string; moduleName: string };

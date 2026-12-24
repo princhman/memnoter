@@ -332,6 +332,7 @@ const MIGRATIONS: &[fn(&Connection) -> CommandResult<()>] = &[
     migrate_card_state,    // 18
     crate::worksheets::marks::migrate,
     migrate_references, // 20
+    migrate_references, // 21: quotes
 ];
 const SCHEMA_VERSION: usize = MIGRATIONS.len();
 

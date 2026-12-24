@@ -6,14 +6,14 @@ import { Extension, type Editor } from "@tiptap/core";
 import { PluginKey } from "@tiptap/pm/state";
 import { ReactRenderer, useEditorState } from "@tiptap/react";
 import Suggestion from "@tiptap/suggestion";
-import { BookText, Globe } from "lucide-react";
+import { BookText, Globe, Quote as QuoteIcon } from "lucide-react";
 import { InsertMenu, type InsertItem, type InsertMenuHandle, type InsertMenuProps } from "./insert-menu";
 import { suggestionLayout } from "./suggestion-layout";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { surfaceClass } from "./ui/surface";
-import { CITE_PREFIX, citationContent, citationKey, citationRuns, noteFormatter, setCitationLibrary, setLocator, type CitationRun } from "@/lib/citations";
+import { CITE_PREFIX, citationContent, citationKey, citationRuns, noteFormatter, quoteContent, setCitationLibrary, setLocator, type CitationRun } from "@/lib/citations";
 import { createCitationFormatter } from "@/lib/references";
 import { useReferences, type ReferenceLibrary } from "@/lib/references/library";
 import { appStore } from "@/lib/store";
@@ -27,26 +27,40 @@ function splitQuery(query: string) {
   return { filter: (found ? query.slice(0, found.index) : query).trim(), locator: found?.[1] ?? "" };
 }
 
-/** The module's references in Files order: its groups, then the rest. */
+/** The module's references in Files order, each followed by its quotes. */
 function pickerItems(library: ReferenceLibrary, query: string): InsertItem[] {
   const { filter, locator } = splitQuery(query);
   const terms = filter.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (text: string) => terms.every(term => text.toLocaleLowerCase().includes(term));
   const formatter = createCitationFormatter(library.references.map(reference => ({ ...reference.csl, id: reference.id })));
   const groups = [...library.groups, { id: null, name: library.groups.length ? "No group" : "References" }];
   return groups.flatMap(group => library.references.filter(reference => reference.group_id === group.id).flatMap(reference => {
     const title = reference.csl.title || "Untitled";
     const label = formatter.label(reference.id);
-    const text = `${title} ${label} ${reference.citation_key} ${reference.csl.author?.map(name => name.family ?? name.literal).join(" ")}`.toLocaleLowerCase();
-    if (!terms.every(term => text.includes(term))) return [];
-    return [{
-      id: reference.id, group: group.name, title, icon: BookText, keywords: [], hint: "",
+    const detail = locator ? `${label}, p. ${locator}` : label;
+    const text = `${title} ${label} ${reference.citation_key} ${reference.csl.author?.map(name => name.family ?? name.literal).join(" ")}`;
+    const shared = { group: group.name, keywords: [], hint: "", detail };
+    const items: InsertItem[] = [];
+    if (matches(text)) items.push({
+      ...shared, id: reference.id, title, icon: BookText,
       label: <span className="block max-w-[min(20rem,50vw)] truncate">{title}</span>,
-      detail: locator ? `${label}, p. ${locator}` : label,
       run: (editor, range) => {
         const content = citationContent(editor.state.doc, library.references, reference.id, locator, appStore.state.citationStyle);
         if (content) editor.chain().focus().insertContentAt(range, [content, { type: "text", text: " " }]).run();
       },
-    } satisfies InsertItem];
+    });
+    for (const quote of library.quotes) {
+      if (quote.reference_id !== reference.id || !matches(`${text} ${quote.text}`)) continue;
+      items.push({
+        ...shared, id: quote.id, title: quote.text, icon: QuoteIcon,
+        label: <span className="block max-w-[min(20rem,50vw)] truncate text-muted-foreground">{quote.text}</span>,
+        run: (editor, range) => {
+          const content = quoteContent(editor.state.doc, library.references, reference.id, quote.text, locator, appStore.state.citationStyle);
+          if (content) editor.chain().focus().insertContentAt(range, content).run();
+        },
+      });
+    }
+    return items;
   }));
 }
 
@@ -121,7 +135,7 @@ function CitationPopover({ editor, library, open, onClose }: {
   editor: Editor; library: ReferenceLibrary; open: { key: string; from: number; anchor: Element }; onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const { data: documents = [] } = useDocuments();
+  const { data: documents = [] } = useDocuments(undefined, true);
   // The citation is rewritten as its page changes, so find it again each time.
   const run = useEditorState({ editor, selector: ({ editor }) => citationRuns(editor.state.doc)
     .filter(run => run.key === open.key)
@@ -154,7 +168,7 @@ function CitationPopover({ editor, library, open, onClose }: {
             {page && <Button variant="outline" size="sm" className="ml-auto" onClick={() => {
               onClose();
               void navigate({ to: "/files/$documentId", params: { documentId: page.id } });
-            }}><Globe />Open saved page</Button>}
+            }}><Globe />Open page copy</Button>}
           </div>}
         </Popover.Popup>
       </Popover.Positioner>

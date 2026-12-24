@@ -17,6 +17,8 @@ pub struct DocumentRecord {
     pub available: bool,
     pub kind: String,
     pub content_id: String,
+    /// Set on a reference's page copy, which lives in References, not Files.
+    pub reference_id: Option<String>,
 }
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
@@ -218,7 +220,8 @@ fn add_document_bytes_named(
 
 // Keep the string fields on the command boundary for native library decoders.
 const SELECT_DOCUMENT: &str =
-    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at,d.kind,coalesce(d.content_id,d.id)
+    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at,d.kind,coalesce(d.content_id,d.id),
+    (select r.id from reference_items r where r.saved_page_file_id=d.id order by r.deleted limit 1)
     from documents d left join modules m on m.id=d.module_id";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
@@ -233,6 +236,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
         available: false,
         kind: row.get(7)?,
         content_id: row.get(8)?,
+        reference_id: row.get(9)?,
     })
 }
 
@@ -701,6 +705,18 @@ pub fn delete_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<()
     queue_deletion(&tx, &id)?;
     tx.commit().map_err(db_err)?;
     remove_local(data_dir, &conn, &id)
+}
+
+/// Deletes a reference's page copy, which may already be gone.
+pub(crate) fn delete_page_copy(data_dir: &Path, db: &Db, id: String) -> CommandResult<()> {
+    let exists: bool = db
+        .lock()?
+        .query_row("select exists(select 1 from documents where id = ?1)", [&id], |row| row.get(0))
+        .map_err(db_err)?;
+    if exists {
+        delete_document(data_dir, db, id)?;
+    }
+    Ok(())
 }
 
 pub fn document_path(data_dir: &Path, db: &Db, id: String) -> CommandResult<String> {

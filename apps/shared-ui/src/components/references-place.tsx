@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { BookText, ChevronRight, Download, Folder, FolderInput, FolderPlus, FolderX, Globe, Library, Pencil, Plus, Trash2 } from "lucide-react";
+import { BookText, ChevronRight, Download, Folder, FolderInput, FolderPlus, FolderX, Globe, Library, Pencil, Plus, Quote as QuoteIcon, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { FileRowActions } from "@/components/document-actions";
 import { rowClass, rowFocus } from "@/components/file-row";
@@ -10,12 +10,13 @@ import { ReferenceDialog, type ReferenceDialogState } from "@/components/referen
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ToolButton } from "@/components/ui/tool-button";
+import { openExternalLink } from "@/lib/backend";
 import type { DocumentRecord } from "@/lib/documents";
 import { createCitationFormatter } from "@/lib/references";
 import { useDocuments } from "@/lib/use-documents";
 import {
-  createReferenceGroup, deleteReference, deleteReferenceGroup, exportBibtex, moveReference, referencesKey,
-  renameReferenceGroup, useReferences, type Reference, type ReferenceGroup,
+  createReferenceGroup, deleteQuote, deleteReference, deleteReferenceGroup, exportBibtex, moveReference, referencesKey,
+  renameReferenceGroup, useReferences, type Quote, type Reference, type ReferenceGroup,
 } from "@/lib/references/library";
 
 const openPrefix = "references-open:";
@@ -40,7 +41,8 @@ type Dialogs =
   | { kind: "newGroup" }
   | { kind: "renameGroup"; group: ReferenceGroup }
   | { kind: "move"; reference: Reference }
-  | { kind: "delete"; reference: Reference };
+  | { kind: "delete"; reference: Reference }
+  | { kind: "deleteQuote"; quote: Quote };
 
 const report = (error: unknown) => toast.error(error instanceof Error ? error.message : String(error));
 
@@ -49,7 +51,7 @@ export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
   moduleId: string; moduleName: string; onOpenPage: (doc: DocumentRecord) => void;
 }) {
   const client = useQueryClient();
-  const { data: documents = [] } = useDocuments();
+  const { data: documents = [] } = useDocuments(undefined, true);
   const [open, setOpen] = useFold(moduleId, false);
   const { data, error } = useReferences(moduleId, true);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
@@ -78,7 +80,7 @@ export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
     const page = documents.find(doc => doc.id === reference.saved_page_file_id);
     return <li key={reference.id} style={{ paddingInlineStart: `min(${indent}px, 30%)` }}>
       <FileRowActions name={title} disabled={false} items={(Item, Separator) => <>
-        {page && <Item onClick={() => onOpenPage(page)}><Globe />Open saved page</Item>}
+        {page && <Item onClick={() => onOpenPage(page)}><Globe />Open page copy</Item>}
         <Item onClick={() => openDialog({ kind: "edit", reference })}><Pencil />Edit</Item>
         {groups.length > 0 && <Item onClick={() => openDialog({ kind: "move", reference })}><FolderInput />Move to…</Item>}
         <Separator />
@@ -89,8 +91,10 @@ export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
           <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
           <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground @max-[18rem]/file-row:sr-only">{formatter.label(reference.id)}</span>
         </button>
-        {page && <ToolButton label="Open saved page" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={() => onOpenPage(page)}><Globe /></ToolButton>}
+        {page && <ToolButton label="Open page copy" size="icon-sm" className="shrink-0 text-muted-foreground" onClick={() => onOpenPage(page)}><Globe /></ToolButton>}
       </FileRowActions>
+      <QuoteRows quotes={data?.quotes.filter(quote => quote.reference_id === reference.id) ?? []} title={title}
+        onDelete={quote => openDialog({ kind: "deleteQuote", quote })} />
     </li>;
   };
 
@@ -166,7 +170,41 @@ export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <Dialog open={dialog?.kind === "deleteQuote"} onOpenChange={next => { if (!next && !change.isPending) setDialog(null); }}>
+      <DialogContent showCloseButton={false} onContextMenu={event => event.stopPropagation()}>
+        <DialogHeader>
+          <DialogTitle>Delete quote?</DialogTitle>
+          <DialogDescription>This removes the quote from every device. Notes that use it keep their text.</DialogDescription>
+        </DialogHeader>
+        {change.error && <p role="alert" className="text-sm text-destructive">{change.error.message}</p>}
+        <DialogFooter>
+          <DialogClose render={<Button variant="outline" disabled={change.isPending}>Cancel</Button>} />
+          <Button variant="destructive" disabled={change.isPending}
+            onClick={() => { if (dialog?.kind === "deleteQuote") change.mutate(() => deleteQuote(dialog.quote.id)); }}>Delete</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </div>;
+}
+
+/** A reference's quotes, under it. Each opens the page at the quoted text. */
+function QuoteRows({ quotes, title, onDelete }: { quotes: Quote[]; title: string; onDelete: (quote: Quote) => void }) {
+  if (!quotes.length) return null;
+  return <ul aria-label={`Quotes from ${title}`} className="ps-6">
+    {quotes.map(quote => <li key={quote.id}>
+      <FileRowActions name={`quote from ${title}`} disabled={false} items={(Item, Separator) => <>
+        <Item onClick={() => openExternalLink(quote.url)}><SquareArrowOutUpRight />Open on the web</Item>
+        <Separator />
+        <Item variant="destructive" onClick={() => onDelete(quote)}><Trash2 />Delete</Item>
+      </>}>
+        <button type="button" title="Open on the web" className={`${rowClass} flex-1 items-start text-left text-muted-foreground ${rowFocus}`}
+          onClick={() => openExternalLink(quote.url)}>
+          <QuoteIcon className="mt-0.5 size-3.5 shrink-0" />
+          <span className="line-clamp-2 min-w-0 flex-1 break-words">{quote.text}</span>
+        </button>
+      </FileRowActions>
+    </li>)}
+  </ul>;
 }
 
 function GroupRows({ group, onAdd, onRename, onExport, onDelete, children }: {

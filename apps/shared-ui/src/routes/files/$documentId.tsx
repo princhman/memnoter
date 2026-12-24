@@ -17,7 +17,7 @@ export const Route = createFileRoute("/files/$documentId")({
 function Reader() {
   const { documentId } = Route.useParams();
   const { page, originPane } = Route.useSearch();
-  const { data: docs, error } = useDocuments();
+  const { data: docs, error } = useDocuments(undefined, true);
   const doc = docs?.find(doc => doc.id === documentId);
   return doc ? <DocumentViewer key={`${doc.id}:${page ?? "saved"}`} doc={doc} fullscreen initialPage={page} originPane={originPane} /> : <p className="p-8 text-center text-sm text-muted-foreground">{error?.message ?? (docs ? "Document not found" : "Loading document…")}</p>;
 }

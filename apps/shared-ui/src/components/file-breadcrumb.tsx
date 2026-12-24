@@ -52,7 +52,7 @@ export function FileBreadcrumb() {
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
   const isTodo = !!matchRoute({ to: "/todo" });
   const reader = matchRoute({ to: "/files/$documentId" });
-  const { data: documents = [] } = useDocuments();
+  const { data: documents = [] } = useDocuments(undefined, true);
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
   const sharedSection = isFiles || isQuestions || isReview || isCards || isStatistics || isTodo;

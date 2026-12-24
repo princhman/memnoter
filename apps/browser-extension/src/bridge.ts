@@ -1,8 +1,15 @@
 // Client for the desktop app's localhost bridge. The contract is BRIDGE.md.
-import type { CslItem, Module, Reference } from "./types.ts";
+import type { CslItem, Module } from "./types.ts";
 
 export const PORTS = [47113, 47114, 47115, 47116, 47117];
 export const MAX_PAGE_BYTES = 50 * 1024 * 1024;
+
+export interface PageCopy {
+  snapshotHtml: string;
+  readerHtml: string;
+  byline: string;
+  title: string;
+}
 
 export interface Status {
   app: "memnoter";
@@ -86,13 +93,19 @@ export class Bridge {
     return (await this.request<{ modules: Module[] }>("/v1/modules")).modules;
   }
 
-  addReference(moduleId: string, groupId: string | undefined, csl: CslItem): Promise<Reference> {
-    return this.request("/v1/references", JSON.stringify({ moduleId, groupId, csl }));
+  /** "Reference": the page's copy is left out where it can't be captured. */
+  addReference(reference: { moduleId: string; groupId?: string; csl: CslItem; url: string; text?: string } & Partial<PageCopy>) {
+    return this.post<{ referenceId: string; citationKey: string; quoteId: string | null }>("/v1/references", reference);
   }
 
-  async addPage(page: { referenceId: string; snapshotHtml: string; readerHtml: string; byline: string; title: string; url: string }) {
-    const body = JSON.stringify(page);
+  /** "Save page": a file, with no reference. */
+  async addPage(page: { moduleId: string; csl: CslItem; url: string } & PageCopy) {
+    await this.post("/v1/pages", page);
+  }
+
+  private async post<T>(path: string, value: object): Promise<T> {
+    const body = JSON.stringify(value);
     if (new Blob([body]).size > MAX_PAGE_BYTES) throw new BridgeError("payload_too_large");
-    await this.request("/v1/pages", body, 120000);
+    return this.request<T>(path, body, 120000);
   }
 }

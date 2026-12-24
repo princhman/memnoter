@@ -130,6 +130,17 @@ export function citationContent(doc: Node, references: CitedReference[], id: str
   return { type: "text", text, marks: [{ type: "link", attrs: { href } }] };
 }
 
+/** A quote as a blockquote, then its citation on the line after it. */
+export function quoteContent(doc: Node, references: CitedReference[], id: string, quote: string, locator: string, style?: CitationStyle) {
+  const citation = citationContent(doc, references, id, locator, style);
+  if (!citation) return null;
+  const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+  return [
+    { type: "blockquote", content: quote.split("\n").filter(Boolean).map(paragraph) },
+    { type: "paragraph", content: [citation, { type: "text", text: " " }] },
+  ];
+}
+
 export function bibliographyContent(doc: Node, references: CitedReference[], style?: CitationStyle) {
   const text = bibliographyText(noteFormatter(doc, references, style).entries);
   return { type: "codeBlock", attrs: { language: BIBLIOGRAPHY }, content: text ? [{ type: "text", text }] : [] };
