@@ -24,7 +24,7 @@ export type Row =
   | { kind: "chat"; chat: number; indexes: number[]; open: boolean }
   | { kind: "hidden"; count: number; index: number };
 
-const chatOf = (line: Line, chats: Range[]) =>
+export const chatOf = (line: Line, chats: Range[]) =>
   chats.findIndex(([start, end]) => line.t < end - CHAT_PAD && endOf(line) > start + CHAT_PAD);
 
 export function transcriptRows(transcript: Transcript, view: TranscriptView, open: ReadonlySet<number>): Row[] {
@@ -92,6 +92,13 @@ export function deletion(transcript: Transcript, first: number, last: number, ch
     range: [Math.max(0, start), end] as Range,
     lecturer: inside.some(line => !isOther(line)),
   };
+}
+
+/** Deleting the whole of one chat stretch. */
+export function chatDeletion(transcript: Transcript, chat: number) {
+  const chats = transcript.chats!;
+  const inside = transcript.lines.flatMap((line, index) => chatOf(line, chats) === chat ? [index] : []);
+  return deletion(transcript, inside[0], inside[inside.length - 1], chats[chat]);
 }
 
 export function chatLabel([start, end]: Range) {

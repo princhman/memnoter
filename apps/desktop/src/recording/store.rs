@@ -335,7 +335,7 @@ fn separate(core: &Core, dir: &Path, id: &str, model: &mut dyn Transcriber) -> R
         write_json(&dir.join("lines.json"), &progress)?;
         let result = (|| -> Result<(), String> {
             let bytes = fs::read(dir.join("audio.pcm")).map_err(text)?;
-            let samples: Vec<i16> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            let samples = samples(&bytes);
             drop(bytes);
             let turns = model.turns(&samples)?;
             let Some(voices) = voices::analyse(&progress.words, &turns, &samples) else { return Ok(()) };
@@ -519,6 +519,54 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
         (done.worked, done.changed) = (true, true);
     }
     Ok(done)
+}
+
+fn samples(bytes: &[u8]) -> Vec<i16> {
+    bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+}
+
+/// Tells the speakers apart in one recording transcribed before that was
+/// possible. Only whole lines are labelled: the saved words and times stay as
+/// they are. `turns` returns `None` when it stopped for more urgent work.
+pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut dyn FnMut(&[i16]) -> Result<Option<Vec<Turn>>, String>) -> Result<bool, String> {
+    let marks = root.with_file_name("recording-voices.json");
+    let mut tried: Vec<String> = fs::read(&marks).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let Some(next) = memnoter_core::unlabelled_recording(core.data_dir(), &core.db, &tried)? else { return Ok(false) };
+    // Its own directory is for transcribing, and would hold deletion off.
+    if root.join(&next.id).exists() {
+        return Ok(false);
+    }
+    // Marked first, so that audio which crashes the model is not tried again.
+    tried.push(next.audio.content_id.clone());
+    write_json(&marks, &tried)?;
+    let dir = work_dir(root).join(uuid::Uuid::new_v4().to_string());
+    let result = (|| -> Result<bool, String> {
+        let pcm = samples(&decode(&next.audio.path, &dir)?);
+        let Some(turns) = turns(&pcm)? else { return Ok(false) };
+        let mut transcript = next.transcript;
+        let length = (pcm.len() * 1000 / RATE) as i64;
+        for i in 0..transcript.lines.len() {
+            if transcript.lines[i].end <= transcript.lines[i].t {
+                transcript.lines[i].end = transcript.lines.get(i + 1).map_or(length, |line| line.t);
+            }
+        }
+        let spoken: Vec<Word> = transcript.lines.iter().map(|line| Word { t: line.t, end: line.end, text: String::new(), voice: None }).collect();
+        if let Some(voices) = voices::analyse(&spoken, &turns, &pcm) {
+            for (line, voice) in transcript.lines.iter_mut().zip(voices.words) {
+                line.voice = Some(voice);
+            }
+            transcript.chats = voices.chats;
+            // Refused if anything was deleted meanwhile.
+            memnoter_core::label_recording_transcript(&core.db, &next.id, &transcript)?;
+        }
+        Ok(true)
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    if matches!(result, Ok(false)) {
+        tried.pop();
+        write_json(&marks, &tried)?;
+    }
+    result
 }
 
 /// Trims audio that had parts deleted on another computer.
@@ -822,5 +870,34 @@ mod tests {
         let again = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
         assert_eq!(again.cuts, [[0, 10_000]]);
         assert_eq!(again.lines[0].t, 0);
+    }
+
+    #[test]
+    fn an_older_transcript_gets_voices_without_new_words_and_a_deletion_meanwhile_wins() {
+        let (core, root, id) = setup();
+        drop(record(&root, &Live::default(), &id, 70));
+        drain(&core, &root, &Live::default(), &mut Fake(Vec::new()));
+        let transcript = || memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
+        let words = || transcript().lines.iter().map(|line| (line.t, line.text.clone())).collect::<Vec<_>>();
+        let before = words();
+        let turns = vec![Turn { t: 0, end: 19_000, speaker: 3 }, Turn { t: 25_000, end: 35_000, speaker: 5 }, Turn { t: 40_000, end: 60_000, speaker: 3 }];
+
+        // Giving way to other work leaves it to be tried again.
+        assert!(!add_missing_voices(&core, &root, &mut |_| Ok(None)).unwrap());
+        // Part is deleted while the model runs: its labels are thrown away.
+        let deleted = add_missing_voices(&core, &root, &mut |_| {
+            cut_recording(&core, &root, &id, &[[0, 10_000]])?;
+            Ok(Some(turns.clone()))
+        });
+        assert!(deleted.unwrap());
+        assert!(transcript().lines.iter().all(|line| line.voice.is_none()));
+        let trimmed = words();
+        assert!(trimmed.len() < before.len());
+
+        assert!(add_missing_voices(&core, &root, &mut |_| Ok(Some(turns.clone()))).unwrap());
+        assert_eq!(words(), trimmed);
+        assert_eq!(transcript().lines.iter().map(|line| line.voice).take(2).collect::<Vec<_>>(), [Some(0), Some(1)]);
+        assert!(!add_missing_voices(&core, &root, &mut |_| panic!("already labelled")).unwrap());
+        assert!(fs::read_dir(work_dir(&root)).unwrap().next().is_none());
     }
 }

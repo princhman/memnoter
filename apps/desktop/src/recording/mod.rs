@@ -261,6 +261,27 @@ impl Recorder {
         store::cut_recording(&self.core, &self.root(), id, ranges)
     }
 
+    /// Voices for a recording transcribed before the speaker model was here.
+    /// It gives way as soon as there is something to record or transcribe.
+    fn add_missing_voices(&self) -> Result<bool, String> {
+        let model = model::VOICES.path(&self.models());
+        if !self.settings.lock().unwrap().enabled || !model.is_file() {
+            return Ok(false);
+        }
+        let urgent = || {
+            self.live.lock().unwrap().is_some()
+                || std::fs::read_dir(self.root()).is_ok_and(|mut dirs| dirs.next().is_some())
+        };
+        if urgent() {
+            return Ok(false);
+        }
+        let mut awake = None;
+        store::add_missing_voices(&self.core, &self.root(), &mut |pcm| {
+            awake.get_or_insert_with(|| Awake::new("Telling speakers apart"));
+            model::turns(&model, pcm, &urgent)
+        })
+    }
+
     fn work(self: &Arc<Self>, app: &tauri::AppHandle) {
         let mut loaded: Option<model::Loaded> = None;
         let mut busy = Instant::now();
@@ -304,9 +325,13 @@ impl Recorder {
                 eprintln!("Recording worker: {error}");
                 false
             });
+            let voiced = !step.worked && !cut && self.add_missing_voices().unwrap_or_else(|error| {
+                eprintln!("Telling voices apart: {error}");
+                false
+            });
             // Only the new ones: a retry may have cleared others meanwhile.
             let new_failures: Vec<String> = failed.difference(&before).cloned().collect();
-            let changed = step.changed || cut || !new_failures.is_empty();
+            let changed = step.changed || cut || voiced || !new_failures.is_empty();
             self.failed.lock().unwrap().extend(new_failures);
             if changed {
                 let _ = app.emit("desktop-documents-changed", ());

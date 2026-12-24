@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { clock, lectureCommand } from "@/lib/lecture";
-import { chatLabel, deletion, isOther, transcriptRows, type Range, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
+import { chatDeletion, chatLabel, chatOf, deletion, isOther, transcriptRows, type Range, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
 import { queryClient } from "@/lib/query-client";
 import { cn } from "@/lib/utils";
 
@@ -42,15 +42,6 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
     const [first, last] = whole ? [whole[0], whole[whole.length - 1]] : selected(event.currentTarget, index);
     setMenu({ row, index, first, last, chat });
   };
-  const askAbout = (target: Target) => {
-    // On a chat stretch the whole stretch goes.
-    if (target.chat !== undefined) {
-      const rows = transcriptRows(transcript, view, open);
-      const row = rows.find(row => row.kind === "chat" && row.chat === target.chat);
-      const indexes = row?.kind === "chat" ? row.indexes : [target.index];
-      setAsking(deletion(transcript, indexes[0], indexes[indexes.length - 1], chats[target.chat]));
-    } else setAsking(deletion(transcript, target.first, target.last));
-  };
   const remove = async (range: Range) => {
     setDeleting(true);
     try {
@@ -67,7 +58,9 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
     const hide = !whole && isOther(line);
     if (!hide && !canDelete) return <span className="w-6 shrink-0" />;
     const shown = menu?.row === row;
-    const several = !!shown && chat === undefined && menu.last > menu.first;
+    const several = !!shown && menu.last > menu.first;
+    // Known whether or not chats are folded.
+    const stretch = chat ?? chatOf(line, chats);
     return (
       <DropdownMenu open={shown} onOpenChange={next => { if (!next) setMenu(null); }}>
         <DropdownMenuTrigger aria-label={whole ? "Chat options" : "Line options"}
@@ -77,8 +70,11 @@ export function TranscriptLines({ documentId, transcript, view, onView, open, on
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-auto whitespace-nowrap">
           {hide && <DropdownMenuItem onClick={() => onView({ ...view, hidden: [...view.hidden, line.voice!] })}>Hide this voice</DropdownMenuItem>}
-          {canDelete && <DropdownMenuItem variant="destructive" onClick={() => askAbout(menu!)}>
-            {chat !== undefined ? "Delete this chat" : several ? "Delete these lines" : "Delete this line"}
+          {canDelete && stretch >= 0 && <DropdownMenuItem variant="destructive" onClick={() => setAsking(chatDeletion(transcript, stretch))}>
+            Delete this chat
+          </DropdownMenuItem>}
+          {canDelete && !whole && <DropdownMenuItem variant="destructive" onClick={() => setAsking(deletion(transcript, menu!.first, menu!.last))}>
+            {several ? "Delete these lines" : "Delete this line"}
           </DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>

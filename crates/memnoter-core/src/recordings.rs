@@ -313,6 +313,42 @@ pub fn recordings_to_cut(data_dir: &Path, db: &Db) -> CommandResult<Vec<String>>
     Ok(pending)
 }
 
+/// A finished recording whose speakers were never told apart.
+pub struct Unlabelled {
+    pub id: String,
+    pub audio: RecordingAudio,
+    pub transcript: Transcript,
+}
+
+/// The next recording with words but no voices and its audio here, leaving out
+/// audio already in `tried`.
+pub fn unlabelled_recording(data_dir: &Path, db: &Db, tried: &[String]) -> CommandResult<Option<Unlabelled>> {
+    let conn = db.lock()?;
+    // Looked for in the text, so that idle checks do not parse every lecture.
+    let ids = conn
+        .prepare(
+            r#"select d.id,d.content_id from documents d join recording_transcripts t on t.document_id=d.id
+             where d.kind='recording' and instr(t.state,'"voice":')=0 and instr(t.state,'{"lines":[]')=0
+             order by d.created_at desc"#,
+        )
+        .map_err(db_err)?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    for (id, content) in ids {
+        if tried.contains(&content) {
+            continue;
+        }
+        let (Some(audio), Some(transcript)) = (audio(data_dir, &conn, &id)?, stored_transcript(&conn, &id)?) else { continue };
+        // The words and the audio have to be on the same times.
+        if audio.missing.is_empty() && missing_cuts(&transcript.cuts, &cuts(&conn, &id)?).is_empty() {
+            return Ok(Some(Unlabelled { id, audio, transcript }));
+        }
+    }
+    Ok(None)
+}
+
 /// Swaps in audio with `removed` (in the current audio's time) cut out, and
 /// takes the same words out of the transcript, all in one transaction: a crash
 /// leaves the old version or the new one.

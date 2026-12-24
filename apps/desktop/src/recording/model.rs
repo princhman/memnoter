@@ -93,21 +93,8 @@ impl Transcriber for Loaded {
         self.voices.is_file()
     }
 
-    /// Loaded for each recording: it runs once, and the memory is better free.
     fn turns(&mut self, pcm: &[i16]) -> Result<Vec<Turn>, String> {
-        let began = std::time::Instant::now();
-        let model = transcribe_cpp::Model::load(&self.voices).map_err(|e| e.to_string())?;
-        let mut session = model.diarize_session().map_err(|e| e.to_string())?;
-        // Fed in pieces, which finds the same turns without holding the whole
-        // recording's working memory at once.
-        let mut stream = session.stream(&Default::default()).map_err(|e| e.to_string())?;
-        for piece in pcm.chunks(60 * super::store::RATE) {
-            let piece: Vec<f32> = piece.iter().map(|&s| s as f32 / 32768.0).collect();
-            stream.feed(&piece).map_err(|e| e.to_string())?;
-        }
-        let segments = stream.flush().map_err(|e| e.to_string())?.segments;
-        eprintln!("Told voices apart in {:.1} s of {} s", began.elapsed().as_secs_f64(), pcm.len() / super::store::RATE);
-        Ok(segments.into_iter().map(|s| Turn { t: s.t0_ms, end: s.t1_ms, speaker: s.speaker_id }).collect())
+        Ok(turns(&self.voices, pcm, &|| false)?.unwrap_or_default())
     }
 
     fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Word>, String> {
@@ -121,6 +108,27 @@ impl Transcriber for Loaded {
         };
         Ok(timed.into_iter().flat_map(|(t, end, text)| spread(t, end, text)).collect())
     }
+}
+
+/// Who spoke when. The model is loaded for each recording: it runs once, and
+/// the memory is better free. `None` if `stop` asked to give way.
+pub fn turns(model: &Path, pcm: &[i16], stop: &dyn Fn() -> bool) -> Result<Option<Vec<Turn>>, String> {
+    let began = std::time::Instant::now();
+    let model = transcribe_cpp::Model::load(model).map_err(|e| e.to_string())?;
+    let mut session = model.diarize_session().map_err(|e| e.to_string())?;
+    // Fed in pieces, which finds the same turns without holding the whole
+    // recording's working memory at once.
+    let mut stream = session.stream(&Default::default()).map_err(|e| e.to_string())?;
+    for piece in pcm.chunks(60 * super::store::RATE) {
+        if stop() {
+            return Ok(None);
+        }
+        let piece: Vec<f32> = piece.iter().map(|&s| s as f32 / 32768.0).collect();
+        stream.feed(&piece).map_err(|e| e.to_string())?;
+    }
+    let segments = stream.flush().map_err(|e| e.to_string())?.segments;
+    eprintln!("Told voices apart in {:.1} s of {} s", began.elapsed().as_secs_f64(), pcm.len() / super::store::RATE);
+    Ok(Some(segments.into_iter().map(|s| Turn { t: s.t0_ms, end: s.t1_ms, speaker: s.speaker_id }).collect()))
 }
 
 /// Whisper only times whole segments, so a word inside one is placed by how far

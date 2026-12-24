@@ -165,6 +165,25 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   await pane.getByRole("button", { name: "Show everything" }).click();
   assert.equal((await words()).length, 6);
 
+  // A line inside a chat offers the whole stretch, folded away or not.
+  const offered = async () => {
+    await pane.getByText("Maybe.").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete this line" }).waitFor();
+    return page.getByRole("menuitem").allTextContents();
+  };
+  const items = ["Hide this voice", "Delete this chat", "Delete this line"];
+  assert.deepEqual(await offered(), items);
+  await page.getByRole("menuitem", { name: "Delete this chat" }).click();
+  await page.getByRole("dialog").getByText("Delete 0:01 to 0:04?").waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await pane.getByRole("switch", { name: "Lecturer only" }).click();
+  await pane.getByText("Chat hidden, 3 s").click();
+  assert.deepEqual(await offered(), items);
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "detached" });
+  await pane.getByRole("switch", { name: "Lecturer only" }).click();
+
   // Dragged across two lines, the menu deletes both after confirming.
   const drag = async () => {
     const from = await pane.getByText("Costs matter.").boundingBox();
