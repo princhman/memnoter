@@ -158,8 +158,8 @@ try {
   });
   const transcript = await core('recording_transcript', { documentId: recovered.id });
   assert.ok(transcript.lines.some(line => /sorting/i.test(line.text)), 'the recovered audio is transcribed');
-  await page.getByRole('link', { name: 'Files' }).first().click();
-  await page.getByText(recovered.name.replace(/\.m4a$/, '')).first().click();
+  await page.getByRole('button', { name: 'Files', exact: true }).click();
+  await page.getByText(recovered.name.replace(/\.m4a$/, ''), { exact: true }).click();
   await page.getByText(/sorting/i).first().waitFor();
   await shot('recovered-after-kill');
 
