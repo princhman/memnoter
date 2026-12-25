@@ -75,11 +75,19 @@ async fn core(
             | "local_backup_markdown_hash"
             | "set_local_backup_enabled"
             | "set_local_backup_layout"
+            | "poll_local_backup_edits"
             | "read_local_backup_edits"
+            | "apply_local_backup_edits"
             | "resolve_local_backup_edits"
             | "write_local_backup" => {
-                return local_backup::dispatch(&core, &backup_gate, &command, args)
-                    .map_err(CoreError::Storage);
+                let announcement = (command == "apply_local_backup_edits")
+                    .then(|| serde_json::json!({ "moduleId": &args["moduleId"] }));
+                let result = local_backup::dispatch(&core, &backup_gate, &command, args)
+                    .map_err(CoreError::Storage)?;
+                if let Some(announcement) = announcement {
+                    windows::announce(&app, window.label(), "add_update", &announcement, &result);
+                }
+                return Ok(result);
             }
             _ => {}
         }

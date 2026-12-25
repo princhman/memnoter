@@ -7,12 +7,18 @@ import type { CardTransfer } from "./cloze-clipboard";
 
 const movesByUpdate = new WeakMap<number[], CardTransfer[]>();
 const latestEdit = new WeakMap<Y.Doc, number[]>();
+const latestEditTime = new WeakMap<Y.Doc, number>();
 const receipts = new WeakMap<number[], number>();
 
 export function enqueueNoteUpdate(doc: Y.Doc, moduleId: string, bytes: number[], moves: CardTransfer[] = []) {
   latestEdit.set(doc, bytes);
+  latestEditTime.set(doc, Date.now());
   if (moves.length) movesByUpdate.set(bytes, [...moves]);
   saveQueue.enqueue(moduleId, bytes);
+}
+
+export function lastNoteEditAt(doc: Y.Doc) {
+  return latestEditTime.get(doc);
 }
 
 export function noteSaveCheckpoint(doc: Y.Doc, moduleId: string) {

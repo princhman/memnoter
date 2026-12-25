@@ -324,9 +324,31 @@ pub fn get_content(db: &Db, module_id: String) -> CommandResult<GetContentRespon
 }
 
 pub fn add_update(db: &Db, module_id: String, bytes: Vec<u8>) -> CommandResult<ContentUpdate> {
+    save_update(db, module_id, bytes, None)
+}
+
+pub(crate) fn add_update_if_current(
+    db: &Db,
+    module_id: String,
+    bytes: Vec<u8>,
+    snapshot: &[u8],
+) -> CommandResult<ContentUpdate> {
+    save_update(db, module_id, bytes, Some(snapshot))
+}
+
+fn save_update(
+    db: &Db,
+    module_id: String,
+    bytes: Vec<u8>,
+    snapshot: Option<&[u8]>,
+) -> CommandResult<ContentUpdate> {
     let mut conn = db.lock()?;
     // The outbox row commits with the update, so no saved edit goes unsynced.
     let tx = conn.transaction().map_err(db_err)?;
+
+    if let Some(snapshot) = snapshot {
+        check_note_snapshot(db, &tx, &module_id, snapshot)?;
+    }
 
     let after = crate::worksheets::load(&tx, &module_id)?;
     let before = crate::worksheets::read(&after)?;

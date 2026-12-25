@@ -85,9 +85,20 @@ fn main() {
                     .map(|results| serde_json::json!(results))
                     .map_err(serde_json::Value::String)
             }
-            "read_local_backup_edits" => {
+            "apply_local_backup_edits" => {
+                let request = serde_json::from_value(args.clone()).unwrap();
+                memnoter_core::markdown_backup::apply(&core, request)
+                    .map(|receipt| serde_json::json!(receipt))
+                    .map_err(serde_json::Value::String)
+            }
+            "read_local_backup_edits" | "poll_local_backup_edits" => {
                 let folder = std::path::Path::new(args["folder"].as_str().unwrap());
-                memnoter_core::markdown_backup::edited_files(&dir, folder)
+                let read = if command == "poll_local_backup_edits" {
+                    memnoter_core::markdown_backup::edited_markdown
+                } else {
+                    memnoter_core::markdown_backup::edited_files
+                };
+                read(&dir, folder)
                     .map(|edits| serde_json::json!(edits))
                     .map_err(serde_json::Value::String)
             }
