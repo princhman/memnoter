@@ -158,6 +158,44 @@ try {
   });
   const transcript = await core('recording_transcript', { documentId: recovered.id });
   assert.ok(transcript.lines.some(line => /sorting/i.test(line.text)), 'the recovered audio is transcribed');
+  // Closing during a lecture asks first. Without /F, taskkill posts WM_CLOSE,
+  // which is what the title bar and Alt+F4 send.
+  const close = () => execFileSync('taskkill', ['/PID', String(run.app.pid)]);
+  const known = (await recordings()).map(doc => doc.id);
+  await page.getByRole('button', { name: 'Record lecture' }).click();
+  await sleep(8000);
+  const ask = page.getByRole('dialog', { name: 'Stop recording and close?' });
+  close();
+  await ask.waitFor();
+  // A second press, long enough later to quit an app that had not answered.
+  await sleep(4000);
+  close();
+  await sleep(2000);
+  assert.equal(await ask.count(), 1, 'one question');
+  assert.equal(run.exit, undefined, 'a second press does not quit');
+  await shot('close-while-recording');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await ask.waitFor({ state: 'hidden' });
+  assert.ok((await invoke('recording_status')).active, 'Cancel keeps recording');
+  await sleep(8000);
+  close();
+  await ask.waitFor();
+  await ask.getByRole('button', { name: 'Stop and close' }).click();
+  for (let waited = 0; run.exit === undefined && waited < 30000; waited += 500) await sleep(500);
+  assert.equal(run.exit, 0, 'Stop and close quits');
+  await end(run, false);
+  run = await launch();
+  page = run.page;
+  await timed('transcribedAfterClose', async () => {
+    for (const limit = Date.now() + 120000; ;) {
+      const found = (await recordings()).find(doc => !known.includes(doc.id));
+      const transcript = found && await core('recording_transcript', { documentId: found.id });
+      if (transcript) return assert.ok(transcript.lines.some(line => /sorting/i.test(line.text)), 'the closed lecture is transcribed');
+      if (Date.now() > limit) throw new Error('The closed lecture was not transcribed');
+      await sleep(1000);
+    }
+  });
+
   await page.getByRole('button', { name: 'Files', exact: true }).click();
   await page.getByText(recovered.name.replace(/\.m4a$/, ''), { exact: true }).click();
   await page.getByText(/sorting/i).first().waitFor();

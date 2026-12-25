@@ -48,6 +48,7 @@ import { ArrowLeft, ArrowRight, ChartColumn, Layers, PanelsTopLeft, Play, Settin
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
+import CloseWhileRecording from "@/components/close-while-recording";
 import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { registerCommand, useCommand } from "@/lib/commands";
 import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
@@ -354,6 +355,7 @@ const NormalRootLayout = () => {
       </MentionProvider></ActiveEditorProvider>
 
       <SaveStatus />
+      <CloseWhileRecording />
 
     </>
   );

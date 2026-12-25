@@ -56,6 +56,9 @@ pub struct Recorder {
     failed: Mutex<HashSet<String>>,
     /// When the speech model last failed to load.
     broken: Mutex<Option<Instant>>,
+    /// When a window was asked about closing and has not yet answered.
+    #[cfg(any(windows, target_os = "linux"))]
+    close_asked: Mutex<Option<Instant>>,
 }
 
 #[derive(serde::Serialize)]
@@ -352,6 +355,58 @@ impl Recorder {
 }
 
 /// Quitting closes the audio file cleanly; the next launch files it.
+/// What to do with a press of a window's close button.
+#[cfg(any(windows, target_os = "linux"))]
+pub enum Close {
+    Proceed,
+    /// The window is asking whether to stop the lecture.
+    Wait,
+    /// The window has not answered, so quit, which saves the lecture.
+    Quit,
+}
+
+/// How long a window has to say it is asking before another press quits.
+#[cfg(any(windows, target_os = "linux"))]
+const UNANSWERED: Duration = Duration::from_secs(3);
+
+/// Asks before a close that would quit the app in the middle of a lecture.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn on_close(window: &tauri::Window) -> Close {
+    let app = window.app_handle();
+    let Some(recorder) = app.try_state::<Arc<Recorder>>() else { return Close::Proceed };
+    if recorder.recording.lock().unwrap().is_none() || !crate::windows::closes_app(window) {
+        return Close::Proceed;
+    }
+    let mut asked = recorder.close_asked.lock().unwrap();
+    if asked.is_some_and(|at| at.elapsed() >= UNANSWERED) {
+        return Close::Quit;
+    }
+    asked.get_or_insert_with(Instant::now);
+    match crate::windows::request(app, window.label(), "confirm-recording-close") {
+        Ok(()) => Close::Wait,
+        Err(error) => {
+            eprintln!("Unable to ask about closing: {error}");
+            Close::Quit
+        }
+    }
+}
+
+/// The window is showing the question, so it is alive.
+#[cfg(any(windows, target_os = "linux"))]
+#[tauri::command]
+pub fn recording_close_asked(recorder: tauri::State<'_, Arc<Recorder>>) {
+    *recorder.close_asked.lock().unwrap() = None;
+}
+
+/// Saves the lecture, then closes the window as it would have without one.
+#[cfg(any(windows, target_os = "linux"))]
+#[tauri::command]
+pub async fn recording_stop_and_close(window: tauri::WebviewWindow, recorder: tauri::State<'_, Arc<Recorder>>) -> Result<(), String> {
+    recorder.stop();
+    let _ = window.emit("recording-changed", ());
+    window.close().map_err(|e| e.to_string())
+}
+
 pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(recorder) = app.try_state::<Arc<Recorder>>() {
         recorder.stop();
@@ -370,6 +425,8 @@ pub fn start(app: &tauri::AppHandle, core: Arc<Core>) {
         saved: Mutex::default(),
         failed: Mutex::default(),
         broken: Mutex::default(),
+        #[cfg(any(windows, target_os = "linux"))]
+        close_asked: Mutex::default(),
         core,
     });
     if let Some(settings) = std::fs::read(recorder.settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {

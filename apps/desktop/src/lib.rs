@@ -29,11 +29,14 @@ struct ExitGate(AtomicBool);
 #[tauri::command]
 fn confirm_exit(window: tauri::WebviewWindow) -> Result<(), String> {
     if !windows::exit_ready(&window, false) { return Err("Other windows are still saving.".into()); }
-    let app = window.app_handle();
+    quit(window.app_handle());
+    Ok(())
+}
+
+fn quit(app: &tauri::AppHandle) {
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
     app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
     app.exit(0);
-    Ok(())
 }
 
 // Restarts skip ExitRequested's prevent_exit, so the frontend must have
@@ -158,6 +161,12 @@ pub fn run() {
                     api.prevent_close();
                     #[cfg(target_os = "macos")]
                     drawing::close(window.app_handle(), Some(window.label()));
+                    #[cfg(any(windows, target_os = "linux"))]
+                    match recording::on_close(window) {
+                        recording::Close::Proceed => {}
+                        recording::Close::Wait => return,
+                        recording::Close::Quit => return quit(window.app_handle()),
+                    }
                     windows::close_requested(window);
                 }
             }
@@ -230,6 +239,10 @@ pub fn run() {
             recording::recording_delete_model,
             #[cfg(any(target_os = "linux", windows))]
             recording::recording_wav,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_close_asked,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_stop_and_close,
             #[cfg(desktop)]
             recording::recording_start,
             #[cfg(desktop)]
