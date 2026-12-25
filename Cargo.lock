@@ -2442,6 +2442,7 @@ dependencies = [
  "objc2-foundation",
  "reqwest 0.12.28",
  "rfd",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2",

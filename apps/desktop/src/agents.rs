@@ -334,7 +334,7 @@ fn probe(agent: Agent, data: &Path) -> (Probe, Option<Tools>) {
         state,
         version: old.map(text),
         minimum: text(agent.minimum()),
-        megabytes: setup::megabytes(agent, &missing, cfg!(windows), find("zstd").is_some()),
+        megabytes: setup::megabytes(agent, &missing),
         missing,
     };
     let tools = cli.zip(node).filter(|_| state == "ready");
@@ -406,7 +406,7 @@ impl setup::Machine for Computer<'_> {
     fn install(&mut self, piece: Piece, cancel: &Cancel) -> Result<(), Failure> {
         match piece {
             Piece::Cli => {
-                setup::install_cli(self.agent, self.data, cancel, |command| {
+                setup::install_cli(self.agent, self.data, cancel, self.progress, |command| {
                     leave_parent_session(command);
                     command.env("PATH", search_path());
                 })?;

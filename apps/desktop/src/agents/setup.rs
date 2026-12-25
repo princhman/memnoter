@@ -1,6 +1,7 @@
 //! "Set up": installs what an agent is missing, and only that. The CLI comes
-//! from its vendor's own installer, Node from nodejs.org at a pinned checksum,
-//! and the connector from our lockfile. Nothing here runs until the user asks.
+//! from its vendor (Claude's compressed build, Codex's install script), Node
+//! from nodejs.org at a pinned checksum, and the connector from our lockfile.
+//! Nothing here runs until the user asks.
 
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -171,6 +172,11 @@ pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Fetches over https only, hashing as it writes. `progress` gets a percentage.
 pub fn download(url: &str, to: &Path, limit: u64, cancel: &Cancel, progress: &dyn Fn(u8)) -> Result<String, Failure> {
+    download_if_there(url, to, limit, cancel, progress)?.ok_or(Failure::Offline)
+}
+
+/// As `download`, with None when the server has no such file.
+fn download_if_there(url: &str, to: &Path, limit: u64, cancel: &Cancel, progress: &dyn Fn(u8)) -> Result<Option<String>, Failure> {
     let fetch = async {
         let client = reqwest::Client::builder()
             .https_only(true)
@@ -178,12 +184,11 @@ pub fn download(url: &str, to: &Path, limit: u64, cancel: &Cancel, progress: &dy
             .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|_| Failure::Installer)?;
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| Failure::Offline)?;
+        let response = client.get(url).send().await.map_err(|_| Failure::Offline)?;
+        if matches!(response.status().as_u16(), 404 | 410) {
+            return Ok(None);
+        }
+        let mut response = response.error_for_status().map_err(|_| Failure::Offline)?;
         let total = response.content_length().unwrap_or(0);
         let mut file = std::fs::File::create(to)?;
         let (mut hash, mut done, mut shown) = (Sha256::new(), 0u64, 0);
@@ -202,7 +207,7 @@ pub fn download(url: &str, to: &Path, limit: u64, cancel: &Cancel, progress: &dy
             }
         }
         file.flush()?;
-        Ok(format!("{:x}", hash.finalize()))
+        Ok(Some(format!("{:x}", hash.finalize())))
     };
     // Dropping the request is what cancels a stalled connection.
     tauri::async_runtime::block_on(async {
@@ -318,6 +323,150 @@ pub fn install_node(data: &Path, cancel: &Cancel, progress: &dyn Fn(u8)) -> Resu
     swap_in(&archive, &found, build.sha256, build.file.ends_with(".zip"), &top, &node_dir(data), &staging, cancel)
 }
 
+// Claude's compressed build, fetched and unpacked as install.sh does when it
+// finds a `zstd` tool. Its scripts otherwise download the whole binary, and
+// `claude install` then downloads the compressed one as well.
+
+const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
+
+/// Far above its builds, which unpack to about 350 MB.
+const CLAUDE_LIMIT: u64 = 1024 * 1024 * 1024;
+
+/// Claude's name for a system.
+fn claude_platform(os: &str, arch: &str, musl: bool, rosetta: bool) -> Option<String> {
+    let os = match os {
+        "macos" => "darwin",
+        "windows" => "win32",
+        "linux" => "linux",
+        _ => return None,
+    };
+    let cpu = match arch {
+        "x86_64" if os == "darwin" && rosetta => "arm64",
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    let libc = if os == "linux" && musl { "-musl" } else { "" };
+    Some(format!("{os}-{cpu}{libc}"))
+}
+
+/// This computer's, chosen as the install scripts choose it.
+fn this_claude_platform() -> Option<String> {
+    let says = |program: &str, args: &[&str], word: &str| {
+        Command::new(program).args(args).output().is_ok_and(|out| {
+            String::from_utf8_lossy(&out.stdout).contains(word) || String::from_utf8_lossy(&out.stderr).contains(word)
+        })
+    };
+    // install.ps1 asks Windows, not what this app was built for.
+    let arch = if !cfg!(windows) {
+        std::env::consts::ARCH
+    } else if std::env::var("PROCESSOR_ARCHITECTURE").is_ok_and(|arch| arch == "ARM64") {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    let musl = cfg!(target_os = "linux")
+        && (Path::new("/lib/libc.musl-x86_64.so.1").exists()
+            || Path::new("/lib/libc.musl-aarch64.so.1").exists()
+            || says("ldd", &["/bin/ls"], "musl"));
+    let rosetta = cfg!(target_os = "macos") && says("/usr/sbin/sysctl", &["-n", "sysctl.proc_translated"], "1");
+    claude_platform(std::env::consts::OS, arch, musl, rosetta)
+}
+
+/// What `latest` said, only if it is a version and so safe in a URL.
+fn release_version(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (numbers, label) = text.split_once('-').map_or((text, None), |(numbers, label)| (numbers, Some(label)));
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let plain = |label: &str| !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
+    let valid = text.len() <= 64 && numbers.split('.').count() == 3 && numbers.split('.').all(number) && label.is_none_or(plain);
+    valid.then_some(text)
+}
+
+/// One system's entry in a release manifest.
+struct Listed {
+    file: String,
+    checksum: String,
+    size: u64,
+}
+
+fn listed(manifest: &str, platform: &str) -> Option<Listed> {
+    let manifest: serde_json::Value = serde_json::from_str(manifest).ok()?;
+    let entry = manifest.get("platforms")?.get(platform)?;
+    let file = entry.get("binary")?.as_str()?.to_string();
+    let checksum = entry.get("checksum")?.as_str()?.to_string();
+    let size = entry.get("size")?.as_u64()?;
+    let hex = checksum.len() == 64 && checksum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (hex && (1..=CLAUDE_LIMIT).contains(&size)).then_some(Listed { file, checksum, size })
+}
+
+/// Unpacks to exactly `expected`. False: a file our decoder cannot read.
+fn unpack_zstd(from: &Path, to: &Path, expected: &Listed, cancel: &Cancel) -> Result<bool, Failure> {
+    let from = std::io::BufReader::new(std::fs::File::open(from)?);
+    let Ok(mut decoder) = ruzstd::decoding::StreamingDecoder::new(from) else { return Ok(false) };
+    let mut file = std::fs::File::create(to)?;
+    let (mut hash, mut done, mut buffer) = (Sha256::new(), 0u64, vec![0; 128 * 1024]);
+    loop {
+        check(cancel)?;
+        let Ok(count) = decoder.read(&mut buffer) else { return Ok(false) };
+        if count == 0 {
+            break;
+        }
+        done += count as u64;
+        if done > expected.size {
+            return Err(Failure::Damaged);
+        }
+        hash.update(&buffer[..count]);
+        file.write_all(&buffer[..count])?;
+    }
+    if done != expected.size || format!("{:x}", hash.finalize()) != expected.checksum {
+        return Err(Failure::Damaged);
+    }
+    Ok(true)
+}
+
+/// Saves a URL to a file and gives its SHA-256, like `download_if_there`.
+type Fetch<'a> = dyn Fn(&str, &Path, u64, &dyn Fn(u8)) -> Result<Option<String>, Failure> + 'a;
+
+/// The latest `claude`, checked and ready to run in `staging`. None: the release
+/// does not offer it the way we read it, so the install script has to.
+fn claude_binary(platform: &str, staging: &Path, cancel: &Cancel, progress: &dyn Fn(u8), fetch: &Fetch) -> Result<Option<PathBuf>, Failure> {
+    let read = |name: &str| -> Result<Option<String>, Failure> {
+        let to = staging.join("release");
+        let found = fetch(&format!("{CLAUDE_RELEASES}/{name}"), &to, 1024 * 1024, &|_| {})?;
+        Ok(found.and_then(|_| std::fs::read_to_string(&to).ok()))
+    };
+    let Some(latest) = read("latest")? else { return Ok(None) };
+    let Some(version) = release_version(&latest) else { return Ok(None) };
+    let Some(whole) = read(&format!("{version}/manifest.json"))?.and_then(|text| listed(&text, platform)) else {
+        return Ok(None);
+    };
+    let Some(packed) = read(&format!("{version}/manifest.zst.json"))?.and_then(|text| listed(&text, platform)) else {
+        return Ok(None);
+    };
+    let (name, file) = if platform.starts_with("win32") { ("claude.exe", "claude.exe.zst") } else { ("claude", "claude.zst") };
+    if packed.file != file {
+        return Ok(None);
+    }
+    let archive = staging.join(file);
+    let url = format!("{CLAUDE_RELEASES}/{version}/{platform}/{file}");
+    let Some(found) = fetch(&url, &archive, packed.size, progress)? else { return Ok(None) };
+    if found != packed.checksum {
+        return Err(Failure::Damaged);
+    }
+    let binary = staging.join(name);
+    if !unpack_zstd(&archive, &binary, &whole, cancel)? {
+        return Ok(None);
+    }
+    std::fs::remove_file(&archive)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(Some(binary))
+}
+
 // Running installers.
 
 /// Runs to the end in its own process group, ended early by `cancel` or `limit`.
@@ -424,7 +573,7 @@ pub fn installer_command(agent: Agent, script: &Path, windows: bool) -> Command 
     command
 }
 
-pub fn install_cli(agent: Agent, data: &Path, cancel: &Cancel, clean: impl Fn(&mut Command)) -> Result<(), Failure> {
+pub fn install_cli(agent: Agent, data: &Path, cancel: &Cancel, progress: &dyn Fn(u8), clean: impl Fn(&mut Command)) -> Result<(), Failure> {
     let windows = cfg!(windows);
     let staging = data.join("agents").join(".setup");
     std::fs::create_dir_all(&staging)?;
@@ -433,9 +582,22 @@ pub fn install_cli(agent: Agent, data: &Path, cancel: &Cancel, clean: impl Fn(&m
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
     }
-    let script = staging.join(if windows { "install.ps1" } else { "install.sh" });
-    download(installer_url(agent, windows), &script, 2 * 1024 * 1024, cancel, &|_| {})?;
-    let mut command = installer_command(agent, &script, windows);
+    let binary = match this_claude_platform().filter(|_| agent == Agent::Claude) {
+        Some(platform) => claude_binary(&platform, &staging, cancel, progress, &|url, to, limit, progress| {
+            download_if_there(url, to, limit, cancel, progress)
+        })?,
+        None => None,
+    };
+    // Claude's own `install` then puts a copy of itself in place.
+    let mut command = if let Some(binary) = binary {
+        let mut command = Command::new(binary);
+        command.arg("install");
+        command
+    } else {
+        let script = staging.join(if windows { "install.ps1" } else { "install.sh" });
+        download(installer_url(agent, windows), &script, 2 * 1024 * 1024, cancel, &|_| {})?;
+        installer_command(agent, &script, windows)
+    };
     command.current_dir(&staging);
     clean(&mut command);
     let (status, output) = run_step(command, cancel, Duration::from_secs(20 * 60))?;
@@ -470,16 +632,15 @@ pub fn run(machine: &mut impl Machine, cancel: &Cancel, step: &dyn Fn(Piece)) ->
     check(cancel)
 }
 
-/// Roughly what will be downloaded, in megabytes. `zstd`: Claude's script then
-/// fetches the compressed build once. Without it, and on Windows, it fetches the
-/// whole binary, and `claude install` fetches the compressed one as well.
-pub fn megabytes(agent: Agent, missing: &[Piece], windows: bool, zstd: bool) -> u32 {
+/// Roughly what will be downloaded, in megabytes. Claude's is its compressed
+/// build, 120 to 133 MB by system; the script used if that is missing can
+/// download more.
+pub fn megabytes(agent: Agent, missing: &[Piece]) -> u32 {
     missing
         .iter()
         .map(|piece| match piece {
             Piece::Cli => match agent {
-                Agent::Claude if zstd && !windows => 131,
-                Agent::Claude => 458,
+                Agent::Claude => 131,
                 Agent::Codex => 200,
             },
             Piece::Node => node_build().map_or(0, |build| build.megabytes),
@@ -764,16 +925,117 @@ mod tests {
 
     #[test]
     fn the_download_estimate_counts_only_what_is_missing() {
-        assert_eq!(megabytes(Agent::Claude, &[], false, true), 0);
-        assert_eq!(megabytes(Agent::Claude, &[Piece::Connector], false, true), 11);
-        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, true), 131);
-        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], true, true), 458);
-        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli], false, false), 458);
-        // The CLI's two sizes each add to whatever else is missing.
-        let all = [Piece::Cli, Piece::Node, Piece::Connector];
+        assert_eq!(megabytes(Agent::Claude, &[]), 0);
+        assert_eq!(megabytes(Agent::Claude, &[Piece::Connector]), 11);
+        assert_eq!(megabytes(Agent::Claude, &[Piece::Cli]), 131);
         let node = node_build().map_or(0, |build| build.megabytes);
-        assert_eq!(megabytes(Agent::Claude, &all, false, true), 131 + node + 11);
-        assert_eq!(megabytes(Agent::Claude, &all, false, false), 458 + node + 11);
-        assert_eq!(megabytes(Agent::Codex, &[Piece::Cli, Piece::Connector], false, false), 203);
+        assert_eq!(megabytes(Agent::Claude, &ALL), 131 + node + 11);
+        assert_eq!(megabytes(Agent::Codex, &[Piece::Cli, Piece::Connector]), 203);
+    }
+
+    #[test]
+    fn claude_is_named_for_the_system_as_its_scripts_name_it() {
+        for (os, arch, musl, rosetta, name) in [
+            ("macos", "aarch64", false, false, "darwin-arm64"),
+            ("macos", "x86_64", false, false, "darwin-x64"),
+            ("macos", "x86_64", false, true, "darwin-arm64"),
+            ("linux", "x86_64", false, false, "linux-x64"),
+            ("linux", "aarch64", false, false, "linux-arm64"),
+            ("linux", "x86_64", true, false, "linux-x64-musl"),
+            ("linux", "aarch64", true, false, "linux-arm64-musl"),
+            ("windows", "x86_64", false, false, "win32-x64"),
+            ("windows", "aarch64", false, false, "win32-arm64"),
+        ] {
+            assert_eq!(claude_platform(os, arch, musl, rosetta).as_deref(), Some(name));
+        }
+        assert_eq!(claude_platform("linux", "riscv64", false, false), None);
+    }
+
+    /// What a pretend release serves, and how a set up from it ends.
+    struct Release {
+        latest: &'static str,
+        binary: Vec<u8>,
+        /// The unpacked size and checksum it declares.
+        size: u64,
+        checksum: String,
+        packed_checksum: Option<String>,
+        packed_manifest: bool,
+        cancel_at_archive: bool,
+    }
+
+    impl Release {
+        fn new() -> Self {
+            let binary = b"#!/bin/sh\n".repeat(100_000);
+            let (size, checksum) = (binary.len() as u64, format!("{:x}", Sha256::digest(&binary)));
+            Self { latest: "2.1.3\n", binary, size, checksum, packed_checksum: None, packed_manifest: true, cancel_at_archive: false }
+        }
+
+        fn get(&self, dir: &Path) -> (Result<Option<PathBuf>, Failure>, Vec<String>) {
+            let packed = ruzstd::encoding::compress_to_vec(&self.binary[..], ruzstd::encoding::CompressionLevel::Fastest);
+            let manifest = |file: &str, size: u64, checksum: &str| {
+                serde_json::json!({ "platforms": { "linux-x64": { "binary": file, "size": size, "checksum": checksum } } }).to_string()
+            };
+            let packed_checksum = self.packed_checksum.clone().unwrap_or_else(|| format!("{:x}", Sha256::digest(&packed)));
+            let cancel = Cancel::default();
+            let asked = Mutex::new(vec![]);
+            let got = claude_binary("linux-x64", dir, &cancel, &|_| {}, &|url, to, _, _| {
+                let name = url.strip_prefix(CLAUDE_RELEASES).unwrap().to_string();
+                asked.lock().unwrap().push(name.clone());
+                let body = match name.as_str() {
+                    "/latest" => self.latest.as_bytes().to_vec(),
+                    "/2.1.3/manifest.json" => manifest("claude", self.size, &self.checksum).into_bytes(),
+                    "/2.1.3/manifest.zst.json" if self.packed_manifest => manifest("claude.zst", packed.len() as u64, &packed_checksum).into_bytes(),
+                    "/2.1.3/linux-x64/claude.zst" => {
+                        cancel.store(self.cancel_at_archive, Ordering::SeqCst);
+                        packed.clone()
+                    }
+                    _ => return Ok(None),
+                };
+                std::fs::write(to, &body)?;
+                Ok(Some(format!("{:x}", Sha256::digest(&body))))
+            });
+            (got, asked.into_inner().unwrap())
+        }
+    }
+
+    #[test]
+    fn claude_is_only_made_runnable_once_both_checksums_match() {
+        let dir = scratch("claude");
+        let binary = dir.join("claude");
+        let release = Release::new();
+        assert_eq!(release.get(&dir).0, Ok(Some(binary.clone())));
+        assert_eq!(std::fs::read(&binary).unwrap(), release.binary);
+        assert!(!dir.join("claude.zst").exists());
+        let wrong = "0".repeat(64);
+        for (bad, end) in [
+            (Release { packed_checksum: Some(wrong.clone()), ..Release::new() }, Failure::Damaged),
+            (Release { checksum: wrong, ..Release::new() }, Failure::Damaged),
+            (Release { size: 1000, ..Release::new() }, Failure::Damaged),
+            (Release { size: Release::new().size + 1, ..Release::new() }, Failure::Damaged),
+            (Release { cancel_at_archive: true, ..Release::new() }, Failure::Cancelled),
+        ] {
+            let _ = std::fs::remove_file(&binary);
+            assert_eq!(bad.get(&dir).0, Err(end));
+            // Nothing past the declared size is written, and nothing can run.
+            if let Ok(meta) = binary.metadata() {
+                assert!(meta.len() <= bad.size);
+                #[cfg(unix)]
+                assert_eq!(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111, 0);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_is_left_to_its_script_when_the_release_is_not_as_expected() {
+        let dir = scratch("claude-fallback");
+        let missing = Release { packed_manifest: false, ..Release::new() };
+        assert_eq!(missing.get(&dir).0, Ok(None));
+        for latest in ["<html>", "../2.1.3", "2.1.3/../..", "2.1", "2.1.3-", "2.1.3?x=1", ""] {
+            let (got, asked) = Release { latest, ..Release::new() }.get(&dir);
+            assert_eq!((got, asked), (Ok(None), vec!["/latest".to_string()]), "{latest}");
+        }
+        assert_eq!(release_version("2.1.358-rc.1\n"), Some("2.1.358-rc.1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

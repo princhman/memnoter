@@ -125,7 +125,7 @@ export async function checkSetup(agent: AgentId) {
 
 /** What Set up is about to install, and roughly how much that downloads. */
 export function setupPercent({ piece, percent }: SetupState) {
-  return piece === "node" && percent && percent < 100 ? `${percent}%` : undefined;
+  return (piece === "node" || piece === "cli") && percent && percent < 100 ? `${percent}%` : undefined;
 }
 
 export function setupSummary(agent: AgentId, probe: Probe) {
