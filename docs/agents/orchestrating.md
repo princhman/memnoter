@@ -234,8 +234,9 @@ compare before recording; preserve local edits when updating the checkout.
   in `apps/ios/README.md`. The recorder only writes frames when the screen
   changes, so drive the scenario while recording.
 - **minipc** can make Chromium/WebKit proof only (no iOS, no macOS).
-- **Uploads:** share proof in the user's Workbench session as described in
-  `AGENTS.md`. Delete local recordings and screenshots after successful upload.
+- **Uploads:** share proof in the user's Workbench session and add it to
+  the issue's **Evidence** section, both as described in `AGENTS.md`.
+  Delete local recordings and screenshots after successful upload.
 
 **Profiling** (verified on the Mac 2026-11-11 unless marked):
 

@@ -72,7 +72,8 @@ shared-ui also changes iPad and desktop) and which one you actually checked.
 ## Issues and decisions
 
 The Linear issue description is the spec. Its sections are **Done means** (one
-concrete scenario), **First platform**, **Evidence required** and **Decisions**.
+concrete scenario), **First platform**, **Evidence required**, **Evidence** and
+**Decisions**.
 
 - Use local agents in Linear Workbench. Keep questions, answers, proof and
   approvals together in the user's Workbench session. Delegates send these
@@ -100,6 +101,14 @@ Every handback and PR says which level it reached, and on which platform:
 "Built", "installed", "launched", "registered" and "green CI" are not levels.
 Say what you saw, not what you ran. If the issue asks for a level you couldn't
 reach, say so and why.
+
+Attach proof to the issue without being asked. Once you've checked an L2 or
+L3 recording or screenshot, add it to the issue description under
+**Evidence**, after **Evidence required**. Give the level, the platform and
+device, the build stamp or commit, the date, and a sentence on what it shows.
+Then add the uploaded Markdown for each MP4 and PNG. For a later round or
+another platform, add a new entry and keep the earlier ones. The
+orchestrator does this; delegates send their uploads to it.
 
 ## Shared checkout
 
@@ -148,7 +157,8 @@ Other agents often have uncommitted work in the same checkout.
   A still alone is enough for a static change. Lead with what to look for.
 - Upload each file with Linear's `prepare_file_upload` and Workbench's
   `upload_file`. After success, put the returned Markdown unchanged on its
-  own line. Local paths won't display on the user's phone.
+  own line. Local paths won't display on the user's phone. Put the same
+  Markdown in the issue's **Evidence** section (see "Evidence").
 
 ## Data safety
 
@@ -194,7 +204,8 @@ existing PR. Group related changes from the same round when ready together.
 Use `Fixes PRI-<n>` in commits for completed issues and `Refs PRI-<n>` for
 unfinished ones.
 
-Record the outcome on each ready issue and move it to **In Review**,
+Record the outcome and its proof (see "Evidence") on each ready issue and
+move it to **In Review**,
 including behaviour-only fixes supported by checks alone. Share the PR link
 and proof in the original Workbench session, then stop. Leave CI and review
 notifications to Linear. Only follow up on failures, feedback or merges
