@@ -354,7 +354,6 @@ impl Recorder {
     }
 }
 
-/// Quitting closes the audio file cleanly; the next launch files it.
 /// What to do with a press of a window's close button.
 #[cfg(any(windows, target_os = "linux"))]
 pub enum Close {
@@ -407,6 +406,7 @@ pub async fn recording_stop_and_close(window: tauri::WebviewWindow, recorder: ta
     window.close().map_err(|e| e.to_string())
 }
 
+/// Quitting closes the audio file cleanly; the next launch files it.
 pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(recorder) = app.try_state::<Arc<Recorder>>() {
         recorder.stop();

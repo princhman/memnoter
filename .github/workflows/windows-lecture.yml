@@ -4,15 +4,18 @@ name: Windows lecture recording
 # and deletes a lecture in it, from a file of synthetic speech.
 on:
   workflow_dispatch:
-  # Until this file is on main, it can only be started by a push.
-  push:
-    branches:
-      - feat/lecture-recording
   pull_request:
     paths:
       - .github/workflows/windows-lecture.yml
       - apps/desktop/src/recording/**
       - apps/desktop/Cargo.toml
+      - apps/desktop/src/lib.rs
+      - apps/desktop/src/windows.rs
+      - apps/shared-ui/src/lib/lecture.ts
+      - apps/shared-ui/src/components/lecture-button.tsx
+      - apps/shared-ui/src/components/recording-*.tsx
+      - apps/shared-ui/src/components/close-while-recording.tsx
+      - crates/memnoter-core/src/recordings.rs
       - apps/shared-ui/tests/windows/lecture-*
 
 concurrency:
