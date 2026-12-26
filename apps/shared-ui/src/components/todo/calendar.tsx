@@ -86,7 +86,8 @@ export function Calendar({ value, today, onSelect, onLeaveTop, onLeaveBottom, fo
     <div className="py-1">
       <div className="flex h-7 items-center pl-1.5">
         <span className="flex-1 text-sm font-medium" aria-live="polite">{monthName.format(cursor)}</span>
-        <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Previous month" onClick={() => setCursor(addMonths(cursor, -1))}><ChevronLeft className="size-3.5" /></Button>
+        <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Previous month"
+          disabled={cursor.getFullYear() * 12 + cursor.getMonth() <= today.getFullYear() * 12 + today.getMonth()} onClick={() => setCursor(addMonths(cursor, -1))}><ChevronLeft className="size-3.5" /></Button>
         <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Next month" onClick={() => setCursor(addMonths(cursor, 1))}><ChevronRight className="size-3.5" /></Button>
       </div>
       <div className="grid grid-cols-7 justify-items-center text-xs text-muted-foreground" aria-hidden="true">
@@ -97,16 +98,20 @@ export function Calendar({ value, today, onSelect, onLeaveTop, onLeaveBottom, fo
           <div key={week} role="row" className="grid grid-cols-7 justify-items-center">
             {days.slice(week * 7, week * 7 + 7).map(day => {
               const key = dateKey(day);
+              // Past days are shown but cannot be picked.
+              const past = key < todayKey;
               return (
                 <button key={key} type="button" role="gridcell" data-date={key}
                   tabIndex={key === cursorKey ? 0 : -1}
                   aria-label={dayName.format(day)}
                   aria-selected={key === value}
                   aria-current={key === todayKey ? "date" : undefined}
-                  onClick={() => onSelect(key)}
+                  aria-disabled={past || undefined}
+                  onClick={() => { if (!past) onSelect(key); }}
                   className={cn(
                     "size-7 rounded-md text-xs tabular-nums outline-hidden hover:bg-accent focus-visible:inset-ring-2 focus-visible:inset-ring-ring",
                     day.getMonth() !== cursor.getMonth() && "text-muted-foreground/60",
+                    past && "cursor-default text-muted-foreground/40 hover:bg-transparent",
                     key === todayKey && "font-bold text-control-accent",
                     key === value && "bg-primary text-primary-foreground hover:bg-primary",
                   )}>

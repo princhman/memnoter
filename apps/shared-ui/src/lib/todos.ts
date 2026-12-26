@@ -1,6 +1,6 @@
 import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
 import { createStore } from "@tanstack/react-store";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { call } from "./backend.ts";
 import { subscribeDay } from "./day-clock.ts";
@@ -131,6 +131,20 @@ export function useTodoCount(): number {
   return todos.filter(todo => todo.completedAt == null && todo.dueOn && todo.dueOn <= today).length;
 }
 
+// An open todo whose day has passed moves to today, each day, on every device.
+// Each writes the same date, so devices that both move it agree.
+export function useOverdueRollover() {
+  const { todos, isPending } = useTodos();
+  const today = useSyncExternalStore(subscribeDay, todayKey);
+  useEffect(() => {
+    if (isPending || !isWriteAdmitted()) return;
+    for (const todo of todos) {
+      if (todo.deleted || todo.completedAt != null || !todo.dueOn || todo.dueOn >= today) continue;
+      enqueue({ kind: "edit", edit: { id: todo.id, change: { dueOn: today } }, record: false });
+    }
+  }, [todos, isPending, today]);
+}
+
 type Patch = Partial<TodoInput & Pick<Todo, "deleted" | "completedAt">>;
 function toWirePatch(patch: Patch) {
   return {
@@ -146,7 +160,8 @@ function toWirePatch(patch: Patch) {
 type Edit = { id: string; change: Patch; create?: Todo };
 type HistoryEntry = { edit: Edit; inverse: Patch };
 type History = { undo: HistoryEntry[]; redo: HistoryEntry[] };
-type Action = { kind: "edit" | "undo" | "redo"; edit: Edit; failed?: () => void };
+// `record: false` keeps an edit the app made by itself out of undo.
+type Action = { kind: "edit" | "undo" | "redo"; edit: Edit; failed?: () => void; record?: false };
 
 let history: History = { undo: [], redo: [] };
 let visibleHistory = history;
@@ -161,7 +176,7 @@ function dropStep(previous: History, kind: "undo" | "redo"): History {
   return { ...previous, [kind]: previous[kind].slice(0, -1) };
 }
 
-function apply(todos: Todo[], previous: History, { kind, edit }: Action) {
+function apply(todos: Todo[], previous: History, { kind, edit, record }: Action) {
   const before = todos.find(todo => todo.id === edit.id);
   const top = kind === "edit" ? undefined : previous[kind][previous[kind].length - 1];
   if (kind !== "edit" && top?.edit !== edit) return null;
@@ -176,7 +191,9 @@ function apply(todos: Todo[], previous: History, { kind, edit }: Action) {
   if (!todo) return null;
 
   let next: History;
-  if (kind === "edit") {
+  if (kind === "edit" && record === false) {
+    next = previous;
+  } else if (kind === "edit") {
     const inverse: Patch = before
       ? Object.fromEntries(Object.keys(patch).map(key => [key, before[key as keyof Patch]]))
       : { deleted: true };

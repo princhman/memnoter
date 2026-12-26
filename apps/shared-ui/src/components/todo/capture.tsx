@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useCommand } from "@/lib/commands";
 import { action, isComposingKey, matchesShortcut } from "@/lib/shortcuts";
 import { captureTodoPlace, focusOrigin } from "@/lib/todo-source";
+import { useOverdueRollover } from "@/lib/todos";
 import { todoActions } from "./actions";
 import { TodoComposer, type ComposedTodo } from "./composer";
 import { ADD_TODO_EVENT, type TodoPlace } from "./open-capture";
@@ -35,6 +36,8 @@ export function TodoCapture() {
   const input = useRef<HTMLInputElement>(null);
   const day = useDay();
   const today = useMemo(() => new Date(day), [day]);
+  // Mounted for the app's whole life, so overdue todos move on any page.
+  useOverdueRollover();
 
   const show = useCallback((place?: TodoPlace, origin = focusOrigin()) => {
     if (open.current) return;

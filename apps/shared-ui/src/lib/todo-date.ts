@@ -81,6 +81,8 @@ function readPhrase(prefix: string | undefined, phrase: string, now: Date) {
   if (!prefix && /^[A-Z]{3}$/.test(phrase) && weekdays.some(day => day.slice(0, 3) === phrase.toLowerCase())) return null;
   const date = resolveDate(phrase, now);
   if (!date || !Number.isFinite(date.getTime()) || date.getFullYear() > 9999) return null;
+  // A todo cannot be scheduled for a day that has passed.
+  if (dateKey(date) < dateKey(now)) return null;
   return dateKey(date);
 }
 
