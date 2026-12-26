@@ -135,7 +135,8 @@ function Calendar({ data, moduleId, names, onSelect }: {
     [history.data, names, today, moduleId]);
   if (history.isError) return <div role="alert">Couldn’t load activity. <Button variant="link" onClick={() => void history.refetch()}>Retry</Button></div>;
   if (!history.isSuccess) return null;
-  return <ActivityCalendar key={today.getFullYear()} heading="h2" days={activity} today={today} names={names} onSelect={onSelect} />;
+  // The page's period picker covers this too, so the calendar shows the last year without one of its own.
+  return <ActivityCalendar key={today.getFullYear()} heading="h2" yearPicker={false} days={activity} today={today} names={names} onSelect={onSelect} />;
 }
 
 function FutureDue({ data, range, onRange }: { data: Data; range: number; onRange: (range: number) => void }) {
