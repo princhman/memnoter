@@ -7,7 +7,7 @@ import { capabilities } from "@/lib/backend";
 import { ImportFolderDialog } from "./import-folder";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "./ui/dropdown-menu";
 import { useMutation } from "@tanstack/react-query";
-import { call as invoke } from "../lib/backend.ts";
+import { canOpenTourModule, createModuleFromDialog } from "@/lib/onboarding";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { NEW_MODULE_EVENT } from "@/lib/app-events";
@@ -49,13 +49,14 @@ const CreateModule = () => {
 
   const navigate = useNavigate();
   const mutation = useMutation({
-    mutationFn: async (name: string) =>
-      invoke<string>("create_module", { name }),
-    onSuccess: (moduleId) => {
+    mutationFn: createModuleFromDialog,
+    onSuccess: ({ id: moduleId, tour }) => {
       modulesCache.invalidate();
       setName("");
       setOpen(false);
-      void navigate({ to: "/$moduleId", params: { moduleId } });
+      if (!tour || canOpenTourModule(moduleId)) {
+        void navigate({ to: "/$moduleId", params: { moduleId }, replace: tour });
+      }
     },
   });
 

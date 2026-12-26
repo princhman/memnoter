@@ -1,3 +1,5 @@
+import { Onboarding } from "@/components/onboarding";
+import { onboardingAvailable } from "@/lib/onboarding";
 import { useModuleSectionNavigation, useModuleSectionScope } from "@/components/module-section-menu";
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
@@ -345,6 +347,7 @@ const NormalRootLayout = () => {
           <CommandPalette cardScope={sectionScope} />
           <TodoCapture />
           <BackupEditsDialog />
+          {onboardingAvailable && <Onboarding />}
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>
 

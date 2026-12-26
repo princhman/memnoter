@@ -1,3 +1,4 @@
+import { isOnboardingModule } from "@/lib/onboarding";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { queryOptions, useQuery } from "@tanstack/react-query";
@@ -114,6 +115,7 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
     to: "/review",
     search,
     state: { reviewHome: reviewHomeState(router.state.location) },
+    replace: isOnboardingModule(search.module),
   }), [router]);
   const startToday = useCallback(() => { if (canStart) void startSession({ module: moduleId, today: true }); }, [canStart, moduleId, startSession]);
   useEffect(() => {
