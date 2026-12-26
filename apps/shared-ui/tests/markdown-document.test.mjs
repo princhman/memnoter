@@ -96,12 +96,21 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
       element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     });
     await editor.getByRole("img", { name: "Copied" }).waitFor();
+    // A note's audio clip is stored as an image. It can't be embedded, so keep its name.
+    await editor.evaluate(element => {
+      element.editor.commands.focus("end");
+      const data = new DataTransfer();
+      data.setData("text/html", '<img data-file-id="00000000-0000-4000-8000-000000000001" alt="memnoter-audio:mpeg:Vowels.mp3">');
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await editor.getByText("Vowels.mp3").waitFor();
     const afterPaste = revealed();
     await reveal.click();
     await afterPaste;
     assert.ok(saved.includes("- [x] Read it"));
     assert.ok(saved.includes(`![pasted.png](data:image/png;base64,${png})`));
     assert.ok(saved.includes(`![Copied](data:image/png;base64,${png})`));
+    assert.ok(saved.includes("Vowels.mp3") && !saved.includes("memnoter-audio"));
     assert.equal(reveals[reveals.length - 1], saved);
 
     await page.getByRole("button", { name: "Rename file" }).click();

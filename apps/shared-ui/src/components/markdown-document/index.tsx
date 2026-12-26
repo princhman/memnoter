@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { FIND_EVENT } from "@/lib/app-events";
 import { call, fileUrl, isTauri } from "@/lib/backend";
 import { toBase64 } from "@/lib/base64";
+import { isAudioFile } from "@/lib/card-audio";
 import { registerCommand } from "@/lib/commands";
 import { documentDisplayName, documentDownloadName } from "@/lib/document-kinds";
 import { canRevealDocument, documentPath, renameDocument, revealDocumentLabel, revealOrDownloadDocument } from "@/lib/documents";
@@ -146,6 +147,7 @@ async function embeddedImage(blob: Blob) {
 }
 
 async function insertImages(editor: Editor, files: File[], position: number, transfer?: "paste" | "drop") {
+  if (files.some(isAudioFile)) toast.error("Markdown files can't hold audio. Add it to a note instead.");
   const { state } = editor;
   const selection = state.selection;
   // Track a drop or paste point across typing while the image bytes are read.

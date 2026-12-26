@@ -1,5 +1,6 @@
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { Plugin } from "@tiptap/pm/state";
+import { audioLabel, mediaAlt, recordingId } from "./card-audio";
 import { addLineAfterPastedImage } from "./editor-schema/image-plugins";
 import { Extension, InputRule, Node } from "@tiptap/core";
 
@@ -119,8 +120,12 @@ export const MarkdownClipboardImages = Extension.create({
               const content = map(node.content);
               let next = content === node.content ? node : node.copy(content);
               if (node.type.name === "image" || node.type.name === "inlineImage") {
-                const { src, fileId } = node.attrs;
-                next = node.type.create({
+                const { src, fileId, alt } = node.attrs;
+                const audio = audioLabel(alt)?.name ?? (recordingId(src) ? mediaAlt(alt || "Recording") : undefined);
+                // A Markdown file can't hold a note's audio or recording. Keep its name.
+                if (audio) next = node.isInline ? view.state.schema.text(audio, node.marks)
+                  : view.state.schema.nodes.paragraph.create(null, view.state.schema.text(audio));
+                else next = node.type.create({
                   ...node.attrs,
                   clipboardImage: !!fileId || !/^data:image\//i.test(src ?? ""),
                   imageId: null, masks: [], pdfSource: null, drawing: null,
