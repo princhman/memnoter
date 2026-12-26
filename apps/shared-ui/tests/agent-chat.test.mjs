@@ -30,9 +30,11 @@ globalThis.window = {
   },
 };
 
-const { answer, chat, chooseAgent, errorMessage, installMessage, newChat, retry, openChat, send, setAgentHost, setAgentRuntime, stop } = await import("../src/lib/agent/chat.ts");
+const { answer, chat, chooseAgent, errorMessage, loadModels, newChat, retry, openChat, send, setAgentHost, setAgentRuntime, setUpAgent, signInAgain, stop } = await import("../src/lib/agent/chat.ts");
 const { deleteSession } = await import("../src/lib/agent/session.ts");
 const { agentPanel, hideChat, setAgentPanel, setAgentSettings } = await import("../src/lib/agent/settings.ts");
+const { cancelSignIn, checkAccount, sendSignInCode, setSignInRuntime, signIn, startSignIn } = await import("../src/lib/agent/sign-in.ts");
+const { cancelSetup, checkSetup, resumeSetup, setSetupRuntime, setup, setupPercent, setupStep, setupSummary, startSetup } = await import("../src/lib/agent/setup.ts");
 const { closePanel } = await import("../src/lib/side-panel.ts");
 
 /** The app data folder's chat files, which outlive the app. */
@@ -56,7 +58,6 @@ function fakeAgent(calls, { kept = new Set(), chats = chatFiles() } = {}) {
   fake.runtime = {
     chats,
     probe: async () => ({ state: "ready" }),
-    install: async () => {},
     async connect(_agent, onEvent, aside) {
       fake.started++;
       // The app runs one agent per window: a new one ends the last, unless it is a side job.
@@ -364,8 +365,8 @@ const lost = text => ({ code: -32603, message: "Internal error", data: { message
 
 test("an agent's failure says what happened and what to do", () => {
   const time = resetsAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  assert.equal(errorMessage("claude", signedOut), "Claude Code is signed out. Run `claude` in a terminal and sign in, then try again.");
-  assert.equal(errorMessage("codex", { code: -32000, message: "Authentication required" }), "Codex is signed out. Run `codex login` in a terminal and sign in, then try again.");
+  assert.equal(errorMessage("claude", signedOut), "Claude Code is signed out.");
+  assert.equal(errorMessage("codex", { code: -32000, message: "Authentication required" }), "Codex is signed out.");
   const limit = errorMessage("claude", usedUp);
   assert.ok(limit.startsWith("Claude Code has reached its usage limit. It resets on ") && limit.endsWith(` at ${time}.`), limit);
   assert.ok(!limit.includes("\u00b7"));
@@ -381,16 +382,26 @@ test("an agent's failure says what happened and what to do", () => {
   assert.equal(errorMessage("codex", lost({ httpConnectionFailed: { httpStatusCode: null } })), "Could not reach OpenAI. Check your connection and try again.");
 });
 
-test("a missing or old CLI is named as it is", async () => {
-  for (const [probe, expected] of [
-    [{ state: "cli-missing" }, "Claude Code is not installed. Install it, sign in from a terminal, then try again."],
-    [{ state: "cli-old", version: "2.0.0", minimum: "2.1.327" }, "Claude Code 2.0.0 is too old. Update to 2.1.327 or newer."],
+test("what Set up can fix says so, and nothing is installed by sending", async () => {
+  for (const [probe, expected, offers] of [
+    [{ state: "setup", missing: ["cli"] }, "Claude Code needs setting up.", true],
+    [{ state: "setup", missing: ["cli"], version: "2.0.0" }, "Claude Code 2.0.0 is too old.", true],
+    [{ state: "setup", missing: ["node", "connector"] }, "Claude Code needs setting up.", true],
+    [{ state: "unsupported" }, "Node.js 22 or newer with npm is needed. Install it and try again.", undefined],
   ]) {
     newChat();
+    setAgentSettings({ enabled: true });
+    const installs = fakeSetup();
+    setSetupRuntime(installs.runtime);
     const fake = fakeAgent([]);
     setAgentRuntime({ ...fake.runtime, probe: async () => probe });
     await send("hello");
     assert.equal(chat.state.messages.at(-1).text, expected);
+    assert.equal(chat.state.messages.at(-1).setup, offers);
+    newChat();
+    await loadModels();
+    assert.equal(installs.runs, 0);
+    assert.equal(fake.started, 0);
   }
 });
 
@@ -436,14 +447,6 @@ test("move_file moves across modules with the Files view's command, and says whe
   refusal = undefined;
 });
 
-test("an install that fails says so briefly, and offline first of all", () => {
-  const offline = "npm error code ENOTFOUND\nnpm error syscall getaddrinfo\nnpm error network request to https://registry.npmjs.org/x failed";
-  assert.equal(installMessage("claude", offline), "Could not download the Claude Code adapter. Check your connection and try again.");
-  const broken = "cut off mid li\nnpm error code EACCES\nnpm error " + "x".repeat(900);
-  assert.equal(installMessage("codex", broken), "Could not install the Codex adapter. code EACCES");
-  assert.equal(installMessage("codex", "npm was not found. Install Node.js 22 or newer."), "Could not install the Codex adapter. npm was not found. Install Node.js 22 or newer.");
-});
-
 test("deleting a chat from an agent that never answers gives up and stops it", async () => {
   const fake = fakeAgent([]);
   let stopped = false;
@@ -453,4 +456,266 @@ test("deleting a chat from an agent that never answers gives up and stops it", a
   };
   await assert.rejects(deleteSession("claude", { ...fake.runtime, connect }, "s1", 50), /did not answer/);
   assert.ok(stopped);
+});
+
+/** A CLI's sign-in. `exit` is how its browser flow ends. */
+function fakeSignIn({ account = "signed-in" } = {}) {
+  const fake = { started: [], stopped: 0, checks: 0, codes: [], account };
+  fake.runtime = {
+    account: async () => { fake.checks++; return fake.account; },
+    start: async (agent, method, onEvent) => {
+      fake.started.push([agent, method]);
+      fake.link = url => onEvent({ type: "link", url });
+      fake.exit = ok => onEvent({ type: "exit", ok });
+      return { send: async code => { fake.codes.push(code); }, stop: async () => { fake.stopped++; onEvent({ type: "exit", ok: false }); } };
+    },
+  };
+  return fake;
+}
+
+async function signedOutChat(calls = [["list_modules", {}]]) {
+  cancelSignIn();
+  newChat();
+  setAgentSettings({ enabled: true, approval: "never", agent: "claude" });
+  const state = { out: true };
+  const agent = fakeAgent([...calls, ["fail", { error: signedOut, while: () => state.out }]]);
+  setAgentRuntime(agent.runtime);
+  const cli = fakeSignIn();
+  setSignInRuntime(cli.runtime);
+  await send("hello");
+  assert.equal(chat.state.messages.at(-1).signedOut, true);
+  return { agent, cli, state };
+}
+
+test("signing in resends the message once", async () => {
+  const { agent, cli, state } = await signedOutChat();
+  const done = signInAgain();
+  await until(() => cli.exit);
+  cli.link("https://claude.ai/oauth/authorize?x");
+  assert.equal(signIn.state.waiting, "claude");
+  assert.equal(signIn.state.link, "https://claude.ai/oauth/authorize?x");
+  await sendSignInCode(" abc#def ");
+  assert.deepEqual(cli.codes, ["abc#def"]);
+  state.out = false;
+  cli.exit(true);
+  await done;
+  assert.deepEqual(cli.started, [["claude", "subscription"]]);
+  assert.deepEqual(agent.prompts, ["hello", "hello"]);
+  assert.equal(agent.started, 2, "a new process, which sees the sign-in");
+  assert.deepEqual(chat.state.messages.map(message => message.type), ["user", "step"]);
+  assert.deepEqual(signIn.state, {});
+});
+
+test("signing in after a turn that changed something does not send it again", async () => {
+  const { agent, cli } = await signedOutChat([create]);
+  const done = signInAgain("console");
+  await until(() => cli.exit);
+  cli.exit(true);
+  await done;
+  assert.deepEqual(cli.started, [["claude", "console"]]);
+  assert.equal(agent.prompts.length, 1);
+  assert.equal(chat.state.messages.at(-1).text, "Signed in to Claude Code.");
+});
+
+test("a sign-in that fails, is cancelled or times out goes back to Sign in", async () => {
+  const ends = [
+    // Refused in the browser, a bad code, or ended by the app's time limit.
+    [cli => cli.exit(false), "Sign-in did not finish. Try again."],
+    // Finished, yet the status command disagrees.
+    [cli => { cli.account = "signed-out"; cli.exit(true); }, "Sign-in did not finish. Try again."],
+    [() => cancelSignIn(), "Sign-in cancelled."],
+  ];
+  for (const [end, text] of ends) {
+    const { agent, cli } = await signedOutChat();
+    const done = signInAgain();
+    await until(() => cli.exit);
+    end(cli);
+    await done;
+    assert.deepEqual(signIn.state, { failed: { agent: "claude", text } });
+    assert.equal(agent.prompts.length, 1);
+    assert.equal(chat.state.messages.at(-1).signedOut, true);
+  }
+});
+
+test("there is one sign-in at a time, and cancel stops it even while it starts", async () => {
+  cancelSignIn();
+  const cli = fakeSignIn();
+  setSignInRuntime(cli.runtime);
+  setAgentSettings({ enabled: true });
+  const first = startSignIn("claude");
+  assert.equal(await startSignIn("claude"), false);
+  assert.equal(await startSignIn("codex"), false);
+  cancelSignIn();
+  assert.equal(await first, false);
+  assert.equal(cli.started.length, 1);
+  assert.equal(cli.stopped, 1);
+  assert.equal(cli.checks, 0);
+});
+
+test("a chat that moved on is not sent again", async () => {
+  const { agent, cli } = await signedOutChat();
+  const done = signInAgain();
+  await until(() => cli.exit);
+  newChat();
+  cli.exit(true);
+  await done;
+  assert.equal(agent.prompts.length, 1);
+  assert.equal(chat.state.messages.length, 0);
+});
+
+test("turning the feature off stops the sign-in, and off starts nothing", async () => {
+  const { cli } = await signedOutChat();
+  const done = signInAgain();
+  await until(() => cli.exit);
+  setAgentSettings({ enabled: false });
+  await done;
+  assert.equal(cli.stopped, 1);
+  assert.deepEqual(signIn.state, {});
+  assert.equal(await startSignIn("claude"), false);
+  assert.equal(await checkAccount("claude"), undefined);
+  assert.equal(cli.started.length, 1);
+  assert.equal(cli.checks, 0);
+});
+
+/** The app's Set up. `finish` and `fail` end the one that is running. */
+function fakeSetup() {
+  const fake = { runs: 0, cancels: 0, probes: 0, ready: false };
+  fake.runtime = {
+    probe: async () => { fake.probes++; return fake.ready ? { state: "ready", missing: [] } : { state: "setup", missing: ["cli", "node", "connector"], megabytes: 176 }; },
+    run: (agent, onEvent) => new Promise((resolve, reject) => {
+      fake.runs++;
+      fake.event = onEvent;
+      fake.finish = () => { fake.ready = true; resolve(); };
+      fake.fail = code => reject(code);
+    }),
+    cancel: async () => { fake.cancels++; fake.fail("cancelled"); },
+  };
+  return fake;
+}
+
+/** A chat whose first message found nothing installed. */
+async function chatNeedingSetup({ account = "signed-out" } = {}) {
+  cancelSignIn();
+  newChat();
+  setAgentSettings({ enabled: true, approval: "never", agent: "claude" });
+  const installs = fakeSetup();
+  setSetupRuntime(installs.runtime);
+  const cli = fakeSignIn({ account });
+  setSignInRuntime(cli.runtime);
+  const agent = fakeAgent([["list_modules", {}]]);
+  setAgentRuntime({ ...agent.runtime, probe: installs.runtime.probe });
+  await send("hello");
+  assert.equal(chat.state.messages.at(-1).setup, true);
+  return { agent, cli, installs };
+}
+
+test("Set up goes on to sign in, then sends the waiting message", async () => {
+  const { agent, cli, installs } = await chatNeedingSetup();
+  const done = setUpAgent("claude");
+  await until(() => installs.event);
+  installs.event({ type: "step", piece: "node" });
+  installs.event({ type: "progress", percent: 40 });
+  assert.equal(setupStep("claude", setup.state), "Downloading Node.js");
+  assert.equal(setupPercent(setup.state), "40%");
+  installs.finish();
+  await until(() => cli.exit);
+  assert.equal(chat.state.messages.at(-1).text, "Claude Code is signed out.");
+  assert.equal(agent.prompts.length, 0);
+  cli.account = "signed-in";
+  cli.exit(true);
+  await done;
+  assert.deepEqual(agent.prompts, ["hello"]);
+  assert.deepEqual(chat.state.messages.map(message => message.type), ["user", "step"]);
+});
+
+test("Set up sends the waiting message at once when already signed in", async () => {
+  const { agent, cli, installs } = await chatNeedingSetup({ account: "signed-in" });
+  const done = setUpAgent("claude");
+  await until(() => installs.finish);
+  installs.finish();
+  await done;
+  assert.equal(cli.started.length, 0);
+  assert.deepEqual(agent.prompts, ["hello"]);
+});
+
+test("a failed Set up says why in one sentence and can be tried again", async () => {
+  const { agent, cli, installs } = await chatNeedingSetup({ account: "signed-in" });
+  for (const [code, text] of [
+    ["offline", "Could not download. Check your connection and try again."],
+    ["disk", "There is not enough free disk space."],
+    ["damaged", "A download was damaged, so it was not installed."],
+    ["blocked", "Your computer blocked the installer."],
+    ["anything else", "The installer did not finish."],
+  ]) {
+    const done = setUpAgent("claude");
+    installs.fail(code);
+    await done;
+    assert.deepEqual(setup.state, { failed: { agent: "claude", text } });
+    assert.equal(chat.state.messages.at(-1).setup, true);
+  }
+  const done = setUpAgent("claude");
+  installs.finish();
+  await done;
+  assert.deepEqual(setup.state, {});
+  assert.equal(cli.started.length, 0);
+  assert.deepEqual(agent.prompts, ["hello"]);
+});
+
+test("a reloaded page shows the set up still running, and can cancel it", async () => {
+  setAgentSettings({ enabled: true, approval: "never", agent: "claude" });
+  let status = { agent: "claude", piece: "node", percent: 40 };
+  const installs = fakeSetup();
+  setSetupRuntime({ ...installs.runtime, status: async () => status, cancel: async () => { status = null; } });
+  const done = resumeSetup(5);
+  await until(() => setup.state.running);
+  assert.deepEqual(setup.state, { running: "claude", piece: "node", percent: 40 });
+  assert.equal(await startSetup("claude"), false);
+  cancelSetup();
+  await done;
+  assert.deepEqual(setup.state, { failed: { agent: "claude", text: "Set up cancelled." } });
+  setup.setState(() => ({}));
+  await resumeSetup(5);
+  assert.deepEqual(setup.state, {});
+});
+
+test("there is one Set up at a time, and Cancel at any step stops it", async () => {
+  for (const piece of [undefined, "cli", "node", "connector"]) {
+    const { agent, cli, installs } = await chatNeedingSetup();
+    const done = setUpAgent("claude");
+    assert.equal(await startSetup("claude"), false);
+    assert.equal(await startSetup("codex"), false);
+    if (piece) installs.event({ type: "step", piece });
+    cancelSetup();
+    await done;
+    assert.equal(installs.runs, 1);
+    assert.equal(installs.cancels, 1);
+    assert.equal(setup.state.failed.text, "Set up cancelled.");
+    assert.equal(cli.started.length, 0);
+    assert.equal(agent.prompts.length, 0);
+  }
+});
+
+test("with the feature off nothing is probed or installed, and turning it off cancels", async () => {
+  const { installs } = await chatNeedingSetup();
+  const done = setUpAgent("claude");
+  setAgentSettings({ enabled: false });
+  await done;
+  assert.equal(installs.cancels, 1);
+  assert.deepEqual(setup.state, {});
+  const probes = installs.probes;
+  assert.equal(await checkSetup("claude"), undefined);
+  assert.equal(await startSetup("claude"), false);
+  assert.equal(installs.runs, 1);
+  assert.equal(installs.probes, probes);
+  // Turning it on again downloads nothing by itself.
+  setAgentSettings({ enabled: true });
+  assert.equal(installs.runs, 1);
+});
+
+test("the line before Set up names only what is missing and its size", () => {
+  assert.equal(setupSummary("claude", { state: "setup", missing: ["cli", "node", "connector"], megabytes: 176 }),
+    "Set up installs Claude Code, Node.js and the Claude Code connector. About 180 MB to download.");
+  assert.equal(setupSummary("codex", { state: "setup", missing: ["connector"], megabytes: 3 }),
+    "Set up installs the Codex connector. About 3 MB to download.");
+  assert.equal(setupSummary("claude", { state: "ready", missing: [] }), undefined);
 });
