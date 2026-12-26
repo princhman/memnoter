@@ -1,6 +1,6 @@
 import { PresentationViewer } from "./presentation/preload";
 import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
-import { FileText, PenLine, Presentation, SquareSigma, TextInitial } from "lucide-react";
+import { AudioLines, FileText, PenLine, Presentation, SquareSigma, TextInitial } from "lucide-react";
 import type { PdfViewer } from "@/components/pdf-viewer";
 import type { ComponentProps } from "react";
 
@@ -54,9 +54,11 @@ export const documentKinds = {
   latex: { kind: "latex", label: "LaTeX", subject: "LaTeX document", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: SquareSigma, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
   pptx: { kind: "pptx", label: "Presentation", subject: "presentation", extensions: ["pptx"], mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: Presentation, editable: true, viewer: PresentationViewer },
   handwriting: { kind: "handwriting", label: "Handwriting", subject: "handwriting document", extensions: ["memink"], mime: "application/vnd.memnoter.handwriting", icon: PenLine, editable: false, viewer: HandwritingPlaceholder },
+  recording: { kind: "recording", label: "Recording", subject: "recording", extensions: ["m4a"], mime: "audio/mp4", icon: AudioLines, editable: false, viewer: lazy(() => import("@/components/recording-viewer").then(m => ({ default: m.RecordingViewer }))) },
 } satisfies Record<string, { kind: string; label: string; subject: string; extensions: string[]; mime: string; icon: typeof FileText; editable: boolean; viewer: Viewer }>;
 export type DocumentKind = keyof typeof documentKinds;
-export const documentExtensions = Object.values(documentKinds).flatMap(kind => kind.extensions);
+// Recordings are made in the app, never imported as files.
+export const documentExtensions = Object.values(documentKinds).filter(kind => kind.kind !== "recording").flatMap(kind => kind.extensions);
 export function acceptsDocument(name: string) {
   const extension = name.split(".").pop()?.toLowerCase();
   return extension === "zip" || extension === "doc" || extension === "ppt" || documentExtensions.some(item => item === extension);

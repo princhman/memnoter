@@ -1,12 +1,13 @@
 import type { JSONContent } from "@tiptap/core";
-import { AUDIO_FALLBACK, audioLabel, mediaAlt } from "./card-audio.ts";
+import { AUDIO_FALLBACK, audioLabel, mediaAlt, recordingId } from "./card-audio.ts";
 import type { DocumentRecord } from "./documents";
 
 export const documentBoundary = "<!-- memnoter:documents -->";
 
 export function backupDocument(doc: Pick<DocumentRecord, "id" | "kind" | "name" | "contentId">) {
   // The path stays stable as revisions change. LaTeX projects are ZIP archives.
-  const filename = `${doc.id}.${doc.kind === "latex" ? "zip" : doc.kind === "handwriting" ? "memink" : doc.kind}`;
+  const extension = doc.kind === "latex" ? "zip" : doc.kind === "handwriting" ? "memink" : doc.kind === "recording" ? "m4a" : doc.kind;
+  const filename = `${doc.id}.${extension}`;
   return { name: doc.name, filename, asset_id: doc.contentId };
 }
 
@@ -87,7 +88,8 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
         const id: unknown = node.attrs?.fileId;
         const src: unknown = node.attrs?.src;
         const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : "";
-        const path = typeof id === "string" && id ? imagePath(id) : typeof src === "string" ? src : "";
+        const file = typeof id === "string" && id ? id : recordingId(src);
+        const path = file ? imagePath(file) : typeof src === "string" ? src : "";
         const audio = audioLabel(alt);
         const label = markdownLabel(audio?.name ?? mediaAlt(alt));
         return path ? `${audio ? "" : "!"}[${label}](${destination(path)})` : label;

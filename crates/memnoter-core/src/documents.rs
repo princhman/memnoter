@@ -15,6 +15,8 @@ pub struct DocumentRecord {
     pub page_count: Option<i64>,
     pub created_at: i64,
     pub available: bool,
+    /// A recording whose audio here still holds a part deleted elsewhere.
+    pub updating: bool,
     pub kind: String,
     pub content_id: String,
 }
@@ -152,8 +154,21 @@ fn add_document_bytes_named(
     validate_size(bytes.len() as u64)?;
     let kind = detect_kind(&bytes, source_name)?;
     let name = name.as_deref().unwrap_or(source_name);
-    let file_type = mime(kind);
     let id = Uuid::new_v4().to_string();
+    insert_document(data_dir, db, id, kind, module_id, name, bytes)
+}
+
+pub(crate) fn insert_document(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    kind: &str,
+    module_id: Option<String>,
+    name: &str,
+    bytes: Vec<u8>,
+) -> CommandResult<DocumentRecord> {
+    validate_size(bytes.len() as u64)?;
+    let file_type = mime(kind);
     let conn = db.lock()?;
     if let Some(module_id) = &module_id {
         conn.query_row("select id from modules where id = ?1", [module_id], |_| {
@@ -231,13 +246,16 @@ fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
         page_count: row.get(5)?,
         created_at: row.get(6)?,
         available: false,
+        updating: false,
         kind: row.get(7)?,
         content_id: row.get(8)?,
     })
 }
 
-fn with_availability(data_dir: &Path, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
-    record.available = files::assets::path(data_dir, &record.content_id)?.is_file();
+fn with_availability(data_dir: &Path, conn: &Connection, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
+    let here = files::assets::path(data_dir, &record.content_id)?.is_file();
+    record.updating = here && record.kind == "recording" && crate::recordings::outdated(conn, &record.id, &record.content_id)?;
+    record.available = here && !record.updating;
     Ok(record)
 }
 
@@ -253,7 +271,7 @@ fn records(
     .map_err(db_err)?
     .query_map([module_id], from_row)
     .map_err(db_err)?
-    .map(|row| with_availability(data_dir, row.map_err(db_err)?))
+    .map(|row| with_availability(data_dir, conn, row.map_err(db_err)?))
     .collect()
 }
 
@@ -263,7 +281,7 @@ fn document_record(data_dir: &Path, conn: &Connection, id: &str) -> CommandResul
         .optional()
         .map_err(db_err)?
         .ok_or("Document not found")?;
-    with_availability(data_dir, record)
+    with_availability(data_dir, conn, record)
 }
 
 pub fn list_documents(
@@ -643,8 +661,51 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
     remove_bytes(&path)
 }
 
+/// Points a recording at trimmed audio. The document keeps its id, so players
+/// in notes go on working.
+pub(crate) fn replace_recording_content(
+    conn: &Connection,
+    id: &str,
+    asset: &str,
+    path: &Path,
+    size: usize,
+) -> CommandResult<()> {
+    validate_size(size as u64)?;
+    let (previous, history): (String, String) = conn
+        .query_row("select content_id,history from documents where id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db_err)?;
+    let mut history: Vec<String> = serde_json::from_str(&history).map_err(db_err)?;
+    history.insert(0, previous.clone());
+    history.truncate(20);
+    conn.execute(
+        "insert into files(id,module_id,path,file_type) select ?2,coalesce(module_id,''),?3,?4 from documents where id=?1",
+        params![id, asset, path.to_string_lossy(), mime("recording")],
+    )
+    .map_err(db_err)?;
+    track_asset(conn, id, asset)?;
+    conn.execute(
+        "update documents set content_id=?2,published_id=?2,size=?3,published_size=?3,published_local=1,dirty=0,fallback_id=null,history=?4 where id=?1",
+        params![id, asset, size as i64, serde_json::to_string(&history).map_err(db_err)?],
+    )
+    .map_err(db_err)?;
+    conn.execute("update document_assets set published=1 where content_id=?1", [asset])
+        .map_err(db_err)?;
+    sync::record_document(conn, id, false)?;
+    if sync::is_enabled(conn)? {
+        conn.execute("insert or ignore into sync_file_uploads(file_id) values (?1)", [asset])
+            .map_err(db_err)?;
+        // The server's copy goes once the new one has arrived there.
+        sync::retire_word_asset(conn, &previous, asset)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn remove_rows(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<bool> {
     crate::pdf_annotations::retire(conn, id)?;
+    for table in ["recording_transcripts", "recording_views", "recording_cuts", "recording_audio"] {
+        conn.execute(&format!("delete from {table} where document_id=?1"), [id])
+            .map_err(db_err)?;
+    }
     conn.execute("delete from files where id in (select content_id from document_assets where document_id=?1) and not exists(select 1 from document_assets a where a.content_id=files.id and a.document_id<>?1)",[id]).map_err(db_err)?;
     conn.execute("delete from sync_file_uploads where file_id in (select content_id from document_assets where document_id=?1)",[id]).map_err(db_err)?;
     let removed = conn
@@ -742,6 +803,15 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         zip_entry: Some("ppt/presentation.xml"),
     },
     EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: Some("memnoter-latex.json") },
+    // Audio only changes when the user deletes part of it, and the transcript
+    // arrives later (see recordings.rs). Its own vault map keeps released builds from seeing it.
+    EditableKind {
+        kind: "recording",
+        mime: "audio/x-memnoter-recording+mp4",
+        extension: "m4a",
+        vault_map: "recordingDocuments",
+        zip_entry: None,
+    },
     EditableKind {
         kind: "handwriting",
         mime: "application/vnd.memnoter.handwriting",

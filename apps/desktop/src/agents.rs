@@ -646,6 +646,7 @@ fn kill_tree(pid: u32) {
     #[cfg(unix)]
     {
         // Children that made their own group are only reachable by parentage.
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut tree = vec![pid as i32];
         #[cfg(target_os = "linux")]
         {

@@ -38,6 +38,8 @@ import { AgentDock } from "@/components/agent/dock";
 import { SidePanelButton } from "@/components/side-panel-tabs";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { UndoRedo } from "@/components/undo-redo";
+import { LectureButton } from "@/components/lecture-button";
+import { useSavedRecordingToasts } from "@/lib/lecture";
 import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -46,6 +48,7 @@ import { ArrowLeft, ArrowRight, ChartColumn, Layers, PanelsTopLeft, Play, Settin
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
+import CloseWhileRecording from "@/components/close-while-recording";
 import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { registerCommand, useCommand } from "@/lib/commands";
 import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
@@ -186,6 +189,7 @@ const NormalRootLayout = () => {
   const sessionPage = visiblePath === "/review" && inReviewSession(search as ReviewSearch);
   const reviewSubview = sessionPage || visiblePath === "/cards" || visiblePath === "/statistics";
   const reviewFromNote = useRouterState({ select: state => state.location.state.reviewFromNote }) && sessionPage;
+  const matchedNote = useRouterState({ select: state => state.matches[state.matches.length - 1]?.routeId === "/$moduleId/" });
   const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
   const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
   const backToReview = useBackToReview();
@@ -195,6 +199,7 @@ const NormalRootLayout = () => {
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();
+  useSavedRecordingToasts(navigate);
   const sectionScope = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
   useCommand({ ...action("navigation.review"), icon: Layers, keywords: ["flashcards"],
@@ -311,6 +316,7 @@ const NormalRootLayout = () => {
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
                 <ModuleReviewAction />
+                <LectureButton notePage={matchedNote} />
                 {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
                 <SidePanelButton />
               </div>
@@ -349,6 +355,7 @@ const NormalRootLayout = () => {
       </MentionProvider></ActiveEditorProvider>
 
       <SaveStatus />
+      <CloseWhileRecording />
 
     </>
   );
