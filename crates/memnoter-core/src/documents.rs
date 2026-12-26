@@ -956,6 +956,11 @@ pub(crate) fn validate_handwriting(bytes: &[u8]) -> CommandResult<()> {
 }
 
 fn detect_kind(bytes: &[u8], name: &str, stored_kind: Option<&str>) -> CommandResult<&'static str> {
+    // An open Markdown file may start with any text, even another format's signature.
+    if stored_kind == Some("markdown") {
+        std::str::from_utf8(bytes).map_err(|_| "Markdown files must be valid UTF-8")?;
+        return Ok("markdown");
+    }
     if bytes.starts_with(HANDWRITING_MAGIC) {
         validate_handwriting(bytes)?;
         return Ok("handwriting");
@@ -984,7 +989,7 @@ fn detect_kind(bytes: &[u8], name: &str, stored_kind: Option<&str>) -> CommandRe
                 return Ok(entry.kind);
             }
         }
-    } else if stored_kind.map_or_else(|| markdown_stem(name).is_some(), |kind| kind == "markdown") {
+    } else if stored_kind.is_none() && markdown_stem(name).is_some() {
         std::str::from_utf8(bytes).map_err(|_| "Markdown files must be valid UTF-8")?;
         return Ok("markdown");
     }

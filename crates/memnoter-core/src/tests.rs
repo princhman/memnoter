@@ -1373,9 +1373,23 @@ fn markdown_save_round_trips_after_rename_and_rejects_invalid_utf8() {
         .unwrap_err(),
         "Markdown files must be valid UTF-8"
     );
-    let stored = read_document_content(&f.dir, &f.db, doc.id).unwrap();
+    let stored = read_document_content(&f.dir, &f.db, doc.id.clone()).unwrap();
     assert_eq!(stored.content_id, saved.content_id);
     assert_eq!(stored.base64, bytes);
+    // Prose may begin with another format's signature.
+    let mut current = saved.content_id;
+    for text in ["%PDF- is how a PDF starts", "MNINK001 notes"] {
+        let next = save_document_content(
+            &f.dir,
+            &f.db,
+            doc.id.clone(),
+            encode_document_content(text.as_bytes()),
+            current,
+        )
+        .unwrap();
+        assert_eq!(next.kind, "markdown");
+        current = next.content_id;
+    }
 }
 
 #[test]

@@ -54,15 +54,16 @@ function openMarkdown(bytes: Uint8Array, revision: number, session: Session) {
   const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
   const lineEnding = source.includes("\r\n") ? "\r\n" : "\n";
   const ending = source.match(/(?:\r?\n)+$/)?.[0] ?? "";
-  const originalBlocks = new Map<string, string[]>();
+  // Reuse a block's own text while it still says the same thing. The index is on
+  // the node, so equal-looking blocks can't swap text when one is deleted.
+  const originalBlocks: { key: string; source: string }[] = [];
   const json = markdownToJSON(source.slice(bom.length), undefined, {
     ...format,
     onSourceBlock(node, original) {
       const normalized = schema.nodeFromJSON(node).toJSON();
       const key = jsonToMarkdown({ type: "doc", content: [normalized] }, noAssetPath, format);
-      const existing = originalBlocks.get(key);
-      if (existing) existing.push(original);
-      else originalBlocks.set(key, [original]);
+      node.attrs = { ...node.attrs, sourceBlock: originalBlocks.length };
+      originalBlocks.push({ key, source: original });
     },
   });
   const initial = schema.nodeFromJSON(json);
@@ -106,13 +107,11 @@ function openMarkdown(bytes: Uint8Array, revision: number, session: Session) {
     };
     embed(snapshot);
     await Promise.all(work);
-    const offsets = new Map<string, number>();
     const result = jsonToMarkdown(snapshot, noAssetPath, {
       ...format,
-      sourceForBlock(key) {
-        const index = offsets.get(key) ?? 0;
-        offsets.set(key, index + 1);
-        return originalBlocks.get(key)?.[index];
+      sourceForBlock(node, markdown) {
+        const block = originalBlocks[node.attrs?.sourceBlock ?? -1];
+        return block?.key === markdown ? block.source : undefined;
       },
     });
     return new TextEncoder().encode(bom + result.replace(/\r?\n/g, lineEnding) + ending).buffer as ArrayBuffer;

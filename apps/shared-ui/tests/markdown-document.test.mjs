@@ -17,7 +17,7 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
       id: "reading", name: "Reading.markdown", moduleId: "", moduleName: "", size: 30,
       pageCount: null, available: true, kind: "markdown", contentId: "original", createdAt: 0,
     };
-    const original = "---\r\ntag: draft\r\n---\r\n\r\n# Reading\r\n\r\nA :: B {{plain}}\r\n\r\n- [ ] Read it\r\n\r\n<div>Keep this HTML</div>\r\n";
+    const original = "---\r\ntag: draft\r\n---\r\n\r\n# Reading\r\n\r\nA :: B {{plain}}\r\n\r\n- [ ] Read it\r\n\r\n<div>Keep this HTML</div>\r\n\r\n```js title=\"A\"\r\nsame\r\n```\r\n\r\n```js title=\"B\"\r\nsame\r\n```\r\n";
     let saved = original;
     const writes = [];
     const reveals = [];
@@ -112,6 +112,17 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
     assert.ok(saved.includes(`![Copied](data:image/png;base64,${png})`));
     assert.ok(saved.includes("Vowels.mp3") && !saved.includes("memnoter-audio"));
     assert.equal(reveals[reveals.length - 1], saved);
+
+    // Equal-looking blocks keep their own source when the first is deleted.
+    await editor.evaluate(({ editor }) => {
+      let found;
+      editor.state.doc.descendants((node, pos) => { if (!found && node.type.name === "codeBlock") found = { from: pos, to: pos + node.nodeSize }; });
+      editor.commands.deleteRange(found);
+    });
+    const afterDelete = revealed();
+    await reveal.click();
+    await afterDelete;
+    assert.ok(saved.includes('title="B"') && !saved.includes('title="A"'), saved);
 
     await page.getByRole("button", { name: "Rename file" }).click();
     await page.getByRole("textbox", { name: "Name" }).fill("Updated.markdown");

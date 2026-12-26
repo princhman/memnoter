@@ -36,7 +36,7 @@ function codeFence(text: string, minimum: number) {
 
 type MarkdownExportOptions = {
   file?: boolean;
-  sourceForBlock?: (markdown: string) => string | undefined;
+  sourceForBlock?: (node: JSONContent, markdown: string) => string | undefined;
 };
 
 export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => string, options: MarkdownExportOptions = {}) {
@@ -181,7 +181,7 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
   return sourceForBlock
     ? children(doc).map(node => {
         const markdown = render(node);
-        return sourceForBlock(markdown) ?? markdown;
+        return sourceForBlock(node, markdown) ?? markdown;
       }).filter(Boolean).join("\n\n")
     : blocks(doc);
 }

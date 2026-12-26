@@ -126,13 +126,14 @@ export function TableControls({ editor, notesShortcuts }: { editor: Editor; note
     if (!table || !element) return;
     let revision = 0;
     element.style.visibility = "hidden";
-    const stop = autoUpdate(table, element, () => {
+    const place = () => {
       const request = ++revision;
       const bounds = visibleTable(table);
       if (!bounds) { element.style.visibility = "hidden"; return; }
       const { left, right, top, bottom, clip } = bounds;
       element.style.maxWidth = `${Math.max(0, clip.right - clip.left - 16)}px`;
-      const { toolbarTop, above } = tableActionPlacement(top, bottom, clip.bottom, undefined, {
+      const caretBottom = editor.isDestroyed ? undefined : editor.view.coordsAtPos(editor.state.selection.head).bottom;
+      const { toolbarTop, above } = tableActionPlacement(top, bottom, clip.bottom, caretBottom, {
         viewportTop: clip.top,
         toolbarHeight: element.getBoundingClientRect().height,
       });
@@ -153,9 +154,12 @@ export function TableControls({ editor, notesShortcuts }: { editor: Editor; note
         if (request !== revision) return;
         Object.assign(element.style, { left: `${x}px`, top: `${y}px`, visibility: "visible" });
       });
-    });
-    return () => { revision++; stop(); };
-  }, [targets.toolbar]);
+    };
+    const stop = autoUpdate(table, element, place);
+    // Move off the edited line when the caret reaches a docked toolbar.
+    editor.on("selectionUpdate", place);
+    return () => { revision++; editor.off("selectionUpdate", place); stop(); };
+  }, [editor, targets.toolbar]);
 
   const append = (column: boolean) => {
     const table = targets.edges;

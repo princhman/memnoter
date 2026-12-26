@@ -201,6 +201,17 @@ test("Markdown file edits retain front matter, raw HTML, references, and unresol
 });
 
 
+test("Markdown files keep link definitions inside lists and block math in a summary", () => {
+  const options = { file: true };
+  const list = "- First\n\n  [ref]: https://example.com\n- Second";
+  const doc = markdownToJSON(list, undefined, options);
+  assert.match(jsonToMarkdown(doc, () => "", options), /^ {2}\[ref\]: https:\/\/example\.com$/m);
+  const details = "<details>\n<summary>$$x$$</summary>\n\nBody\n\n</details>";
+  const parsed = markdownToJSON(details, undefined, options);
+  assert.equal(parsed.content[0].type, "markdownSource");
+  assert.equal(jsonToMarkdown(parsed, () => "", options), details);
+});
+
 test("Markdown table spans and image presentation survive editing without duplicating cell content", () => {
   const options = { file: true };
   const doc = { type: "doc", content: [

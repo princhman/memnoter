@@ -10,6 +10,25 @@ const fileMarkdown = new MarkdownIt({ html: true, linkify: false, typographer: f
 // The file owns URL spelling. The image view resolves a separate display URL.
 fileMarkdown.normalizeLink = value => value;
 const rawBlock = (value: string): JSONContent => ({ type: "markdownSource", content: value ? [text(value)] : [] });
+// Link definitions leave no token. Keep one inside a list or quote as source,
+// or it would vanish when that block is regenerated.
+{
+  const { ruler } = fileMarkdown.block;
+  const all = [...ruler.getRules("")];
+  ruler.disable("reference");
+  const others = ruler.getRules("");
+  const reference = all.find(rule => !others.includes(rule))!;
+  ruler.enable("reference");
+  ruler.at("reference", (state, start, end, silent) => {
+    if (!reference(state, start, end, silent)) return false;
+    if (state.level > 0 && !silent) {
+      const token = state.push("markdown_reference", "", 0);
+      token.content = state.getLines(start, state.line, state.blkIndent, false).trimEnd();
+      token.map = [start, state.line];
+    }
+    return true;
+  });
+}
 const rawInline = (source: string): JSONContent => ({ type: "markdownLiteral", attrs: { source } });
 
 // Ask the block parser for code ranges instead of rewriting their contents.
@@ -81,7 +100,7 @@ for (const parser of [md, fileMarkdown]) {
         if (silent) return true;
         const token = state.push("markdown_details", "details", 0);
         token.map = [start, last + 1];
-        token.meta = { open: !!open[1], summary: summary[1] };
+        token.meta = { open: !!open[1], summary: summary[1], source: state.getLines(start, last + 1, state.blkIndent, false).trimEnd() };
         token.content = Array.from({ length: last - start - 3 }, (_, i) => {
           const n = start + 3 + i;
           return state.src.slice(state.bMarks[n] + state.blkIndent, state.eMarks[n]);
@@ -323,11 +342,14 @@ export function markdownToJSON(source: string, resolveImage?: ImageResolver, opt
     else if (file && token.type === "markdown_details") {
       const content = markdownToJSON(token.content, undefined, { file }).content!;
       const summary = inlines(parser.parseInline(String(token.meta?.summary ?? ""), env)[0].children ?? [], [], undefined, true, true);
-      add({ type: "details", attrs: { open: token.meta?.open === true }, content: [
+      // A summary holds only inline content. Anything else stays as source.
+      if (summary.some(node => node.type === "mathBlock")) add(rawBlock(String(token.meta?.source ?? "")), token.map);
+      else add({ type: "details", attrs: { open: token.meta?.open === true }, content: [
         { type: "detailsSummary", content: summary },
         { type: "detailsContent", content },
       ] }, token.map);
     }
+    else if (token.type === "markdown_reference") add(rawBlock(token.content), token.map);
     else if (file && token.type === "html_block") {
       const siblings = stack[stack.length - 1].content!;
       const previous = siblings[siblings.length - 1];
