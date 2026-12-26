@@ -610,9 +610,19 @@ mod tests {
         assert_eq!((listed[0].available, listed[0].updating), (false, true));
         assert!(crate::document_path(core.data_dir(), &core.db, id.clone()).is_err());
         assert!(file().is_err());
+        let read = || crate::read_file(core.data_dir(), &core.db, String::new(), content.clone());
+        assert!(read().is_err());
+        // The old file and its row, as they are until the sweep removes them.
+        let old = crate::files::assets::path(core.data_dir(), &content).unwrap();
         replace_recording_audio(core.data_dir(), &core.db, &id, &content, b"trimmed".to_vec(), &[[0, 500]]).unwrap();
         let listed = crate::list_documents(core.data_dir(), &core.db, None).unwrap();
         assert_eq!((listed[0].available, listed[0].updating), (true, false));
+        std::fs::write(&old, b"whole").unwrap();
+        core.db.lock().unwrap().execute("insert or ignore into files(id,module_id,path,file_type) values (?1,'',?2,'audio/mp4')", [&content, &old.to_string_lossy().into_owned()]).unwrap();
+        // A list read before the change can still ask for the old audio.
+        assert!(file().is_err() && read().is_err());
+        let now = listed[0].content_id.clone();
+        assert!(crate::resolve_card_image(core.data_dir(), &core.db, now).is_ok());
     }
 
     #[test]

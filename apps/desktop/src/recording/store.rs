@@ -703,7 +703,16 @@ pub fn recover_folders(core: &Core, root: &Path, live: &Live) -> Result<(), Stri
             continue;
         }
         let copy = dir.join(FROM_SAVED).exists() || memnoter_core::recording_exists(&core.db, &id)?;
-        if copy || fs::metadata(dir.join("audio.pcm")).map_or(true, |audio| audio.len() == 0) {
+        // Only audio that is known to hold nothing is thrown away.
+        let empty = !copy && match fs::metadata(dir.join("audio.pcm")) {
+            Ok(audio) => audio.len() == 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => {
+                eprintln!("Recovering {id}: {error}");
+                continue;
+            }
+        };
+        if copy || empty {
             fs::remove_dir_all(dir).map_err(text)?;
         } else {
             let name = memnoter_core::free_recording_name(core.data_dir(), &core.db, "Recovered lecture".into())?;
@@ -1036,6 +1045,21 @@ mod tests {
         assert!(!copy.exists());
         drain(&core, &root, &Live::default(), &mut model);
         assert_eq!(documents(&core)[0].name, "Recovered lecture");
+    }
+
+    /// A link to itself stands in for a disk that cannot say what is there.
+    #[test]
+    #[cfg(unix)]
+    fn audio_that_cannot_be_looked_at_is_kept() {
+        let (core, root, id) = setup();
+        let unreadable = root.join(&id);
+        fs::create_dir_all(&unreadable).unwrap();
+        std::os::unix::fs::symlink("audio.pcm", unreadable.join("audio.pcm")).unwrap();
+        let empty = root.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        recover_folders(&core, &root, &Live::default()).unwrap();
+        assert!(unreadable.join("audio.pcm").is_symlink());
+        assert!(!empty.exists());
     }
 
     #[test]

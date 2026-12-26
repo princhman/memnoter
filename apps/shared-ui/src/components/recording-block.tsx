@@ -166,7 +166,8 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
             <audio key={content} ref={audio} preload="metadata" src={url}
               onLoadedMetadata={event => {
                 const element = event.currentTarget;
-                if (at && at < element.duration) element.currentTime = at;
+                // A deletion at the end can leave the position past the new length.
+                if (at) element.currentTime = Math.min(at, element.duration);
                 if (wantsPlay.current) { wantsPlay.current = false; void element.play(); }
               }}
               onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
