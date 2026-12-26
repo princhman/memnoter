@@ -221,6 +221,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             drawing::drawing_committed,
             #[cfg(target_os = "macos")]
+            drawing::convert_ink,
+            #[cfg(target_os = "macos")]
             menu::set_editor_history,
             #[cfg(desktop)]
             recording::recording_status,

@@ -267,39 +267,93 @@ export function inkCanvasSize(doc: Pick<InkDocument, "width" | "height">, scaleX
     4_194_304 / width, 4_194_304 / height, Math.sqrt(4_194_304 / (width * height)));
   return { width: Math.max(1, Math.floor(width * limit)), height: Math.max(1, Math.floor(height * limit)) };
 }
-function paintRuling(ctx: CanvasRenderingContext2D, doc: InkDocument, exporting: boolean, top: number, height: number) {
+/** The part of the paper a canvas shows. A board has no edges, so its ruling runs everywhere. */
+export type InkCrop = { left?: number; top: number; width?: number; height: number; unbounded?: boolean };
+function paintRuling(ctx: CanvasRenderingContext2D, doc: InkDocument, exporting: boolean, crop: InkCrop) {
   if (doc.paperStyle === "blank") return;
+  const left = crop.left ?? 0, width = crop.width ?? doc.width;
+  const minX = crop.unbounded ? left : 0, maxX = crop.unbounded ? left + width : doc.width;
+  const maxY = crop.unbounded ? crop.top + crop.height : Math.min(doc.height, crop.top + crop.height);
   ctx.save();
-  ctx.scale(ctx.canvas.width / doc.width, ctx.canvas.height / height);
-  ctx.translate(0, -top);
+  ctx.scale(ctx.canvas.width / width, ctx.canvas.height / crop.height);
+  ctx.translate(-left, -crop.top);
   ctx.lineWidth = exporting ? 1 : .5;
   ctx.strokeStyle = exporting ? "#999999" : "rgba(0, 0, 0, .22)";
   ctx.beginPath();
-  for (let y = Math.ceil(top / 28) * 28; y <= Math.min(doc.height, top + height); y += 28) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(doc.width, y);
+  for (let y = Math.ceil(crop.top / 28) * 28; y <= maxY; y += 28) {
+    ctx.moveTo(minX, y);
+    ctx.lineTo(maxX, y);
   }
   if (doc.paperStyle === "grid") {
-    for (let x = 0; x <= doc.width; x += 28) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, doc.height);
+    const top = crop.unbounded ? crop.top : 0;
+    for (let x = Math.ceil(minX / 28) * 28; x <= maxX; x += 28) {
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, crop.unbounded ? maxY : doc.height);
     }
   }
   ctx.stroke();
   ctx.restore();
 }
-export function paintInk(canvas: HTMLCanvasElement, doc: InkDocument, exporting = false, crop = { top: 0, height: doc.height }) {
+type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
+const strokeBounds = new WeakMap<PortableStroke, Bounds & { count: number }>();
+/** Paper-space bounds of a stroke's ink, ignoring masks. */
+export function inkBounds(stroke: PortableStroke): Bounds {
+  // A stroke being drawn gains points in place.
+  const cached = strokeBounds.get(stroke);
+  if (cached?.count === stroke.points.length) return cached;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  if ("kind" in stroke) {
+    const [a, b, c, d, x, y] = stroke.transform;
+    const scale = Math.max(Math.hypot(a, b), Math.hypot(c, d));
+    for (const p of stroke.points) {
+      const px = a * p.x + c * p.y + x, py = b * p.x + d * p.y + y, r = scale * Math.max(p.width, p.height) / 2;
+      minX = Math.min(minX, px - r); maxX = Math.max(maxX, px + r);
+      minY = Math.min(minY, py - r); maxY = Math.max(maxY, py + r);
+    }
+  } else {
+    const r = stroke.width / 2;
+    for (const p of stroke.points) {
+      minX = Math.min(minX, p.x - r); maxX = Math.max(maxX, p.x + r);
+      minY = Math.min(minY, p.y - r); maxY = Math.max(maxY, p.y + r);
+    }
+  }
+  const bounds = { minX, minY, maxX, maxY, count: stroke.points.length };
+  strokeBounds.set(stroke, bounds);
+  return bounds;
+}
+export type PaintOptions = {
+  /** Draws below the ink, in paper coordinates (a board's images). */
+  underlay?: (ctx: CanvasRenderingContext2D) => void;
+  /** Paint only these strokes over what the canvas already shows. */
+  strokes?: PortableStroke[];
+};
+export function paintInk(canvas: HTMLCanvasElement, doc: InkDocument, exporting = false, crop: InkCrop = { top: 0, height: doc.height }, options: PaintOptions = {}) {
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Drawing canvas is unavailable");
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = "white"; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  paintRuling(ctx, doc, exporting, crop.top, crop.height);
+  const left = crop.left ?? 0, width = crop.width ?? doc.width;
+  const sx = canvas.width / width, sy = canvas.height / crop.height;
+  if (!options.strokes) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "white"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    paintRuling(ctx, doc, exporting, crop);
+    if (options.underlay) {
+      ctx.save(); ctx.scale(sx, sy); ctx.translate(-left, -crop.top);
+      options.underlay(ctx);
+      ctx.restore();
+    }
+  }
   const layer = document.createElement("canvas"); layer.width = canvas.width; layer.height = canvas.height;
   const c = layer.getContext("2d");
   if (!c) throw new Error("Drawing canvas is unavailable");
-  for (const stroke of doc.portable.strokes) {
-    c.resetTransform(); c.clearRect(0, 0, layer.width, layer.height);
-    c.save(); c.scale(canvas.width/doc.width, canvas.height/crop.height); c.translate(0, -crop.top);
+  for (const stroke of options.strokes ?? doc.portable.strokes) {
+    // Each stroke composites alone (marker and pencil alpha must not build up
+    // inside one stroke), so touch only the pixels it can cover.
+    const b = inkBounds(stroke);
+    const x0 = Math.max(0, Math.floor((b.minX - left) * sx) - 2), y0 = Math.max(0, Math.floor((b.minY - crop.top) * sy) - 2);
+    const x1 = Math.min(canvas.width, Math.ceil((b.maxX - left) * sx) + 2), y1 = Math.min(canvas.height, Math.ceil((b.maxY - crop.top) * sy) + 2);
+    if (x1 <= x0 || y1 <= y0) continue;
+    c.resetTransform(); c.clearRect(x0, y0, x1 - x0, y1 - y0);
+    c.save(); c.scale(sx, sy); c.translate(-left, -crop.top);
     c.strokeStyle = stroke.color; c.fillStyle = stroke.color; c.lineCap = "round";
     if ("kind" in stroke) {
       // Transform the native clip into the same drawing space as the cuts.
@@ -315,7 +369,8 @@ export function paintInk(canvas: HTMLCanvasElement, doc: InkDocument, exporting 
         c.globalAlpha = p.opacity;
         c.beginPath(); c.ellipse(p.x,p.y,p.width/2,p.height/2,p.azimuth,0,Math.PI*2); c.fill();
       }
-      ctx.globalAlpha = stroke.alpha * (stroke.tool === "marker" ? .35 : 1);
+      // iPad strokes name PencilKit's ink type, such as com.apple.ink.marker.
+      ctx.globalAlpha = stroke.alpha * (stroke.tool === "marker" || stroke.tool.endsWith(".marker") ? .35 : 1);
     } else {
       const width = stroke.tool === "pencil" ? stroke.width * .65 : stroke.width;
       let previous = stroke.points[0];
@@ -326,7 +381,7 @@ export function paintInk(canvas: HTMLCanvasElement, doc: InkDocument, exporting 
       }
       ctx.globalAlpha = stroke.tool === "marker" ? .35 : stroke.tool === "pencil" ? .75 : 1;
     }
-    c.restore(); ctx.drawImage(layer, 0, 0);
+    c.restore(); ctx.drawImage(layer, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
   }
   ctx.globalAlpha = 1;
 }

@@ -1,4 +1,4 @@
-import { FilePlus, Upload } from "lucide-react";
+import { FilePlus, Move, PenLine, Upload } from "lucide-react";
 import { isNativeHost, isTauri } from "@/lib/backend";
 import type { DocumentRecord } from "@/lib/documents";
 import { DocumentIcon } from "@/lib/document-kinds";
@@ -23,6 +23,10 @@ export function FileCreateMenuItems({ item: Item, separator: Separator, moduleId
     {documentKinds.filter(kind => kind !== "markdown" || !isNativeHost()).map(kind => <Item key={kind} onClick={() => newDocument(moduleId, kind, kind === "docx" ? onWordCreated : undefined)}>
       <DocumentIcon kind={kind} />{newDocumentLabels[kind]}
     </Item>)}
+    {!isNativeHost() && <>
+      <Item onClick={() => newDocument(moduleId, "handwriting")}><PenLine />{newDocumentLabels.handwriting}</Item>
+      <Item onClick={() => newDocument(moduleId, "whiteboard")}><Move />{newDocumentLabels.whiteboard}</Item>
+    </>}
     {canUpload && <><Separator /><Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item></>}
   </>;
 }

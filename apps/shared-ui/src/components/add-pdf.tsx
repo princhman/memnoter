@@ -39,6 +39,8 @@ export const newDocumentLabels = {
   pptx: `New ${documentKinds.pptx.subject}`,
   latex: `New ${documentKinds.latex.subject}`,
   markdown: `New ${documentKinds.markdown.subject}`,
+  handwriting: `New ${documentKinds.handwriting.subject}`,
+  whiteboard: "New whiteboard",
 };
 
 type NewDocumentKind = keyof typeof newDocumentLabels;
@@ -105,11 +107,13 @@ export function AddPdf() {
         return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
       }
       if (create) {
-        const bytes = create === "markdown" ? new Uint8Array()
+        const bytes = create === "handwriting" || create === "whiteboard"
+          ? await import("@/components/handwriting-document").then(m => m.blankHandwriting(create === "whiteboard" ? "whiteboard" : "continuous"))
+          : create === "markdown" ? new Uint8Array()
           : create === "latex" ? await packProject(blankProject())
           : create === "pptx" ? await fetch(blankPresentationUrl).then(response => { if (!response.ok) throw new Error("Could not create presentation"); return response.arrayBuffer(); })
           : await blankBytes();
-        const doc = await store(create === "markdown" ? "Untitled.md" : create === "latex" ? "Untitled article.tex" : create === "pptx" ? "Untitled presentation.pptx" : "Untitled document.docx", new Uint8Array(bytes));
+        const doc = await store(create === "handwriting" ? "Untitled handwriting.memink" : create === "whiteboard" ? "Untitled whiteboard.memink" : create === "markdown" ? "Untitled.md" : create === "latex" ? "Untitled article.tex" : create === "pptx" ? "Untitled presentation.pptx" : "Untitled document.docx", new Uint8Array(bytes));
         if (create === "latex") markNewLatexDocument(doc.id);
         client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
         if (onCreated) onCreated(doc);
@@ -154,6 +158,8 @@ export function AddPdf() {
   useCommand({ id: "presentation.new", title: newDocumentLabels.pptx, run: () => create(undefined, "pptx") });
   useCommand({ id: "latex.new", title: newDocumentLabels.latex, run: () => create(undefined, "latex") });
   useEffect(() => isNativeHost() ? undefined : registerCommand({ id: "markdown.new", title: newDocumentLabels.markdown, run: () => create(undefined, "markdown") }));
+  useEffect(() => isNativeHost() ? undefined : registerCommand({ id: "handwriting.new", title: newDocumentLabels.handwriting, run: () => create(undefined, "handwriting") }));
+  useEffect(() => isNativeHost() ? undefined : registerCommand({ id: "whiteboard.new", title: newDocumentLabels.whiteboard, run: () => create(undefined, "whiteboard") }));
   const latestCreate = useRef(create);
   latestCreate.current = create;
   useEffect(() => {

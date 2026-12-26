@@ -28,6 +28,31 @@ extern "C" {
     fn memnoter_focus_drawing();
     fn memnoter_close_drawing();
     fn memnoter_drawing_history(redo: bool);
+    fn memnoter_ink_convert(input: *const u8, length: usize, output: *mut *mut u8, output_length: *mut usize) -> i32;
+    fn memnoter_ink_free(pointer: *mut u8);
+}
+
+/// Converts a handwriting document's ink between PencilKit and portable ink
+/// (`apps/desktop/native/InkConversion.swift`). PencilKit is safe off the main thread.
+#[tauri::command]
+pub async fn convert_ink(mode: String, native_data: String, portable: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let input = json!({"mode": mode, "nativeData": native_data, "portable": portable}).to_string();
+        let mut output: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        let status = unsafe { memnoter_ink_convert(input.as_ptr(), input.len(), &mut output, &mut length) };
+        if output.is_null() {
+            return Err("Could not convert the handwriting ink".to_owned());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(output, length) }.to_vec();
+        unsafe { memnoter_ink_free(output) };
+        if status != 0 {
+            return Err(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 extern "C" fn drawing_finished(context: u64, status: i32) {
@@ -176,3 +201,4 @@ pub fn drawing_committed(
         Err(error) => Err(error.to_string()),
     }
 }
+

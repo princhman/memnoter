@@ -172,9 +172,12 @@ enum DrawingImageSection {
         }
     }
 
-    static func read(in bytes: Data, at start: Int, expectingImages: Bool,
+    /// With `expectingImages` nil, the section is present if its magic is.
+    static func read(in bytes: Data, at start: Int, expectingImages: Bool?,
                      imageFiles: URL? = nil) throws -> (images: [DrawingImage], inkOffset: Int) {
-        guard bytes[start...].starts(with: magic) == expectingImages else { throw CocoaError(.fileReadCorruptFile) }
+        let present = bytes[start...].starts(with: magic)
+        guard present == (expectingImages ?? present) else { throw CocoaError(.fileReadCorruptFile) }
+        let expectingImages = present
         guard expectingImages else { return ([], start) }
         let lengthOffset = start + magic.count
         let indexStart = lengthOffset + 4

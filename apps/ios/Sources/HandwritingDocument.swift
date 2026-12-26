@@ -1,3 +1,5 @@
+import Compression
+import CryptoKit
 import MemnoterCore
 import PencilKit
 
@@ -60,6 +62,7 @@ struct HandwritingArchive: Sendable {
 
     // MNINK001 + two little-endian UInt32 section lengths, then the JSON
     // manifest, optional PNG, optional image section, then PencilKit to EOF.
+    // PencilKit may end with a portable ink trailer (see PortableTrailer).
     private static let magic = Data("MNINK001".utf8)
     private static let headerBytes = 16
     static let maxBytes = 50 * 1024 * 1024 - 29
@@ -69,6 +72,10 @@ struct HandwritingArchive: Sendable {
     enum Version: UInt32 {
         case inkOnly = 1
         case images = 2
+        /// Written by desktops without PencilKit: the trailer's portable ink is
+        /// authoritative and the PencilKit bytes are only its indexed basis.
+        /// Released readers reject it as unsupported, so they can't drop that ink.
+        case portable = 3
     }
 
     private struct Manifest: Codable {
@@ -120,7 +127,12 @@ struct HandwritingArchive: Sendable {
         let imageSection = try DrawingImageSection.Encoded(images)
         let manifest = try manifest()
         try Self.checkSize(ink: ink.count, manifest: manifest.count, preview: preview.count, imageSection: imageSection.byteCount)
-        return Self.header(manifest: manifest, preview: preview) + imageSection.chunks() + [ink]
+        // The portable copy lets desktops without PencilKit read the ink. It's
+        // optional: drop it rather than fail a save that fits without it.
+        var trailer = PortableTrailer.encode(native: ink, ink: PortableInk.exporting(drawing)) ?? Data()
+        if (try? Self.checkSize(ink: ink.count + trailer.count, manifest: manifest.count, preview: preview.count,
+                                imageSection: imageSection.byteCount)) == nil { trailer = Data() }
+        return Self.header(manifest: manifest, preview: preview) + imageSection.chunks() + [ink, trailer]
     }
 
     // A recovery checkpoint has no sync size limit and needs no thumbnail. Its
@@ -159,7 +171,7 @@ struct HandwritingArchive: Sendable {
         guard Self.headerBytes + ink + manifest + preview + imageSection <= maxBytes else { throw Failure.tooLarge }
     }
 
-    static func decode(_ bytes: Data, maximumSupportedVersion: Version = .images) throws -> Self {
+    static func decode(_ bytes: Data, maximumSupportedVersion: Version = .portable) throws -> Self {
         guard bytes.count <= maxBytes else { throw Failure.tooLarge }
         let decoded = try decodeContainer(bytes, maximumSupportedVersion: maximumSupportedVersion)
         guard decoded.recovery == nil else { throw CocoaError(.fileReadCorruptFile) }
@@ -167,7 +179,7 @@ struct HandwritingArchive: Sendable {
     }
 
     static func decodeRecovery(_ bytes: Data, imageFiles: URL) throws -> (archive: Self, recovery: Recovery) {
-        let decoded = try decodeContainer(bytes, maximumSupportedVersion: .images, imageFiles: imageFiles)
+        let decoded = try decodeContainer(bytes, maximumSupportedVersion: .portable, imageFiles: imageFiles)
         guard let recovery = decoded.recovery, !recovery.base.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         return (decoded.archive, recovery)
     }
@@ -191,14 +203,24 @@ struct HandwritingArchive: Sendable {
               manifest.layout == .whiteboard || (manifest.originX == 0 && manifest.originY == 0) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let imageSection = try DrawingImageSection.read(in: bytes, at: start, expectingImages: version == .images,
+        let imageSection = try DrawingImageSection.read(in: bytes, at: start,
+                                                       expectingImages: version == .portable ? nil : version == .images,
                                                        imageFiles: imageFiles)
         if manifest.layout == .continuous {
             guard imageSection.images.allSatisfy({ $0.frame.minX >= 0 && $0.frame.minY >= 0 }) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
         }
-        let drawing = try PKDrawing(data: bytes.subdata(in: imageSection.inkOffset..<bytes.count))
+        let ink = PortableTrailer.split(bytes, ink: imageSection.inkOffset..<bytes.count)
+        let native = bytes.subdata(in: ink.native)
+        let drawing: PKDrawing
+        if version == .portable {
+            guard let portable = ink.portable else { throw CocoaError(.fileReadCorruptFile) }
+            drawing = try DrawingDocument(version: 2, nativeData: native, width: 1, height: 1, geometry: nil,
+                                          portable: portable).drawing()
+        } else {
+            drawing = try PKDrawing(data: native)
+        }
         return (Self(layout: manifest.layout, paper: manifest.paper,
                      origin: CGPoint(x: manifest.originX, y: manifest.originY), drawing: drawing,
                      viewport: manifest.viewport.flatMap { $0.isValid ? $0 : nil }, images: imageSection.images), manifest.recovery)
@@ -274,6 +296,107 @@ struct HandwritingArchive: Sendable {
             case .unsupportedVersion: "This handwriting document requires a newer version of Memnoter."
             }
         }
+    }
+}
+
+/// An optional portable copy of the ink after the PencilKit bytes. It is a
+/// length-delimited protobuf field with an unused number, so PencilKit readers
+/// skip it, then a fixed footer that lets other readers find it from the end:
+///
+///     varint(tag) varint(n) deflate(JSON) u32le(deflated length) "MNPORT01"
+///
+/// The JSON is `{"version":1,"native":"<SHA-256 of the PencilKit bytes>","ink":PortableInk}`.
+/// A copy whose hash doesn't match the PencilKit bytes before it is ignored:
+/// an older editor may have rewritten the ink without updating it.
+/// `apps/shared-ui/src/lib/handwriting-archive.ts` reads and writes the same bytes.
+enum PortableTrailer {
+    private static let footer = Data("MNPORT01".utf8)
+    private static let tag: UInt64 = 4_000_001 << 3 | 2
+    private static let maximumJSONBytes = 96 * 1024 * 1024
+
+    private struct Payload: Codable {
+        let version: Int
+        let native: String
+        let ink: PortableInk
+    }
+
+    static func encode(native: Data, ink: PortableInk?) -> Data? {
+        guard let ink, let json = try? JSONEncoder().encode(Payload(version: 1, native: hash(native), ink: ink.rounded)),
+              let deflated = deflate(json) else { return nil }
+        let length = withUnsafeBytes(of: UInt32(deflated.count).littleEndian) { Data($0) }
+        return varint(tag) + varint(UInt64(deflated.count + 12)) + deflated + length + footer
+    }
+
+    /// The PencilKit bytes and, if present and current, the portable copy.
+    static func split(_ bytes: Data, ink range: Range<Int>) -> (native: Range<Int>, portable: PortableInk?) {
+        let none = (range, nil as PortableInk?)
+        guard range.count >= 12 + footer.count, bytes[(range.upperBound - footer.count)..<range.upperBound] == footer else { return none }
+        let lengthAt = range.upperBound - 12
+        let deflatedCount = Int(bytes.subdata(in: lengthAt..<lengthAt + 4).withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) })
+        let header = varint(tag) + varint(UInt64(deflatedCount + 12))
+        let payloadStart = lengthAt - deflatedCount
+        let start = payloadStart - header.count
+        guard deflatedCount > 0, start >= range.lowerBound, bytes[start..<payloadStart] == header,
+              let json = inflate(bytes.subdata(in: payloadStart..<lengthAt)),
+              let payload = try? JSONDecoder().decode(Payload.self, from: json), payload.version == 1,
+              (try? payload.ink.validate()) != nil,
+              payload.native == hash(bytes.subdata(in: range.lowerBound..<start)) else { return none }
+        return (range.lowerBound..<start, payload.ink)
+    }
+
+    private static func hash(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func varint(_ value: UInt64) -> Data {
+        var value = value, data = Data()
+        repeat {
+            var byte = UInt8(value & 0x7f)
+            value >>= 7
+            if value != 0 { byte |= 0x80 }
+            data.append(byte)
+        } while value != 0
+        return data
+    }
+
+    // Apple's ZLIB algorithm is raw DEFLATE (RFC 1951), like `deflate-raw` in browsers.
+    private static func deflate(_ data: Data) -> Data? {
+        try? (data as NSData).compressed(using: .zlib) as Data
+    }
+
+    private static func inflate(_ data: Data) -> Data? {
+        let capacity = min(maximumJSONBytes, max(1 << 20, data.count * 64))
+        var output = Data(count: capacity)
+        let written = output.withUnsafeMutableBytes { destination in
+            data.withUnsafeBytes { source in
+                compression_decode_buffer(destination.bindMemory(to: UInt8.self).baseAddress!, capacity,
+                                          source.bindMemory(to: UInt8.self).baseAddress!, data.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written > 0, written < capacity else { return nil }
+        return output.prefix(written)
+    }
+}
+
+private extension PortableInk {
+    /// Hundredths of a point keep the copy small without a visible change.
+    var rounded: PortableInk {
+        func r(_ value: Double, _ scale: Double = 100) -> Double { (value * scale).rounded() / scale }
+        func r(_ value: Double?) -> Double? { value.map { r($0, 1000) } }
+        return PortableInk(version: version, strokes: strokes.map { s in
+            var stroke = Stroke(tool: s.tool, color: s.color, width: max(0.1, r(s.width)), points: s.points.map { p in
+                Point(x: r(p.x), y: r(p.y), pressure: r(p.pressure, 1000), width: r(p.width), height: r(p.height),
+                      opacity: r(p.opacity), azimuth: r(p.azimuth))
+            })
+            stroke.kind = s.kind
+            stroke.nativeIndex = s.nativeIndex
+            stroke.alpha = s.alpha
+            stroke.transform = s.transform
+            stroke.mask = s.mask
+            stroke.maskUsesEvenOddFillRule = s.maskUsesEvenOddFillRule
+            stroke.cuts = s.cuts
+            return stroke
+        })
     }
 }
 

@@ -449,3 +449,174 @@ test('portable Apple round-trip fixture retains authoritative ink and rejects un
   assert.ok(size.width*size.height < 4_220_000 && size.height<=16384);
   assert.equal(long.portable.strokes[0].points[0].x,-10);
 });
+
+test('handwriting documents round-trip between the iPad and desktop without losing ink, images or the view', async () => {
+  const { readFile, writeFile } = await import('node:fs/promises');
+  const { decodeHandwriting, encodeHandwriting, encodeTrailer, UnsupportedHandwritingVersion } = await import('../src/lib/handwriting-archive.ts');
+  const fixtures = new URL('../../ios/Tests/Fixtures/', import.meta.url);
+  // Written by HandwritingArchiveTests on the iPad simulator.
+  const ipadBytes = new Uint8Array(await readFile(new URL('handwriting-ipad.memink', fixtures)));
+  const ipad = await decodeHandwriting(ipadBytes);
+  assert.equal(ipad.version, 2);
+  assert.equal(ipad.layout, 'whiteboard');
+  assert.equal(ipad.paper, 'lined');
+  assert.deepEqual(ipad.origin, { x: -512, y: 300 });
+  assert.deepEqual(ipad.viewport, { x: -400, y: 420, zoom: 1.25 });
+  assert.deepEqual(ipad.images.map(image => image.frame), [{ x: -480, y: 340, width: 160, height: 120 }]);
+  assert.deepEqual([...ipad.images[0].bytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  assert.deepEqual(ipad.portable.strokes.map(stroke => [stroke.kind, stroke.nativeIndex, stroke.tool]), [['native', 0, 'com.apple.ink.pen'], ['native', 1, 'com.apple.ink.marker']]);
+
+  // The desktop erases the pen stroke, draws a line and switches to grid paper.
+  const line = { tool: 'pen', color: '#2455da', width: 4, points: [{ x: 200, y: 80, pressure: .75 }, { x: 320, y: 120, pressure: .75 }] };
+  // JSON keeps no negative zero, so compare through it.
+  const edited = JSON.parse(JSON.stringify({ paper: 'grid', viewport: { x: -300, y: 400, zoom: .75 }, portable: { version: 2, strokes: [ipad.portable.strokes[1], line] } }));
+  Object.assign(edited, { ...ipad, ...edited });
+  const desktopBytes = await encodeHandwriting(edited, 'portable');
+  const desktop = await decodeHandwriting(desktopBytes);
+  assert.equal(desktop.version, 3);
+  assert.deepEqual(desktop.portable, edited.portable);
+  assert.deepEqual(desktop.native, ipad.native, 'the iPad strokes keep their PencilKit basis');
+  assert.deepEqual(desktop.imageSection, ipad.imageSection);
+  assert.deepEqual([desktop.paper, desktop.viewport, desktop.origin], ['grid', edited.viewport, ipad.origin]);
+  // HandwritingArchiveTests reads this file on the iPad simulator.
+  const fixture = new URL('handwriting-desktop.memink', fixtures);
+  if (process.env.WRITE_FIXTURES === '1') await writeFile(fixture, desktopBytes);
+  assert.deepEqual((await decodeHandwriting(new Uint8Array(await readFile(fixture)))).portable, edited.portable);
+
+  // A Mac save is native: released iPads read it, and its copy stays current.
+  const native = await decodeHandwriting(await encodeHandwriting(ipad, 'native'));
+  assert.equal(native.version, 2);
+  assert.deepEqual(native.portable, JSON.parse(JSON.stringify(ipad.portable)));
+  // An older iPad that rewrites the ink can leave the old copy after it.
+  const bare = await encodeHandwriting({ ...ipad, portable: null }, 'native');
+  const changed = ipad.native.slice(); changed[changed.length - 1] ^= 1;
+  const trailer = await encodeTrailer(ipad.native, ipad.portable);
+  const stale = new Uint8Array([...bare.subarray(0, bare.length - ipad.native.length), ...changed, ...trailer]);
+  const opened = await decodeHandwriting(stale);
+  assert.equal(opened.portable, null);
+  assert.equal(opened.native.length, changed.length + trailer.length, 'PencilKit reads past a stale copy');
+
+  const manifest = new TextDecoder().decode(ipadBytes.subarray(16, 16 + new DataView(ipadBytes.buffer, ipadBytes.byteOffset + 8, 4).getUint32(0, true)));
+  const future = ipadBytes.slice();
+  future.set(new TextEncoder().encode('"version":9'), 16 + manifest.indexOf('"version":2'));
+  await assert.rejects(decodeHandwriting(future), UnsupportedHandwritingVersion);
+});
+
+test('desktop Files creates, draws in and reopens handwriting and whiteboards, and edits an iPad document', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { decodeHandwriting } = await import('../src/lib/handwriting-archive.ts');
+  const ipadBytes = await readFile(new URL('../../ios/Tests/Fixtures/handwriting-ipad.memink', import.meta.url));
+  const server = await createServer({ logLevel: 'error' });
+  await server.listen();
+  // BROWSER=chromium runs this as Windows does; the Mac adds PencilKit, faked here as unavailable.
+  for (const platform of ['Win32', 'MacIntel']) {
+    const browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+    page.setDefaultTimeout(15000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const base = { moduleId: 'm1', moduleName: 'Algebra', pageCount: null, available: true, kind: 'handwriting', createdAt: 0 };
+    const files = new Map([['ipad', { record: { ...base, id: 'ipad', name: 'Lecture board.memink', size: ipadBytes.length, contentId: 'ipad-0' }, bytes: ipadBytes }]]);
+    const saves = [];
+    await page.route('**/handwriting-test-core', async route => {
+      const { command, args } = route.request().postDataJSON();
+      let result = [];
+      if (command === 'modules') result = [{ id: 'm1', name: 'Algebra', heading_numbering: false }];
+      if (command === 'get_content') result = { state: [], updates: [], files: [] };
+      if (command === 'list_documents') result = [...files.values()].map(file => file.record);
+      if (command === 'add_document_bytes') {
+        const id = `new-${files.size}`;
+        files.set(id, { record: { ...base, id, name: args.name, size: args.bytes.length, contentId: `${id}-0` }, bytes: Buffer.from(args.bytes) });
+        result = files.get(id).record;
+      }
+      if (command === 'read_document_content') {
+        const file = files.get(args.id);
+        result = { contentId: file.record.contentId, base64: file.bytes.toString('base64'), dirty: false };
+      }
+      if (command === 'save_document_content' || command === 'publish_document') {
+        const file = [...files.values()].find(file => file.record.id === args.id);
+        if (command === 'save_document_content') {
+          file.bytes = Buffer.from(args.bytesBase64, 'base64');
+          file.record = { ...file.record, contentId: `${args.id}-${saves.push(args.id)}` };
+        }
+        result = file.record;
+      }
+      if (command === 'convert_ink') { await route.fulfill({ status: 500, json: { message: 'PencilKit is unavailable in this browser' } }); return; }
+      if (command.startsWith('plugin:')) result = 0;
+      await route.fulfill({ json: result });
+    });
+    await page.addInitScript(platform => {
+      Object.defineProperty(navigator, 'platform', { value: platform });
+      Object.defineProperty(navigator, 'userAgent', { value: platform });
+      Object.defineProperty(navigator, 'maxTouchPoints', { value: 0 });
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        const response = await fetch('/handwriting-test-core', { method: 'POST', body: JSON.stringify({ command, args }) });
+        if (!response.ok) throw new Error((await response.json()).message);
+        return response.json();
+      } } });
+    }, platform);
+    const origin = `http://localhost:${server.httpServer.address().port}`;
+    const surface = name => page.locator(`canvas[aria-label="${name}"]`);
+    const draw = async (canvas, from, to) => {
+      const box = await canvas.boundingBox();
+      await page.mouse.move(box.x + from[0], box.y + from[1]);
+      await page.mouse.down();
+      for (let i = 1; i <= 12; i++) await page.mouse.move(box.x + from[0] + (to[0] - from[0]) * i / 12, box.y + from[1] + (to[1] - from[1]) * i / 12);
+      await page.mouse.up();
+    };
+    const saved = async id => {
+      // Leaving the document saves it.
+      await page.getByRole('button', { name: /^Files(?: |$)/ }).first().click();
+      for (let i = 0; i < 100 && !saves.includes(id); i++) await new Promise(resolve => setTimeout(resolve, 100));
+      return decodeHandwriting(new Uint8Array(files.get(id).bytes));
+    };
+    const inked = async (name, x, y) => (await surface(name)).evaluate((canvas, [x, y]) => {
+      const scale = canvas.width / canvas.clientWidth;
+      const [r, g, b] = canvas.getContext('2d').getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data;
+      return r + g + b < 600;
+    }, [x, y]);
+
+    for (const [label, layout, name, id] of [['New whiteboard', 'whiteboard', 'Whiteboard', 'new-1'], ['New handwriting document', 'continuous', 'Handwriting page', 'new-2']]) {
+      await page.goto(`${origin}/files`);
+      await page.getByRole('button', { name: 'Create or add files' }).click();
+      await page.getByRole('menuitem', { name: label }).click();
+      const canvas = surface(name);
+      await canvas.waitFor();
+      const created = await decodeHandwriting(new Uint8Array(files.get(id).bytes));
+      assert.equal(created.layout, layout);
+      assert.equal(created.version, 3, `${platform} without PencilKit writes portable ink`);
+      await page.waitForFunction(() => !document.querySelector('[data-handwriting-document] [role=toolbar] button[aria-label=Pen]')?.disabled);
+      await draw(canvas, [200, 200], [420, 300]);
+      const file = await saved(id);
+      assert.equal(file.portable.strokes.length, 1);
+      assert.equal(file.portable.strokes[0].tool, 'pen');
+      // Reopen and see the ink where it was drawn.
+      await page.goto(`${origin}/files/${id}`);
+      await surface(name).waitFor();
+      await page.waitForFunction(([name, x, y]) => {
+        const canvas = document.querySelector(`canvas[aria-label="${name}"]`);
+        if (!canvas?.width) return false;
+        const scale = canvas.width / canvas.clientWidth;
+        const [r, g, b] = canvas.getContext('2d').getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data;
+        return r + g + b < 600;
+      }, [name, 310, 250]);
+      assert.equal(await inked(name, 310, 250), true);
+    }
+
+    // The iPad's board: its ink, image, paper and view survive a desktop edit.
+    await page.goto(`${origin}/files/ipad`);
+    const board = surface('Whiteboard');
+    await board.waitFor();
+    await page.waitForFunction(() => !document.querySelector('[data-handwriting-document] [role=toolbar] button[aria-label=Pen]')?.disabled);
+    await draw(board, [80, 80], [200, 120]);
+    const ipad = await decodeHandwriting(new Uint8Array(ipadBytes));
+    const edited = await saved('ipad');
+    assert.deepEqual(edited.portable.strokes.slice(0, 2), JSON.parse(JSON.stringify(ipad.portable.strokes)));
+    assert.equal(edited.portable.strokes.length, 3);
+    assert.deepEqual([edited.layout, edited.paper, edited.origin, edited.native, edited.imageSection],
+      [ipad.layout, ipad.paper, ipad.origin, ipad.native, ipad.imageSection]);
+    assert.ok(edited.viewport && edited.preview.length > 0);
+    assert.deepEqual(errors, []);
+    await browser.close();
+  }
+});
