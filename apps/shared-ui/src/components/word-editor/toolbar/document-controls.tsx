@@ -106,6 +106,7 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
         <Menu label="More" icon={<MoreHorizontal className="size-4" />} chevron={false}>
           {item("Find", Search, () => editor.current?.openFind(), undefined, wordKeys.find)}
           <MenuItem label="Find and replace" icon={Replace} action={() => editor.current?.openReplace()} disabled={disabled || mode === "viewing"} hint={wordKeys.replace} />
+          <DropdownMenuSeparator />
           {item("Outline", ListTree, () => setOutline(!outline), outline)}
           {mode !== "viewing" && item("Ruler", Ruler, () => setRuler(!ruler), ruler)}
           {!showZoomMenu && <><DropdownMenuSeparator />{zoomItems}</>}

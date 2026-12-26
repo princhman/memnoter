@@ -60,6 +60,7 @@ export function PresentationControls({ editor, flushForDownload, present, find, 
       }<DropdownMenuSeparator />
       <DropdownMenuItem disabled={!state.ready} onClick={() => find(false)}><MenuIcon icon={Search} />Find in presentation<ShortcutHint id="find" /></DropdownMenuItem>
       <DropdownMenuItem disabled={!state.ready || state.mode === "view"} onClick={() => find(true)}><MenuIcon icon={Replace} />Find and replace<ShortcutHint id="replace" /></DropdownMenuItem>
+      <DropdownMenuSeparator />
       <DropdownMenuItem disabled={!state.ready} onClick={download}><MenuIcon icon={canRevealDocument() ? FolderOpen : Download} />{canRevealDocument() ? revealDocumentLabel : "Download .pptx"}</DropdownMenuItem>
       <DropdownMenuItem disabled={!state.ready} onClick={() => print()}><MenuIcon icon={Printer} />Print / Save as PDF<ShortcutHint id="print" /></DropdownMenuItem>
       {state.hasHidden && <DropdownMenuItem onClick={() => print(true)}><MenuIcon icon={Printer} />Print including hidden slides</DropdownMenuItem>}

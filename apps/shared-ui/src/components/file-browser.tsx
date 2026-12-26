@@ -182,7 +182,7 @@ const FolderRowView = memo(function FolderRowView({
   setDropRef: DragRowBindings["setNodeRef"]; setBeforeRef: DragRowBindings["setNodeRef"]; setAfterRef: DragRowBindings["setNodeRef"];
 }) {
   const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem, Separator: typeof ContextMenuSeparator | typeof DropdownMenuSeparator) => <>
-    {onNew && <Item onClick={onNew}><FolderPlus />New folder</Item>}
+    {onNew && <><Item onClick={onNew}><FolderPlus />New folder</Item><Separator /></>}
     <Item onClick={onRename}><Pencil />Rename</Item>
     {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
     <Separator />
@@ -918,7 +918,8 @@ export function FileBrowser({
     </ListTrigger>
     {canCreate && <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
-      <FileCreateMenuItems item={ContextMenuItem} moduleId={moduleId} onWordCreated={compact ? onOpen : undefined} />
+      <ContextMenuSeparator />
+      <FileCreateMenuItems item={ContextMenuItem} separator={ContextMenuSeparator} moduleId={moduleId} onWordCreated={compact ? onOpen : undefined} />
     </ContextMenuContent>}
     <NameDialog subject="folder" open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={renamingFolder}
       name={name} onNameChange={value => {

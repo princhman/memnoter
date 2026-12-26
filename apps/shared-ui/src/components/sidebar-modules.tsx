@@ -15,7 +15,7 @@ import { moveSidebarItem, sidebarLayout, type SidebarItem } from '@/lib/sidebar-
 import type { Module } from '@/lib/types';
 import { CreateModuleButton } from './create-module';
 import { SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from './ui/sidebar';
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from './ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu';
 import { NameDialog } from './name-dialog';
 
 export const sidebarKey = ['sidebar-items'] as const;
@@ -122,7 +122,7 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
             <ChevronRight className={`transition-transform ${item.collapsed ? '' : 'rotate-90'}`} /><Folder /><MiddleTruncate text={item.name} />
           </SidebarMenuButton>
           <DropdownMenu><DropdownMenuTrigger render={<SidebarMenuAction className="pointer-fine:opacity-0 group-hover/menu-item:opacity-100 group-has-[:focus-visible]/menu-item:opacity-100 aria-expanded:opacity-100 any-pointer-coarse:opacity-100" disabled={mutation.isPending} aria-label={`Actions for ${item.name}`} />}><Ellipsis /></DropdownMenuTrigger>
-            <DropdownMenuContent><DropdownMenuItem onClick={() => edit(item)}><Pencil />Rename</DropdownMenuItem><DropdownMenuItem variant="destructive" onClick={() => save([{ ...item, deleted: true }])}><FolderX />Delete folder (keep modules)</DropdownMenuItem></DropdownMenuContent>
+            <DropdownMenuContent><DropdownMenuItem onClick={() => edit(item)}><Pencil />Rename</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => save([{ ...item, deleted: true }])}><FolderX />Delete folder (keep modules)</DropdownMenuItem></DropdownMenuContent>
           </DropdownMenu>
         </SidebarMenuItem></SidebarMenu></DropZone>
         {!item.collapsed && <DropZone id={`folder:${item.id}:contents`}><div className="pl-4 pt-0.5 min-h-2 space-y-0.5" role="group" aria-label={item.name}>

@@ -5,7 +5,7 @@ import { IMPORT_ANKI_EVENT, IMPORT_FOLDER_EVENT } from "@/lib/app-events";
 import { modulesCache, useModules } from "@/lib/modules";
 import { capabilities } from "@/lib/backend";
 import { ImportFolderDialog } from "./import-folder";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "./ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { useMutation } from "@tanstack/react-query";
 import { call as invoke } from "../lib/backend.ts";
 import { useCallback, useEffect, useState } from "react";
@@ -28,6 +28,7 @@ export function CreateModuleButton({ onNewFolder, folderPending }: { onNewFolder
     <DropdownMenuContent side="right">
       <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(NEW_MODULE_EVENT))}><Plus />New module</DropdownMenuItem>
       {onNewFolder && <DropdownMenuItem disabled={folderPending} onClick={onNewFolder}><FolderPlus />New folder</DropdownMenuItem>}
+      {capabilities.folderImport && <DropdownMenuSeparator />}
       {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_ANKI_EVENT))}><Layers />Import cards…</DropdownMenuItem>}
       {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_FOLDER_EVENT))}><FolderUp />Import folder…</DropdownMenuItem>}
     </DropdownMenuContent>
