@@ -17,6 +17,7 @@ and profiling details.
 | `apps/desktop` | Tauri shell (macOS, Windows). |
 | `apps/ios` | SwiftUI app for iPhone and iPad; embeds the shared-ui editor in a WKWebView. |
 | `crates/memnoter-core` | Rust core: database, cards, sync engine, import. `memnoter-ffi` = UniFFI for iOS. |
+| `apps/browser-extension` | Chromium extension that saves citations and offline pages; `BRIDGE.md` is its contract with the desktop app. |
 | `apps/sync` | Cloudflare Worker sync server. |
 | `apps/marketing` | memnoter.com. |
 

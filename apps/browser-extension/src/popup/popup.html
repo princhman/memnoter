@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Memnoter</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Memnoter</h1>
+      <button type="button" id="settings" class="ghost icon" aria-label="Settings" title="Settings" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></svg>
+      </button>
+    </header>
+
+    <div id="notice" class="notice" role="status" hidden>
+      <p id="notice-text"></p>
+      <button type="button" id="retry" class="outline">Try again</button>
+    </div>
+
+    <form id="pairing" hidden>
+      <label>Pairing token
+        <input id="token" type="password" autocomplete="off" spellcheck="false" required />
+      </label>
+      <p class="hint">Copy it from Settings in the Memnoter app.</p>
+      <div class="actions"><button type="submit">Connect</button></div>
+      <label class="switch">Selection bubble on web pages
+        <input id="bubble" type="checkbox" role="switch" />
+      </label>
+    </form>
+
+    <form id="citation" hidden novalidate>
+      <div class="row">
+        <label>Module <select id="module"></select></label>
+        <label>Group <select id="group"></select></label>
+      </div>
+      <div id="new-group" class="new-group" hidden>
+        <input id="group-name" aria-label="New group name" placeholder="Group name" autocomplete="off" />
+        <button type="button" id="create-group">Create</button>
+        <button type="button" id="cancel-group" class="ghost">Cancel</button>
+      </div>
+      <p id="change" class="hint" hidden></p>
+
+      <section id="selection" hidden>
+        <h2>Selection</h2>
+        <blockquote id="quote"></blockquote>
+      </section>
+
+      <div class="actions pair">
+        <button type="button" id="reference">Reference</button>
+        <button type="button" id="save-page" class="outline">Save page</button>
+      </div>
+      <p id="result" class="result" role="status" hidden></p>
+      <div id="copy" class="summary" hidden>
+        <p id="copy-status" class="hint" role="status"></p>
+        <button type="button" id="update-copy" class="ghost" hidden>Update copy</button>
+      </div>
+
+      <div class="summary">
+        <p id="summary" class="hint"></p>
+        <button type="button" id="edit" class="ghost" aria-expanded="false" aria-controls="details">Edit details</button>
+      </div>
+
+      <div id="details" hidden>
+        <label>Type
+          <select name="type">
+            <option value="article-journal">Journal article</option>
+            <option value="paper-conference">Conference paper</option>
+            <option value="article">Preprint</option>
+            <option value="book">Book</option>
+            <option value="chapter">Book chapter</option>
+            <option value="report">Report</option>
+            <option value="thesis">Thesis</option>
+            <option value="article-newspaper">News article</option>
+            <option value="article-magazine">Magazine article</option>
+            <option value="post-weblog">Blog post</option>
+            <option value="webpage">Web page</option>
+          </select>
+        </label>
+        <label>Title <textarea name="title" rows="2" required></textarea></label>
+        <label><span>Authors <span class="hint">one per line, as Family, Given</span></span> <textarea name="author" rows="2"></textarea></label>
+        <div class="row">
+          <label>Published <input name="issued" placeholder="YYYY-MM-DD" /></label>
+          <label>Accessed <input name="accessed" placeholder="YYYY-MM-DD" /></label>
+        </div>
+        <label>Publication or site <input name="container-title" /></label>
+        <label>Publisher <input name="publisher" /></label>
+        <div class="row three">
+          <label>Volume <input name="volume" /></label>
+          <label>Issue <input name="issue" /></label>
+          <label>Pages <input name="page" /></label>
+        </div>
+        <div class="row">
+          <label>DOI <input name="DOI" /></label>
+          <label>ISBN <input name="ISBN" /></label>
+        </div>
+        <label>URL <input name="URL" type="url" /></label>
+      </div>
+    </form>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

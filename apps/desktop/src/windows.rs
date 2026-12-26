@@ -268,7 +268,14 @@ pub fn announce(
         | "save_file_folder_item"
         | "place_documents"
         | "place_folder"
-        | "move_document" => {
+        | "move_document"
+        | "create_references"
+        | "update_reference"
+        | "move_reference"
+        | "delete_reference"
+        | "create_reference_group"
+        | "rename_reference_group"
+        | "delete_reference_group" => {
             ("desktop-documents-changed", serde_json::Value::Null)
         }
         "save_annotation_update" => ("desktop-annotations-changed", args["documentId"].clone()),

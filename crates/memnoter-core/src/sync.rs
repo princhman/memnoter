@@ -1490,6 +1490,106 @@ pub(crate) fn record_file_folder_item(
     push_outbox(conn, VAULT_DOC, &update)
 }
 
+const REFERENCES_MAP: &str = "references";
+const REFERENCE_GROUPS_MAP: &str = "reference_groups";
+const REFERENCE_QUOTES_MAP: &str = "reference_quotes";
+
+pub(crate) fn record_reference(
+    conn: &Connection,
+    reference: &crate::references::Reference,
+) -> CommandResult<()> {
+    record_vault_entry(conn, REFERENCES_MAP, &reference.id, reference)
+}
+
+pub(crate) fn record_reference_group(
+    conn: &Connection,
+    group: &crate::references::ReferenceGroup,
+) -> CommandResult<()> {
+    record_vault_entry(conn, REFERENCE_GROUPS_MAP, &group.id, group)
+}
+
+pub(crate) fn record_reference_quote(
+    conn: &Connection,
+    quote: &crate::references::Quote,
+) -> CommandResult<()> {
+    record_vault_entry(conn, REFERENCE_QUOTES_MAP, &quote.id, quote)
+}
+
+fn record_vault_entry(
+    conn: &Connection,
+    map_name: &str,
+    id: &str,
+    value: &impl serde::Serialize,
+) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(map_name);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(
+            &mut txn,
+            id,
+            serde_json::to_string(value).map_err(db_err)?,
+        );
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn reconcile_references(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
+    let modules = vault_modules(doc);
+    // A deleted module takes its references with it, even if an entry is newer.
+    let live = |module_id: &str| !modules.get(module_id).is_some_and(|module| module.deleted);
+    let entries = |name: &str| -> Vec<(String, String)> {
+        let map = doc.get_or_insert_map(name);
+        let txn = doc.transact();
+        map.iter(&txn)
+            .filter_map(|(id, value)| match value {
+                Out::Any(Any::String(json)) => Some((id.to_owned(), json.to_string())),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut changed = false;
+    for (id, json) in entries(REFERENCE_GROUPS_MAP) {
+        let group: crate::references::ReferenceGroup =
+            serde_json::from_str(&json).map_err(db_err)?;
+        if group.id != id {
+            return Err("Invalid reference group entry".into());
+        }
+        if live(&group.module_id) {
+            changed |= crate::references::store_group(conn, &group)?;
+        }
+    }
+    for (id, json) in entries(REFERENCES_MAP) {
+        let reference: crate::references::Reference =
+            serde_json::from_str(&json).map_err(db_err)?;
+        if reference.id != id {
+            return Err("Invalid reference entry".into());
+        }
+        if live(&reference.module_id) {
+            changed |= crate::references::store_reference(conn, &reference)?;
+        }
+    }
+    for (id, json) in entries(REFERENCE_QUOTES_MAP) {
+        let quote: crate::references::Quote = serde_json::from_str(&json).map_err(db_err)?;
+        if quote.id != id {
+            return Err("Invalid reference quote entry".into());
+        }
+        if live(&quote.module_id) {
+            changed |= crate::references::store_quote(conn, &quote)?;
+        }
+    }
+    Ok(changed)
+}
+
+pub(crate) fn project_cached_references(conn: &Connection) -> CommandResult<()> {
+    reconcile_references(conn, &load_vault(conn)?).map(drop)
+}
+
 const TODOS_MAP: &str = "todos";
 
 // Each key encodes [id, field, seeded]. Seed values provide defaults until
@@ -1743,6 +1843,7 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             }
         }
     }
+    changed |= reconcile_references(tx, doc)?;
     changed |= reconcile_todos(tx, doc)?;
     reconcile_marks(tx, doc)?;
     let order = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
@@ -1805,6 +1906,33 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
                 &mut txn,
                 item.id(),
                 serde_json::to_string(&item).map_err(db_err)?,
+            );
+        }
+    }
+    {
+        let groups = doc.get_or_insert_map(REFERENCE_GROUPS_MAP);
+        let references = doc.get_or_insert_map(REFERENCES_MAP);
+        let quotes = doc.get_or_insert_map(REFERENCE_QUOTES_MAP);
+        let mut txn = doc.transact_mut();
+        for group in crate::references::read_groups(conn, None)? {
+            groups.insert(
+                &mut txn,
+                group.id.as_str(),
+                serde_json::to_string(&group).map_err(db_err)?,
+            );
+        }
+        for quote in crate::references::read_quotes(conn, None)? {
+            quotes.insert(
+                &mut txn,
+                quote.id.as_str(),
+                serde_json::to_string(&quote).map_err(db_err)?,
+            );
+        }
+        for reference in crate::references::read_references(conn, None)? {
+            references.insert(
+                &mut txn,
+                reference.id.as_str(),
+                serde_json::to_string(&reference).map_err(db_err)?,
             );
         }
     }
@@ -3644,6 +3772,243 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn references_sync_and_go_with_their_module() {
+        let (a_dir, a) = todo_device();
+        let (b_dir, b) = todo_device();
+        let call = |core: &crate::Core, command: &str, args: serde_json::Value| {
+            serde_json::from_str::<serde_json::Value>(
+                &crate::dispatch(core, command, &args.to_string()).unwrap(),
+            )
+            .unwrap()
+        };
+        let library = |core: &crate::Core, module: &serde_json::Value| {
+            call(core, "references", serde_json::json!({ "moduleId": module }))
+        };
+        let module = call(&a, "create_module", serde_json::json!({ "name": "M" }));
+        // Added before sync is on, so it travels in the seed.
+        let group = call(
+            &a,
+            "create_reference_group",
+            serde_json::json!({ "moduleId": module, "name": "Week 1" }),
+        );
+        call(
+            &a,
+            "create_references",
+            serde_json::json!({ "moduleId": module, "groupId": group["id"],
+                "entries": [{ "csl": { "title": "Seeded" }, "citationKey": "same" }] }),
+        );
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let mut seq = 0;
+        let mut merge = |from: &crate::Core, to: &crate::Core| {
+            transfer(&from.db.lock().unwrap(), &mut to.db.lock().unwrap(), &mut seq)
+        };
+        merge(&a, &b);
+        assert_eq!(library(&b, &module), library(&a, &module));
+
+        // Both take the same key while apart.
+        let mine = call(
+            &a,
+            "create_references",
+            serde_json::json!({ "moduleId": module,
+                "entries": [{ "csl": { "title": "A" }, "citationKey": "clash" }] }),
+        );
+        call(
+            &b,
+            "create_references",
+            serde_json::json!({ "moduleId": module,
+                "entries": [{ "csl": { "title": "B" }, "citationKey": "clash" }] }),
+        );
+        call(&b, "delete_reference_group", serde_json::json!({ "id": group["id"] }));
+        merge(&a, &b);
+        merge(&b, &a);
+        let merged = library(&a, &module);
+        assert_eq!(merged, library(&b, &module));
+        let mut keys: Vec<&str> = merged["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|reference| reference["citation_key"].as_str().unwrap())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, ["clash", "clasha", "same"]);
+        assert_eq!(merged["groups"], serde_json::json!([]));
+
+        call(&a, "delete_reference", serde_json::json!({ "id": mine[0]["id"] }));
+        merge(&a, &b);
+        assert_eq!(library(&b, &module)["references"].as_array().unwrap().len(), 2);
+
+        // A late edit can't bring back a deleted module's references.
+        call(
+            &b,
+            "create_references",
+            serde_json::json!({ "moduleId": module, "entries": [{ "csl": { "title": "Late" } }] }),
+        );
+        crate::delete_module(&a_dir, &a.db, module.as_str().unwrap().to_owned()).unwrap();
+        merge(&b, &a);
+        merge(&a, &b);
+        for core in [&a, &b] {
+            let conn = core.db.lock().unwrap();
+            assert!(crate::references::read_references(&conn, None).unwrap().is_empty());
+            assert!(crate::references::read_groups(&conn, None).unwrap().is_empty());
+        }
+        for dir in [a_dir, b_dir] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    fn quote_device() -> (std::path::PathBuf, crate::Core, serde_json::Value) {
+        let (dir, core) = todo_device();
+        let module = crate::dispatch(&core, "create_module", r#"{"name":"M"}"#).unwrap();
+        let module = serde_json::from_str(&module).unwrap();
+        (dir, core, module)
+    }
+
+    #[test]
+    fn quotes_land_on_one_reference_by_doi_or_url_and_sync() {
+        let (a_dir, a, module) = quote_device();
+        let (b_dir, b) = todo_device();
+        let call = |core: &crate::Core, command: &str, args: serde_json::Value| {
+            serde_json::from_str::<serde_json::Value>(
+                &crate::dispatch(core, command, &args.to_string()).unwrap(),
+            )
+            .unwrap()
+        };
+        let quote = |text: &str, csl: serde_json::Value| {
+            let done = crate::references::upsert(
+                &a.db,
+                module.as_str().unwrap(),
+                None,
+                csl,
+                text,
+                "https://example.test/paper#intro",
+            )
+            .unwrap();
+            serde_json::to_value(done).unwrap()
+        };
+        let csl = |doi: Option<&str>, url: &str| {
+            serde_json::json!({ "type": "webpage", "title": "Paper", "DOI": doi, "URL": url })
+        };
+        // Added before sync is on, so it travels in the seed.
+        let first = quote(" The first  one. ", csl(Some("10.1/ABC"), "https://a.test/x"));
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        // The same DOI elsewhere, the same address without one, and new works.
+        let by_doi = quote("Two", csl(Some("https://doi.org/10.1/abc"), "https://b.test/"));
+        let by_url = quote("Three", csl(None, "https://a.test/x/#abstract"));
+        let other_doi = quote("Four", csl(Some("10.1/other"), "https://a.test/x"));
+        let other_page = quote("Five", csl(None, "https://c.test/"));
+        assert_eq!(by_doi["reference_id"], first["reference_id"]);
+        assert_eq!(by_url["reference_id"], first["reference_id"]);
+        assert_ne!(other_doi["reference_id"], first["reference_id"]);
+        assert_ne!(other_page["reference_id"], first["reference_id"]);
+
+        let mut seq = 0;
+        let mut merge = |from: &crate::Core, to: &crate::Core| {
+            transfer(&from.db.lock().unwrap(), &mut to.db.lock().unwrap(), &mut seq)
+        };
+        let library = |core: &crate::Core| {
+            call(core, "references", serde_json::json!({ "moduleId": module }))
+        };
+        merge(&a, &b);
+        assert_eq!(library(&b), library(&a));
+        assert_eq!(library(&b)["quotes"].as_array().unwrap().len(), 5);
+        assert_eq!(library(&b)["quotes"][0]["text"], "The first one.");
+        assert_eq!(
+            library(&b)["quotes"][0]["url"],
+            "https://example.test/paper#:~:text=The%20first%20one."
+        );
+
+        call(&b, "delete_reference_quote", serde_json::json!({ "id": by_doi["quote_id"] }));
+        call(&b, "delete_reference", serde_json::json!({ "id": other_page["reference_id"] }));
+        merge(&b, &a);
+        assert_eq!(library(&a), library(&b));
+        assert_eq!(library(&a)["quotes"].as_array().unwrap().len(), 3);
+
+        crate::delete_module(&a_dir, &a.db, module.as_str().unwrap().to_owned()).unwrap();
+        merge(&a, &b);
+        for core in [&a, &b] {
+            let conn = core.db.lock().unwrap();
+            assert!(crate::references::read_quotes(&conn, None).unwrap().is_empty());
+        }
+        for dir in [a_dir, b_dir] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn one_work_referenced_on_two_offline_devices_shows_once_with_no_stray_copy() {
+        let (a_dir, a, module) = quote_device();
+        let (b_dir, b) = todo_device();
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let call = |core: &crate::Core, command: &str, args: serde_json::Value| {
+            serde_json::from_str::<serde_json::Value>(
+                &crate::dispatch(core, command, &args.to_string()).unwrap(),
+            )
+            .unwrap()
+        };
+        let mut seq = 0;
+        let mut merge = |from: &crate::Core, to: &crate::Core| {
+            transfer(&from.db.lock().unwrap(), &mut to.db.lock().unwrap(), &mut seq)
+        };
+        merge(&a, &b);
+        let module_id = module.as_str().unwrap().to_owned();
+        let reference = |core: &crate::Core, dir: &std::path::Path, text: &str| {
+            let csl = serde_json::json!({ "type": "webpage", "title": "Paper", "URL": "https://a.test/x" });
+            let citing = crate::saved_pages::Citing {
+                module_id: module_id.clone(),
+                group_id: None,
+                csl,
+                text: text.into(),
+                url: "https://a.test/x".into(),
+            };
+            let (done, _) = crate::saved_pages::reference_page(dir, &core.db, citing).unwrap();
+            let page = crate::saved_pages::Page {
+                snapshot_html: "<!DOCTYPE html><p>x</p>".into(),
+                reader_html: String::new(),
+                byline: String::new(),
+                title: "Paper".into(),
+                url: "https://a.test/x".into(),
+                csl: None,
+            };
+            crate::saved_pages::set_reference_page(dir, &core.db, &done.reference_id, page).unwrap();
+            done.reference_id
+        };
+        let first = reference(&a, &a_dir, "shared words");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = reference(&b, &b_dir, "shared words");
+        merge(&a, &b);
+        merge(&b, &a);
+        let library = |core: &crate::Core| {
+            call(core, "references", serde_json::json!({ "moduleId": module }))
+        };
+        assert_eq!(library(&a), library(&b));
+        assert_eq!(library(&a)["references"].as_array().unwrap().len(), 1);
+        assert_eq!(library(&a)["references"][0]["id"], first.as_str());
+        assert_eq!(library(&a)["references"][0]["aliases"], serde_json::json!([second]));
+        assert_eq!(library(&a)["quotes"].as_array().unwrap().len(), 1);
+        for core in [&a, &b] {
+            let documents = call(core, "list_documents", serde_json::json!({}));
+            let documents = documents.as_array().unwrap();
+            assert_eq!(documents.len(), 2);
+            assert!(documents.iter().all(|doc| !doc["referenceId"].is_null()), "{documents:?}");
+        }
+        call(&a, "delete_reference", serde_json::json!({ "id": first }));
+        merge(&a, &b);
+        for core in [&a, &b] {
+            assert_eq!(library(core)["references"], serde_json::json!([]));
+            assert_eq!(call(core, "list_documents", serde_json::json!({})), serde_json::json!([]));
+        }
+        for dir in [a_dir, b_dir] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     fn todo_device() -> (std::path::PathBuf, crate::Core) {
         let dir = std::env::temp_dir().join(format!("todos-{}", uuid::Uuid::new_v4()));
         let core = crate::Core::open(&dir).unwrap();
@@ -4358,6 +4723,9 @@ mod tests {
         use std::io::Write;
         if kind == "latex" {
             return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap();
+        }
+        if kind == "webpage" {
+            return format!("<!DOCTYPE html><p>{text}</p>\n<!--memnoter-page:{{}}-->\n").into_bytes();
         }
         if kind == "handwriting" {
             let manifest = br#"{"version":1,"layout":"whiteboard","paper":"grid","originX":0,"originY":0}"#;

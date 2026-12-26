@@ -18,7 +18,7 @@ export const Route = createFileRoute("/files/$documentId")({
 function Reader() {
   const { documentId } = Route.useParams();
   const { page, originPane } = Route.useSearch();
-  const { data: docs, error } = useDocuments();
+  const { data: docs, error } = useDocuments(undefined, true);
   const doc = docs?.find(doc => doc.id === documentId);
   return doc ? <FileWithSide key={doc.id} doc={doc}>{quoteInNote =>
     <DocumentViewer key={`${doc.id}:${page ?? "saved"}`} doc={doc} fullscreen quoteInNote={quoteInNote} initialPage={page} originPane={originPane} />}

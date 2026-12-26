@@ -14,6 +14,11 @@ import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions, FileRowActions } from "@/components/document-actions";
 import { FileCreateMenuItems } from "@/components/file-create-menu";
 import { MiddleTruncate } from "./middle-truncate";
+import { rowClass, rowFocus } from "./file-row";
+import { ReferencesPlace } from "./references-place";
+import { useReferences } from "@/lib/references/library";
+import { useSelector } from "@tanstack/react-store";
+import { appStore } from "@/lib/store";
 import { NameDialog } from "@/components/name-dialog";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -23,8 +28,6 @@ import { ToolButton } from "@/components/ui/tool-button";
 import { addFilesLabel, receiveDocumentDrop, pickPdfs } from "@/components/add-pdf";
 import { call, isNativeHost, isTauri } from "@/lib/backend";
 
-const rowClass = "@container/file-row flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm";
-const rowFocus = "focus-visible:outline-hidden focus-visible:inset-ring-2 focus-visible:inset-ring-ring";
 const rowInteraction = `hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground ${rowFocus}`;
 const fileFoldersKey = [...documentsKey, "folders"];
 const folderFoldPrefix = "file-folders-collapsed:";
@@ -128,7 +131,7 @@ const FileRowView = memo(function FileRowView({
   return <li style={{ paddingInlineStart: `min(${indent}px, 30%)` }} onDrop={event => receiveDocumentDrop(event, doc.moduleId)}>
     <div className={`relative ${dragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} disabled={disabled} highlight={active ? "bg-primary/25" : selected ? folderDropHighlight : undefined} onOpen={() => onOpen(doc)}
-        alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
+        alternateOpen={alternateOpen && doc.kind !== "webpage" ? { label: alternateOpen.label, run: () => alternateOpen.run(doc) } : undefined}
         onMove={onMove} onNewFolder={onNewFolder}>
         <button ref={setNodeRef} type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
           className={`${rowClass} flex-1 select-none text-left ${rowFocus}`}
@@ -252,17 +255,28 @@ type FileBrowserProps = {
   listClassName?: string;
   compact?: boolean;
   canCreate?: boolean;
+  /** Give each module its References row, when the setting is on. */
+  references?: boolean;
 };
 
 export function FileBrowser({
   moduleId, onOpen, onUnassigned, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
-  listClassName, compact = false, canCreate = true, excludeDocumentId,
+  listClassName, compact = false, canCreate = true, references = false, excludeDocumentId,
 }: FileBrowserProps) {
+  const referencesEnabled = useSelector(appStore, state => state.references);
+  const savedPagesInReferences = useSelector(appStore, state => state.savedPagesInReferences);
+  const showReferences = references && referencesEnabled;
+  // Saved pages listed under References leave the Files view.
+  const hidePages = showReferences && savedPagesInReferences;
+  const { data: library } = useReferences(moduleId ?? "", showReferences && !!moduleId);
   const native = isNativeHost();
   const canChangeOwner = useDocumentOwnershipMoves();
   const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
   const { data: modules = [] } = useModules();
-  const docs = allDocs.filter(doc => (!moduleId || doc.moduleId === moduleId) && doc.id !== excludeDocumentId);
+  // Across all modules the References rows are content; in one, its references.
+  const hasReferences = showReferences && (moduleId ? !!library?.references.length : modules.length > 0);
+  const listed = allDocs.filter(doc => doc.id !== excludeDocumentId && !(hidePages && doc.kind === "webpage" && doc.moduleId));
+  const docs = moduleId ? listed.filter(doc => doc.moduleId === moduleId) : listed;
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
   });
@@ -299,6 +313,8 @@ export function FileBrowser({
       }
     }
   }
+  // Every module has a References row, so it is listed even without files.
+  if (showReferences && !moduleId) for (const module of modules) moduleScopes.add(module.id);
   const visibleScopes = modules.map(module => module.id).filter(id => moduleScopes.has(id));
   const orderedScopes: (string | null)[] = [
     ...(moduleScopes.has(null) ? [null] : []),
@@ -879,12 +895,19 @@ export function FileBrowser({
         <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
           {problem && <p role="alert" className="text-center text-sm text-destructive [overflow-wrap:anywhere]">{problem.message}</p>}
           {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
-          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <div className="flex flex-col items-center gap-2 px-2 py-4 text-center text-sm text-muted-foreground">
-            <p>{canCreate && isTauri() ? "Drop files here" : "No files yet"}</p>
-            {canCreate && isTauri() && <Button variant="ghost" className="text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>}
-          </div>}
+          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && (hasReferences
+            // Something is already here, so the invitation stays out of its way.
+            ? canCreate && isTauri() && <div className="flex flex-wrap items-center gap-2 px-2 text-sm text-muted-foreground">
+              <Button variant="ghost" size="sm" className="-ml-2.5 text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>
+              <span>or drop them here</span>
+            </div>
+            : <div className="flex flex-col items-center gap-2 px-2 py-4 text-center text-sm text-muted-foreground">
+              <p>{canCreate && isTauri() ? "Drop files here" : "No files yet"}</p>
+              {canCreate && isTauri() && <Button variant="ghost" className="text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>}
+            </div>)}
           <div className="relative">
             {moduleId ? <div className="relative">
+              {showReferences && <ReferencesPlace onOpenPage={onOpen} moduleId={moduleId} moduleName={modules.find(module => module.id === moduleId)?.name || "Untitled module"} />}
               <ul aria-label="Files">{itemRows(null, 0, moduleId)}
                 <FileRootIndicator scope={moduleId} position="last-pdf" indent={folders.length ? 20 : 0} />
               </ul>
@@ -898,6 +921,7 @@ export function FileBrowser({
                       || <span className="block truncate px-2 py-1.5" title={title}>{title}</span>}
                     <FileRootDropTarget scope={scope} position="header" enabled={canDropAtRoot(scope)} />
                   </h2>}
+                  {showReferences && scope !== null && <ReferencesPlace onOpenPage={onOpen} moduleId={scope} moduleName={title} />}
                   <ul>{itemRows(null, 0, scope)}
                     <FileRootIndicator scope={scope} position="last-pdf" indent={scope === null ? 0 : folders.length ? 20 : 0} />
                   </ul>

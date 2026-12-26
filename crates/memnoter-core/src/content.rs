@@ -232,6 +232,7 @@ fn delete_module_data_inner(
         params![module_id, ownership],
     )
     .map_err(db_err)?;
+    crate::references::delete_module_rows(&tx, module_id)?;
     tx.execute("delete from search_index where module_id = ?1", [module_id])
         .map_err(db_err)?;
     // Foreign keys cascade to the document snapshot and all pending updates.

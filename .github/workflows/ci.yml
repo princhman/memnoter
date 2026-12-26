@@ -69,6 +69,9 @@ jobs:
       - run: python3 scripts/ios-build-inputs.py check-generated
       - run: python3 scripts/agent-hooks/test_hooks.py
       - run: node --test scripts/tests/*.test.mjs
+      - run: pnpm --filter memnoter-browser-extension typecheck
+      - run: pnpm --filter memnoter-browser-extension test
+      - run: pnpm --filter memnoter-browser-extension build
 
   rust:
     needs: changes

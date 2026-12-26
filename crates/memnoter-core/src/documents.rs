@@ -17,6 +17,8 @@ pub struct DocumentRecord {
     pub available: bool,
     pub kind: String,
     pub content_id: String,
+    /// Set on a reference's page copy, which lives in References, not Files.
+    pub reference_id: Option<String>,
 }
 
 pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
@@ -72,7 +74,7 @@ fn max_file_bytes() -> u64 {
     contract["MAX_FILE_BYTES"].as_u64().expect("file limit") - 29
 }
 
-fn validate_size(size: u64) -> CommandResult<()> {
+pub(crate) fn validate_size(size: u64) -> CommandResult<()> {
     if size > max_file_bytes() {
         let mb = (size as f64 / (1024.0 * 1024.0)).round() as u64;
         return Err(format!("This document is {mb} MB. The limit is 50 MB."));
@@ -218,7 +220,9 @@ fn add_document_bytes_named(
 
 // Keep the string fields on the command boundary for native library decoders.
 const SELECT_DOCUMENT: &str =
-    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at,d.kind,coalesce(d.content_id,d.id)
+    "select d.id,coalesce(d.module_id, ''),coalesce(m.name, ''),d.name,d.size,d.page_count,d.created_at,d.kind,coalesce(d.content_id,d.id),
+    coalesce((select q.reference_id from reference_quotes q where q.id=d.id and q.kind='copy'),
+    (select r.id from reference_items r where r.saved_page_file_id=d.id order by r.deleted limit 1))
     from documents d left join modules m on m.id=d.module_id";
 
 fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
@@ -233,6 +237,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
         available: false,
         kind: row.get(7)?,
         content_id: row.get(8)?,
+        reference_id: row.get(9)?,
     })
 }
 
@@ -703,6 +708,18 @@ pub fn delete_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<()
     remove_local(data_dir, &conn, &id)
 }
 
+/// Deletes a reference's page copy, which may already be gone.
+pub(crate) fn delete_page_copy(data_dir: &Path, db: &Db, id: String) -> CommandResult<()> {
+    let exists: bool = db
+        .lock()?
+        .query_row("select exists(select 1 from documents where id = ?1)", [&id], |row| row.get(0))
+        .map_err(db_err)?;
+    if exists {
+        delete_document(data_dir, db, id)?;
+    }
+    Ok(())
+}
+
 pub fn document_path(data_dir: &Path, db: &Db, id: String) -> CommandResult<String> {
     let conn = db.lock()?;
     let record = document_record(data_dir, &conn, &id)?;
@@ -742,6 +759,15 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         zip_entry: Some("ppt/presentation.xml"),
     },
     EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: Some("memnoter-latex.json") },
+    // A saved web page. Never edited; listed here to sync like the other
+    // documents, in a vault map older apps ignore rather than clean up.
+    EditableKind {
+        kind: "webpage",
+        mime: "text/html",
+        extension: "html",
+        vault_map: "webPageDocuments",
+        zip_entry: None,
+    },
     EditableKind {
         kind: "handwriting",
         mime: "application/vnd.memnoter.handwriting",
@@ -873,6 +899,14 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
     }
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
+    }
+    // Only pages saved here: the trailer is written by `saved_pages`.
+    let trailer = crate::saved_pages::TRAILER.as_bytes();
+    if name.to_lowercase().ends_with(".html")
+        && bytes.ends_with(crate::saved_pages::TRAILER_END.as_bytes())
+        && bytes.windows(trailer.len()).any(|window| window == trailer)
+    {
+        return Ok("webpage");
     }
     if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
         return Err(if name.to_lowercase().ends_with(".ppt") {

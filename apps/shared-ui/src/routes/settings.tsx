@@ -3,9 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
+import { BridgePairing } from "@/components/settings/bridge-pairing";
+import { CitationStylePicker } from "@/components/settings/citation-style";
+import { SavedPagesPlace } from "@/components/settings/saved-pages-place";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
-import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
+import { appStore, setAutoCorrectPastedImages, setReferences, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,7 +18,7 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
-import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
+import { capabilities, isNativeHost, isSecondaryWindow, isTauri, call } from "@/lib/backend";
 import { IS_MAC } from "@/lib/platform";
 import { toast } from "sonner";
 import SyncSection from "@/components/settings/sync-section";
@@ -31,6 +34,7 @@ const settingsSections = [
   { id: "navigation", label: "Navigation" },
   { id: "editor", label: "Editor" },
   { id: "review", label: "Review" },
+  { id: "references", label: "References" },
   { id: "agents", label: "Agents" },
   { id: "import-export", label: "Import and export" },
   { id: "about", label: "About" },
@@ -40,12 +44,16 @@ type SettingsSection = (typeof settingsSections)[number]["id"];
 
 const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCopy.foldable];
 const hasSwipeSetting = IS_MAC && isTauri();
+// The Files view, where references live, is not part of the iPhone and iPad hosts.
+const hasReferencesSetting = !isNativeHost();
+// Only the desktop app serves the browser extension.
+const hasBridge = isTauri();
 const cardTransfers = [
   ...(capabilities.folderImport ? [{ setting: settingsCopy.importCards, button: "Import…", run: () => requestApp(IMPORT_ANKI_EVENT) }] : []),
   ...(isTauri() ? [{ setting: settingsCopy.exportCards, button: "Export…", run: () => requestCardExport() }] : []),
 ];
 
-function settingsIndex(secondary: boolean, adaptImages: boolean): Record<SettingsSection, SettingCopy[]> {
+function settingsIndex(secondary: boolean, adaptImages: boolean, references: boolean): Record<SettingsSection, SettingCopy[]> {
   const copy = settingsCopy;
   return {
     "sync-backups": [
@@ -56,6 +64,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
+    references: hasReferencesSetting ? [copy.references, ...(references ? [copy.savedPagesPlace, copy.citationStyle, ...(hasBridge ? [copy.pairing] : [])] : [])] : [],
     agents: isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : [],
     "import-export": cardTransfers.map(({ setting }) => setting),
     about: [copy.about],
@@ -109,11 +118,14 @@ function Settings() {
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
+  const references = useSelector(appStore, state => state.references);
   const secondary = isSecondaryWindow();
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
-  const index = searching ? settingsIndex(secondary, autoCorrectPastedImages) : undefined;
-  const availableSections = settingsSections.filter(section => section.id === "agents" ? isTauri() : section.id !== "import-export" || cardTransfers.length);
+  const index = searching ? settingsIndex(secondary, autoCorrectPastedImages, references) : undefined;
+  const availableSections = settingsSections.filter(section => section.id === "agents" ? isTauri()
+    : section.id === "references" ? hasReferencesSetting
+    : section.id !== "import-export" || cardTransfers.length);
   const matches = index ? availableSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
@@ -204,6 +216,16 @@ function Settings() {
             {searchHeading("review")}
             {(visitedSections.has("review") || (searching && showSection("review"))) && <ReviewSection settingIds={searching ? matchedSettings : undefined} />}
           </section>
+          {hasReferencesSetting && <section id="settings-section-references" aria-labelledby="settings-nav-references" tabIndex={-1} hidden={!showSection("references")}>
+            {searchHeading("references")}
+            {(visitedSections.has("references") || (searching && showSection("references"))) && <div className="flex flex-col gap-8">
+              {showSetting(settingsCopy.references) && <SettingSwitch setting={settingsCopy.references} checked={references}
+                onCheckedChange={setReferences} />}
+              {references && showSetting(settingsCopy.savedPagesPlace) && <SavedPagesPlace />}
+              {hasBridge && references && showSetting(settingsCopy.pairing) && <BridgePairing />}
+              {references && showSetting(settingsCopy.citationStyle) && <CitationStylePicker />}
+            </div>}
+          </section>}
           {isTauri() && <section id="settings-section-agents" aria-labelledby="settings-nav-agents" tabIndex={-1} hidden={!showSection("agents")}>
             {searchHeading("agents")}
             <AgentsSection visible={setting => showSetting(setting)} shown={showSection("agents")} />

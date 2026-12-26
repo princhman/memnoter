@@ -9,7 +9,7 @@ import {
   BetweenVerticalStart, BookMinus, BookPlus, Braces, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
   ListOrdered, ListTodo, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
-  Table2, Trash2, Type, Volume2, type LucideIcon,
+  Table2, TextQuote, BookText, Trash2, Type, Volume2, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
 import { capabilities, isNativeHost } from "@/lib/backend";
@@ -17,6 +17,8 @@ import { cardGroupsOf, groupOpener, isCardBlock } from "@/lib/cards";
 import { requestOcclusion } from "@/lib/occlusion-request";
 import { openTodoCapture } from "./todo/open-capture";
 import { cn } from "@/lib/utils";
+import { bibliographyContent, type CitedReference } from "@/lib/citations";
+import { appStore } from "@/lib/store";
 import { useActiveDescendant } from "@/hooks/use-active-descendant";
 
 export type InsertCommandOptions = {
@@ -30,6 +32,8 @@ export type InsertCommandOptions = {
   allowedActions?: readonly string[];
   flashcards?: boolean;
   notesShortcuts?: boolean;
+  // Set by note editors while References is on: what a bibliography starts from.
+  references?: () => CitedReference[] | null;
 };
 
 export type InsertItem = {
@@ -287,6 +291,22 @@ const ITEMS: InsertItem[] = [
         requestOcclusion(editor);
         options.insertImages(editor, files.slice(0, 1), editor.state.selection.from);
       });
+    },
+  },
+  {
+    group: "Blocks", title: "Citation", icon: TextQuote,
+    keywords: ["citation", "cite", "reference", "apa", "[@"], hint: "[@",
+    when: (_editor, options) => !!options?.references?.(),
+    // Opens the reference picker.
+    run: (editor, range) => { editor.chain().focus().deleteRange(range).insertContent({ type: "text", text: "[@" }).run(); },
+  },
+  {
+    group: "Blocks", title: "Bibliography", icon: BookText,
+    keywords: ["bibliography", "references", "works cited", "apa"], hint: "",
+    when: (editor, options) => !!options?.references?.() && editor.state.selection.$from.depth === 1,
+    run: (editor, range, options) => {
+      const block = bibliographyContent(editor.state.doc, options.references?.() ?? [], appStore.state.citationStyle);
+      editor.chain().focus().deleteRange(range).insertContent([block, { type: "paragraph" }]).run();
     },
   },
   {
