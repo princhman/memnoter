@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { slideThemeFonts } from "@pptx-editor.dev/core/editor";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
-import { Bold, Italic, Underline, Scan, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Pencil, Crop, AlignLeft, List, ListOrdered, AlignVerticalSpaceAround, Layers, Minus, LayoutTemplate, AlignCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, BringToFront, CopyPlus, Trash2, Clipboard, CaseSensitive, Download, FlipHorizontal, FlipVertical, Folder, Folders, Group, Heading, Maximize, PanelBottom, Pilcrow, Printer, RotateCcw, RotateCw, Search, Replace, SendToBack, Ungroup, ZoomIn } from "lucide-react";
+import { Bold, Italic, Underline, Scan, Plus, ChevronDown, Type, ImagePlus, Shapes, Table2, MoreHorizontal, Play, PaintBucket, Pencil, Crop, AlignLeft, List, ListOrdered, AlignVerticalSpaceAround, Layers, Minus, LayoutTemplate, AlignCenter, AlignHorizontalJustifyCenter, AlignHorizontalSpaceBetween, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, BringToFront, CopyPlus, Trash2, Clipboard, CaseSensitive, Download, FlipHorizontal, FlipVertical, Folder, FolderOpen, Folders, Group, Heading, Maximize, PanelBottom, Pilcrow, Printer, RotateCcw, RotateCw, Search, Replace, SendToBack, Ungroup, ZoomIn } from "lucide-react";
 import { HistoryButtons } from "../undo-redo";
 import { ToolButton } from "../ui/tool-button";
 import { Button } from "../ui/button";
@@ -12,7 +12,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { Picker, ColourPicker, TablePicker } from "../document-pickers";
 import { IS_IOS } from "@/lib/platform";
 import { presentationClipboard } from "./clipboard";
-import { downloadDocument } from "@/lib/documents";
+import { canRevealDocument, revealDocumentLabel, revealOrDownloadDocument } from "@/lib/documents";
 import { PresentationImageTools } from "./image-tools";
 import { PresentationLink } from "./link";
 import { printPresentation } from "./print";
@@ -39,8 +39,8 @@ export function PresentationControls({ editor, flushForDownload, present, find, 
     void printPresentation(editor, { includeHidden }).catch(error => toast.error(error instanceof Error ? error.message : String(error)));
   };
   const download = async () => {
-    try { await downloadDocument({ id: await flushForDownload() }); }
-    catch (error) { toast.error(error instanceof Error ? error.message : "Could not download presentation"); }
+    try { await revealOrDownloadDocument(flushForDownload); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Could not open the presentation's file"); }
   };
   const [footer, setFooter] = useState(false);
   return <div data-presentation-ios={IS_IOS || undefined} className="presentation-controls ml-auto flex shrink-0 items-center gap-1">
@@ -60,7 +60,7 @@ export function PresentationControls({ editor, flushForDownload, present, find, 
       }<DropdownMenuSeparator />
       <DropdownMenuItem disabled={!state.ready} onClick={() => find(false)}><MenuIcon icon={Search} />Find in presentation<ShortcutHint id="find" /></DropdownMenuItem>
       <DropdownMenuItem disabled={!state.ready || state.mode === "view"} onClick={() => find(true)}><MenuIcon icon={Replace} />Find and replace<ShortcutHint id="replace" /></DropdownMenuItem>
-      <DropdownMenuItem disabled={!state.ready} onClick={download}><MenuIcon icon={Download} />Download .pptx</DropdownMenuItem>
+      <DropdownMenuItem disabled={!state.ready} onClick={download}><MenuIcon icon={canRevealDocument() ? FolderOpen : Download} />{canRevealDocument() ? revealDocumentLabel : "Download .pptx"}</DropdownMenuItem>
       <DropdownMenuItem disabled={!state.ready} onClick={() => print()}><MenuIcon icon={Printer} />Print / Save as PDF<ShortcutHint id="print" /></DropdownMenuItem>
       {state.hasHidden && <DropdownMenuItem onClick={() => print(true)}><MenuIcon icon={Printer} />Print including hidden slides</DropdownMenuItem>}
       <DropdownMenuSeparator />

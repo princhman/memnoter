@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, Pencil, Search } from "lucide-react";
+import { ArrowLeft, FolderOpen, Pencil, Search } from "lucide-react";
 import type { Transaction } from "@tiptap/pm/state";
 import { getSchema, type Editor, type JSONContent } from "@tiptap/core";
 import { prosemirrorJSONToYDoc } from "@tiptap/y-tiptap";
@@ -22,7 +22,7 @@ import { call, fileUrl, isTauri } from "@/lib/backend";
 import { toBase64 } from "@/lib/base64";
 import { registerCommand } from "@/lib/commands";
 import { documentDisplayName, documentDownloadName } from "@/lib/document-kinds";
-import { documentPath, downloadDocument, renameDocument } from "@/lib/documents";
+import { canRevealDocument, documentPath, renameDocument, revealDocumentLabel, revealOrDownloadDocument } from "@/lib/documents";
 import { noteExtensions } from "@/lib/editor-schema";
 import { IMAGE_TYPES } from "@/lib/editor-schema/images";
 import { jsonToMarkdown } from "@/lib/markdown-export";
@@ -304,10 +304,11 @@ export function MarkdownDocument({ doc, leading, trailing, fullscreen = false }:
       window.dispatchEvent(new Event(FIND_EVENT));
     }}><Search /></ToolButton>
     <ToolButton label="Rename file" onClick={() => setRenaming(true)}><Pencil /></ToolButton>
-    <ToolButton label="Download Markdown" disabled={!active} onClick={async () => {
-      try { await downloadDocument({ id: await session.flushForDownload() }); }
-      catch (reason) { toast.error(String(reason)); }
-    }}><Download /></ToolButton>
+    {canRevealDocument() && <ToolButton label={revealDocumentLabel} disabled={!active} onClick={async () => {
+      // Save first so the revealed file holds the visible edits.
+      try { await revealOrDownloadDocument(() => session.flushForDownload()); }
+      catch (reason) { toast.error(String(reason instanceof Error ? reason.message : reason)); }
+    }}><FolderOpen /></ToolButton>}
     {trailing}
   </>;
   const problem = error ?? snapshot.error;

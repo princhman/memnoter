@@ -20,7 +20,7 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
     const original = "---\r\ntag: draft\r\n---\r\n\r\n# Reading\r\n\r\nA :: B {{plain}}\r\n\r\n- [ ] Read it\r\n\r\n<div>Keep this HTML</div>\r\n";
     let saved = original;
     const writes = [];
-    const downloads = [];
+    const reveals = [];
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=";
     await page.route("**/copied.png", route => route.fulfill({ contentType: "image/png", body: Buffer.from(png, "base64") }));
     await page.route("**/markdown-test-core", async route => {
@@ -29,7 +29,7 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
       if (command === "list_documents") result = [record];
       if (command === "read_document_content") result = { contentId: record.contentId, base64: Buffer.from(saved).toString("base64") };
       if (command === "document_path") result = "/documents/reading.markdown";
-      if (command === "save_document_as") downloads.push({ id: args.id, bytes: saved });
+      if (command.startsWith("plugin:opener|reveal")) reveals.push(saved);
       if (command === "save_document_content") {
         writes.push(args);
         saved = Buffer.from(args.bytesBase64, "base64").toString("utf8");
@@ -53,11 +53,14 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
     const editor = page.locator('[data-markdown-document] .tiptap[contenteditable=true]');
     const paragraph = editor.getByText("A :: B {{plain}}", { exact: true });
     await paragraph.waitFor();
-    const download = page.getByRole("button", { name: "Download Markdown" });
-    const downloading = page.waitForResponse(response => response.url().endsWith("/markdown-test-core") && response.request().postDataJSON()?.command === "save_document_as");
-    await download.click();
-    await downloading;
-    assert.deepEqual(downloads, [{ id: "reading", bytes: original }]);
+    // Contents appear on open, before any edit publishes a new outline.
+    await page.getByRole("navigation", { name: "Table of contents" }).locator(".toc-dash").first().waitFor();
+    const reveal = page.getByRole("button", { name: /^Show in / });
+    const revealed = () => page.waitForResponse(response => response.url().endsWith("/markdown-test-core") && response.request().postDataJSON()?.command?.startsWith("plugin:opener|reveal"));
+    const revealing = revealed();
+    await reveal.click();
+    await revealing;
+    assert.deepEqual(reveals, [original]);
     assert.equal(writes.length, 0);
 
     await paragraph.evaluate(element => {
@@ -72,7 +75,7 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
     await page.keyboard.type(" edited");
     await editor.getByText("A :: B {{plain}} edited", { exact: true }).waitFor();
     const saving = page.waitForResponse(response => response.url().endsWith("/markdown-test-core") && response.request().postDataJSON()?.command === "save_document_content");
-    await download.click();
+    await reveal.click();
     await saving;
     assert.equal(writes[0].expectedContentId, "original");
     assert.equal(saved, original.replace("{{plain}}", "{{plain}} edited"));
@@ -93,13 +96,13 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
       element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     });
     await editor.getByRole("img", { name: "Copied" }).waitFor();
-    const afterPaste = page.waitForResponse(response => response.url().endsWith("/markdown-test-core") && response.request().postDataJSON()?.command === "save_document_as");
-    await download.click();
+    const afterPaste = revealed();
+    await reveal.click();
     await afterPaste;
     assert.ok(saved.includes("- [x] Read it"));
     assert.ok(saved.includes(`![pasted.png](data:image/png;base64,${png})`));
     assert.ok(saved.includes(`![Copied](data:image/png;base64,${png})`));
-    assert.equal(downloads[downloads.length - 1].bytes, saved);
+    assert.equal(reveals[reveals.length - 1], saved);
 
     await page.getByRole("button", { name: "Rename file" }).click();
     await page.getByRole("textbox", { name: "Name" }).fill("Updated.markdown");
