@@ -1,13 +1,12 @@
 import { DocumentIcon, documentKinds, documentDownloadName } from "@/lib/document-kinds";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Copy, Ellipsis, FolderInput, FolderOpen, FolderPlus, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
+import { Copy, Ellipsis, FolderInput, FolderOpen, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { deleteDocument, renameDocument, revealDocument, type DocumentRecord } from "@/lib/documents";
+import { deleteDocument, renameDocument, revealDocument, revealDocumentLabel, type DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
 import { canRecordLectures, copyRecording } from "@/lib/lecture";
 import { isNativeHost, isTauri } from "@/lib/backend";
-import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { documentsKey } from "@/lib/use-documents";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "./ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -77,9 +76,9 @@ export function FileRowActions({ name, children, disabled, highlight, folderDrop
   </ContextMenu>;
 }
 
-export function DocumentActions({ doc, children, disabled, highlight, onOpen, alternateOpen, onMove, onNewFolder }: {
+export function DocumentActions({ doc, children, disabled, highlight, onOpen, alternateOpen, onMove }: {
   doc: DocumentRecord; children: ReactNode; disabled: boolean; highlight?: string; onOpen: () => void;
-  alternateOpen?: { label: string; run: () => void }; onMove?: () => void; onNewFolder?: () => void;
+  alternateOpen?: { label: string; run: () => void }; onMove?: () => void;
 }) {
   const client = useQueryClient();
   const [action, setAction] = useState<"rename" | "delete" | null>(null);
@@ -87,15 +86,21 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
     onSuccess: () => { void client.invalidateQueries({ queryKey: documentsKey }); setAction(null); } });
   return <>
     <FileRowActions name={documentName(doc.name)} disabled={disabled} highlight={highlight} items={(Item, Separator, context) => <>
-      {context && <Item onClick={onOpen}><DocumentIcon kind={doc.kind} />Open</Item>}
-      {alternateOpen && <Item onClick={alternateOpen.run}>{alternateOpen.label === "Open full screen" ? <Maximize2 /> : <PanelRight />}{alternateOpen.label}</Item>}
-      {isTauri() && <Item disabled={!doc.available} onClick={() => {
-        void revealDocument(doc.id).catch(error => toast.error(String(error instanceof Error ? error.message : error)));
-      }}><FolderOpen />{IS_MAC ? "Show in Finder" : IS_WINDOWS ? "Show in File Explorer" : "Show in folder"}</Item>}
-      {doc.kind === "recording" && canRecordLectures() && <Item onClick={() => copyRecording(doc)}><Copy />Copy</Item>}
+      {/* Groups: opening, the file on disk, organising, then Delete. */}
+      {(context || alternateOpen) && <>
+        {context && <Item onClick={onOpen}><DocumentIcon kind={doc.kind} />Open</Item>}
+        {alternateOpen && <Item onClick={alternateOpen.run}>{alternateOpen.label === "Open full screen" ? <Maximize2 /> : <PanelRight />}{alternateOpen.label}</Item>}
+        <Separator />
+      </>}
+      {isTauri() && <>
+        <Item disabled={!doc.available} onClick={() => {
+          void revealDocument(doc.id).catch(error => toast.error(String(error instanceof Error ? error.message : error)));
+        }}><FolderOpen />{revealDocumentLabel}</Item>
+        {doc.kind === "recording" && canRecordLectures() && <Item onClick={() => copyRecording(doc)}><Copy />Copy</Item>}
+        <Separator />
+      </>}
       <Item onClick={() => setAction("rename")}><Pencil />Rename</Item>
       {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
-      {onNewFolder && <Item onClick={onNewFolder}><FolderPlus />New folder</Item>}
       <Separator />
       <Item variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}><Trash2 />Delete</Item>
     </>}>{children}</FileRowActions>

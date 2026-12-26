@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } f
 import { useNavigate } from "@tanstack/react-router";
 import { EditorView } from "@codemirror/view";
 import { openWordDocument } from "@/lib/word-document-session";
-import { renameDocument } from "@/lib/documents";
+import { renameDocument, revealOrDownloadDocument } from "@/lib/documents";
 import { packProject, unpackProject, rememberProjectArchive } from "@/lib/latex/archive";
 import { projectSaver } from "@/lib/latex/save";
 import type { LatexProject } from "@/lib/latex/project";
@@ -108,6 +108,6 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
   }
   return <>
     {snapshot.error && <p role="alert" className="shrink-0 px-3 py-1 text-sm text-destructive [overflow-wrap:anywhere]">{snapshot.error}</p>}
-    <LatexEditor key={model.loaded.revision} documentId={doc.id} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onRename={async name => { await renameDocument({ id: doc.id, name: documentDownloadName(name, "latex") }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} />
+    <LatexEditor key={model.loaded.revision} documentId={doc.id} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onReveal={() => revealOrDownloadDocument(() => session.flushForDownload())} onRename={async name => { await renameDocument({ id: doc.id, name: documentDownloadName(name, "latex") }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} />
   </>;
 }

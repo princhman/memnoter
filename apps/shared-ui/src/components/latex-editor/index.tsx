@@ -17,7 +17,7 @@ import { Menu, WordFocus } from "@/components/word-editor/toolbar/shared";
 import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
 import { PdfViewer } from "@/components/latex-pdf-viewer";
-import type { DocumentRecord } from "@/lib/documents";
+import { canRevealDocument, revealDocumentLabel, type DocumentRecord } from "@/lib/documents";
 import { packProject, validateProject, validPath, markerName } from "@/lib/latex/archive";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from "@/components/ui/dialog";
@@ -52,7 +52,7 @@ type Layout = "source" | "both" | "pdf";
 function download(name: string, content: BlobPart) {
   const url = URL.createObjectURL(new Blob([content])); const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export default function LatexEditor({ project, documentId, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside }: { project: LatexProject; documentId?: string; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void }) {
+export default function LatexEditor({ project, documentId, initialName = "Untitled article", onRename, onChange, trackImport, readOnly = false, onSourceView, leading, trailing, fullscreen, selectPlaceholder, onOpened, compiler: suppliedCompiler, onClose, onOpenBeside, onReveal }: { project: LatexProject; documentId?: string; readOnly?: boolean; onSourceView?: (view: EditorView | null) => void; fullscreen?: boolean; selectPlaceholder?: boolean; onOpened?: () => void; leading?: ReactNode; trailing?: ReactNode; trackImport?: (work: Promise<void>) => void; initialName?: string; onRename?: (name: string) => Promise<void>; onChange?: () => void; compiler?: LatexCompiler; onClose?: () => void; onOpenBeside?: () => void; onReveal?: () => Promise<void> }) {
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeaderHost(fullscreen ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
   const [name, setName] = useState(initialName.replace(/\.tex$/i, "")), [renaming, setRenaming] = useState(false);
@@ -364,7 +364,9 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuItem title={`Download ${path}`} onClick={() => download(path, project.files.get(path) ?? "")}><Download />Download <MiddleTruncate text={path} /></DropdownMenuItem>
-          <DropdownMenuItem onClick={() => { void zip().catch(error => toast.error(String(error))); }}><FileArchive />Download project .zip</DropdownMenuItem>
+          {onReveal && canRevealDocument()
+            ? <DropdownMenuItem onClick={() => { void onReveal().catch(error => toast.error(String(error instanceof Error ? error.message : error))); }}><FolderOpen />{revealDocumentLabel}</DropdownMenuItem>
+            : <DropdownMenuItem onClick={() => { void zip().catch(error => toast.error(String(error))); }}><FileArchive />Download project .zip</DropdownMenuItem>}
           <DropdownMenuItem disabled={!exactPdf} onClick={downloadPdf}><FileText />Download PDF<ShortcutHint id="latex.download" /></DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent></DropdownMenu>

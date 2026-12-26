@@ -152,7 +152,7 @@ fn add_document_bytes_named(
     validate_size(bytes.len() as u64)?;
     let bytes = crate::latex_archive::import(source_name, bytes)?;
     validate_size(bytes.len() as u64)?;
-    let kind = detect_kind(&bytes, source_name)?;
+    let kind = detect_kind(&bytes, source_name, None)?;
     let name = name.as_deref().unwrap_or(source_name);
     let id = Uuid::new_v4().to_string();
     insert_document(data_dir, db, id, kind, module_id, name, bytes)
@@ -802,7 +802,20 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         vault_map: "presentationDocuments",
         zip_entry: Some("ppt/presentation.xml"),
     },
-    EditableKind { kind: "latex", mime: "application/vnd.memnoter.latex+zip", extension: "tex", vault_map: "latexDocuments", zip_entry: Some("memnoter-latex.json") },
+    EditableKind {
+        kind: "latex",
+        mime: "application/vnd.memnoter.latex+zip",
+        extension: "tex",
+        vault_map: "latexDocuments",
+        zip_entry: Some("memnoter-latex.json"),
+    },
+    EditableKind {
+        kind: "markdown",
+        mime: "text/markdown",
+        extension: "md",
+        vault_map: "markdownDocuments",
+        zip_entry: None,
+    },
     // Audio only changes when the user deletes part of it, and the transcript
     // arrives later (see recordings.rs). Its own vault map keeps released builds from seeing it.
     EditableKind {
@@ -827,6 +840,12 @@ pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
 
 pub fn mime(kind: &str) -> &'static str {
     editable_kind(kind).map_or("application/pdf", |entry| entry.mime)
+}
+
+pub fn markdown_stem(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
+        .then_some(stem)
 }
 
 pub const STALE_DOCUMENT_CONTENT: &str = "STALE_DOCUMENT_CONTENT";
@@ -936,7 +955,12 @@ pub(crate) fn validate_handwriting(bytes: &[u8]) -> CommandResult<()> {
     Ok(())
 }
 
-fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
+fn detect_kind(bytes: &[u8], name: &str, stored_kind: Option<&str>) -> CommandResult<&'static str> {
+    // An open Markdown file may start with any text, even another format's signature.
+    if stored_kind == Some("markdown") {
+        std::str::from_utf8(bytes).map_err(|_| "Markdown files must be valid UTF-8")?;
+        return Ok("markdown");
+    }
     if bytes.starts_with(HANDWRITING_MAGIC) {
         validate_handwriting(bytes)?;
         return Ok("handwriting");
@@ -958,13 +982,18 @@ fn detect_kind(bytes: &[u8], name: &str) -> CommandResult<&'static str> {
             return Ok("latex");
         }
         for entry in EDITABLE_KINDS {
-            if entry.zip_entry.is_some_and(|path| zip.by_name(path).is_ok_and(|file| !file.is_dir())) {
-                if entry.kind == "latex" { crate::latex_archive::validate(bytes)?; }
+            if entry
+                .zip_entry
+                .is_some_and(|path| zip.by_name(path).is_ok_and(|file| !file.is_dir()))
+            {
                 return Ok(entry.kind);
             }
         }
+    } else if stored_kind.is_none() && markdown_stem(name).is_some() {
+        std::str::from_utf8(bytes).map_err(|_| "Markdown files must be valid UTF-8")?;
+        return Ok("markdown");
     }
-    Err("This file is not a supported PDF, DOCX, PPTX, LaTeX or handwriting file".into())
+    Err("This file is not a supported PDF, DOCX, PPTX, LaTeX, Markdown or handwriting file".into())
 }
 
 pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {
@@ -1165,7 +1194,7 @@ fn save_content(
             original
         }
     };
-    if detect_kind(&bytes, &record.name)? != record.kind {
+    if detect_kind(&bytes, &record.name, Some(&record.kind))? != record.kind {
         return Err("Saved content must match the document kind".into());
     }
     let asset = Uuid::new_v4().to_string();

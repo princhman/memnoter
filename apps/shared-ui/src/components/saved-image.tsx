@@ -42,6 +42,8 @@ import "./saved-image.css";
 
 type FilesContextValue = {
   flashcards?: boolean;
+  embedImage?: (file: Blob) => Promise<string>;
+  resolveImageSrc?: (src: string) => string | null;
   worksheet?: boolean;
   editDrawing?: (imageId: string, sourceId: string | null) => void;
   /** Drawing whose newer strokes are only in a local draft; shown with an "Unsaved" badge. */
@@ -99,7 +101,7 @@ export function SavedImageView(props: NodeViewProps) {
       updateAttributes({ caption: value || null });
     }
   };
-  const { files, saveImage, readImage, moduleId, editDrawing, unsavedDrawingId, flashcards = true, worksheet = false } = useContext(FilesContext);
+  const { files, saveImage, readImage, moduleId, editDrawing, unsavedDrawingId, flashcards = true, worksheet = false, resolveImageSrc, embedImage } = useContext(FilesContext);
   const drawing = drawingReference(node.attrs.drawing);
   const macDrawing = !!drawing && IS_MAC && isTauri();
   const drawingAdapts = !!drawing && (environment.isNative || macDrawing);
@@ -119,7 +121,7 @@ export function SavedImageView(props: NodeViewProps) {
     });
     return () => { active = false; };
   }, [file, previewId, syncedFiles]);
-  const currentSrc = file ? convertFileSrc(file.path) : resolved && resolved.id === previewId ? convertFileSrc(resolved.path) : (drawing?.previewId ? null : node.attrs.src);
+  const currentSrc = file ? convertFileSrc(file.path) : resolved && resolved.id === previewId ? convertFileSrc(resolved.path) : (drawing?.previewId ? null : resolveImageSrc && node.attrs.src ? resolveImageSrc(node.attrs.src) : node.attrs.src);
   const imageId = typeof node.attrs.imageId === "string" ? node.attrs.imageId : null;
   const drawingPreviewId = drawing?.previewId;
   const pictureKey = imageId && JSON.stringify([moduleId, imageId]);
@@ -503,8 +505,13 @@ export function SavedImageView(props: NodeViewProps) {
   const applyCrop = (crop: ImageCrop, allowStill: boolean) => writeOperation(async permit => {
     if (!isWriteAdmitted(permit) || editor.isDestroyed) throw new Error("Image writes are suspended");
     const fileId = node.attrs.fileId as string | null;
-    if (!fileId) throw new Error("This image cannot be read for cropping");
-    const original = await readImage(fileId);
+    if (!fileId && !(embedImage && src)) throw new Error("This image cannot be read for cropping");
+    const original = embedImage && src
+      ? await fetch(src).then(response => {
+        if (!response.ok) throw new Error("Could not read the image for cropping");
+        return response.blob();
+      })
+      : await readImage(fileId!);
     if (!isWriteAdmitted(permit) || editor.isDestroyed) throw new Error("Image writes are suspended");
     if (!allowStill && !await isStaticRaster(original)) return "confirm-still" as const;
     const sourceUrl = URL.createObjectURL(original);
@@ -523,7 +530,10 @@ export function SavedImageView(props: NodeViewProps) {
       if (!context) throw new Error("Could not prepare the cropped image");
       context.drawImage(source, Math.round(crop.x * source.naturalWidth), Math.round(crop.y * source.naturalHeight), canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error("Could not create the cropped image")), "image/png"));
-      const saved = await saveImage(new File([blob], `${node.attrs.alt || "image"}-cropped.png`, { type: "image/png" }), permit);
+      const cropped = embedImage ? { src: await embedImage(blob), fileId: null } : {
+        src: null,
+        fileId: (await saveImage(new File([blob], `${node.attrs.alt || "image"}-cropped.png`, { type: "image/png" }), permit)).id,
+      };
       if (!isWriteAdmitted(permit) || editor.isDestroyed) throw new Error("Image writes are suspended");
       const position = latest.current.getPos();
       if (!mounted.current || position === undefined || editor.state.doc.nodeAt(position) !== node) {
@@ -540,7 +550,7 @@ export function SavedImageView(props: NodeViewProps) {
         width: provenance.region.width * crop.width,
         height: provenance.region.height * crop.height,
       } } : null;
-      updateAttributes({ fileId: saved.id, src: null, width, height, masks: [], pdfSource });
+      updateAttributes({ ...cropped, width, height, masks: [], pdfSource });
       setCropOpen(false);
     } finally {
       URL.revokeObjectURL(sourceUrl);
@@ -548,7 +558,7 @@ export function SavedImageView(props: NodeViewProps) {
   });
 
   const hasImage = !!src && !failed;
-  const canCrop = !drawing && hasImage && !!node.attrs.fileId;
+  const canCrop = !drawing && hasImage && (!!node.attrs.fileId || !!embedImage);
   const previewSize = drawing && (width > 0 && height > 0
     ? { width, height }
     : drawingPreviewId && worksheetPreviewSizes.get(showingPrevious ? picture.previewId : drawingPreviewId));
