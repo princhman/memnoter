@@ -1,12 +1,14 @@
-//! Agent chat: finds the user's Claude Code or Codex CLI, installs the matching
-//! ACP adapter into the app data directory, and relays JSON lines to it. The
+//! Agent chat: finds the user's Claude Code or Codex CLI, runs the matching
+//! ACP adapter from the app data directory, and relays JSON lines to it. The
 //! ACP client runs in the webview, which can only name one of the two agents.
+//! It also runs the CLI's own sign-in; Memnoter never touches credentials.
+//! Installing what is missing is `setup`, and only happens when asked.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -14,6 +16,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{Manager, WebviewWindow};
+
+mod setup;
+use setup::{Cancel, Failure, Piece};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Agent {
@@ -108,21 +113,29 @@ fn search_path() -> &'static OsString {
 }
 
 fn find(name: &str) -> Option<PathBuf> {
+    find_all(name).next()
+}
+
+fn find_all(name: &str) -> impl Iterator<Item = PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![format!("{name}.exe"), format!("{name}.cmd")]
     } else {
         vec![name.into()]
     };
     std::env::split_paths(search_path())
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|path| path.is_file())
+        .flat_map(move |dir| names.clone().into_iter().map(move |name| dir.join(name)))
+        .filter(|path| path.is_file())
 }
 
 /// Stdout of a short command, or nothing if it fails or hangs.
-fn output_within(mut command: Command, limit: Duration) -> Option<String> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    own_group(&mut command);
-    let mut child = command.spawn().ok()?;
+fn output_within(command: Command, limit: Duration) -> Option<String> {
+    output_until(command, limit, &|| false)
+}
+
+fn output_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool) -> Option<String> {
+    command.stdout(Stdio::piped());
+    let started = Instant::now();
+    let mut child = spawn_quiet(command)?;
     let mut stdout = child.stdout.take()?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -130,18 +143,33 @@ fn output_within(mut command: Command, limit: Duration) -> Option<String> {
         let _ = stdout.read_to_string(&mut text);
         let _ = send.send(text);
     });
+    let status = wait_until(&mut child, limit, stop)?;
+    // A child it left behind can hold the pipe open.
+    let text = receive.recv_timeout(limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1)));
+    if text.is_err() {
+        kill_group(child.id());
+    }
+    status.success().then(|| text.ok()).flatten()
+}
+
+fn spawn_quiet(mut command: Command) -> Option<Child> {
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    own_group(&mut command);
+    command.spawn().ok()
+}
+
+/// How a command ended, or nothing, and no process, if it took too long.
+fn wait_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    wait_until(child, limit, &|| false)
+}
+
+/// As `wait_within`, and `stop` ends it too.
+fn wait_until(child: &mut Child, limit: Duration, stop: &dyn Fn() -> bool) -> Option<ExitStatus> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                // A child it left behind can hold the pipe open.
-                let text = receive.recv_timeout(limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1)));
-                if text.is_err() {
-                    kill_group(child.id());
-                }
-                return status.success().then(|| text.ok()).flatten();
-            }
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if started.elapsed() < limit && !stop() => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 kill_tree(child.id());
                 let _ = child.wait();
@@ -159,18 +187,117 @@ fn version(text: &str) -> Option<[u64; 3]> {
     Some([parts.next()??, parts.next()??, parts.next()??])
 }
 
+/// Where the vendor's own installer puts each CLI.
+fn vendor_cli(agent: Agent, windows: bool, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let read = |name| env(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let name = if windows { format!("{}.exe", agent.id()) } else { agent.id().into() };
+    let chosen = (agent == Agent::Codex).then(|| read("CODEX_INSTALL_DIR")).flatten();
+    let dir = match (chosen, windows) {
+        (Some(dir), _) => dir,
+        (None, false) => read("HOME")?.join(".local/bin"),
+        (None, true) if agent == Agent::Claude => read("USERPROFILE")?.join(".local").join("bin"),
+        (None, true) => read("LOCALAPPDATA")?.join("Programs").join("OpenAI").join("Codex").join("bin"),
+    };
+    Some(dir.join(name))
+}
+
+/// The first CLI new enough, else the first there is, with its version.
+fn choose_cli(
+    paths: impl Iterator<Item = PathBuf>,
+    minimum: [u64; 3],
+    version_of: impl Fn(&Path) -> Option<[u64; 3]>,
+) -> Option<(PathBuf, Option<[u64; 3]>)> {
+    let mut old = None;
+    for path in paths.filter(|path| path.is_file()) {
+        let version = version_of(&path);
+        if version.is_some_and(|version| version >= minimum) {
+            return Some((path, version));
+        }
+        old.get_or_insert((path, version));
+    }
+    old
+}
+
+/// The user's own on PATH, then where the vendor's installer puts it. So one too
+/// old, from npm or brew, is left alone and the vendor's is used.
+fn cli_candidates(on_path: impl Iterator<Item = PathBuf>, vendor: Option<PathBuf>) -> impl Iterator<Item = PathBuf> {
+    on_path.chain(vendor)
+}
+
+fn cli(agent: Agent) -> Option<(PathBuf, Option<[u64; 3]>)> {
+    cli_by(agent, version_of)
+}
+
+fn cli_by(agent: Agent, version_of: impl Fn(&Path) -> Option<[u64; 3]>) -> Option<(PathBuf, Option<[u64; 3]>)> {
+    let vendor = vendor_cli(agent, cfg!(windows), |name| std::env::var_os(name));
+    choose_cli(cli_candidates(find_all(agent.id()), vendor), agent.minimum(), version_of)
+}
+
+/// The CLI to run, new enough or not.
+fn cli_path(agent: Agent) -> Option<PathBuf> {
+    cli(agent).map(|(path, _)| path)
+}
+
+/// Node to run the adapter with, and how to run its npm, empty when not needed.
+struct Node {
+    node: PathBuf,
+    npm: Vec<PathBuf>,
+}
+
+/// The first Node new enough, with npm when `need_npm`.
+fn choose_node(
+    nodes: impl Iterator<Item = PathBuf>,
+    need_npm: bool,
+    version_of: impl Fn(&Path) -> Option<[u64; 3]>,
+    npm_for: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<Node> {
+    nodes
+        .filter(|node| version_of(node).is_some_and(|version| version >= NODE_MINIMUM))
+        .find_map(|node| {
+            let npm: Vec<PathBuf> = if need_npm { vec![npm_for(&node)?] } else { Vec::new() };
+            Some(Node { node, npm })
+        })
+}
+
+/// The system's Node 22 or newer if there is one, else ours. Only installing
+/// the connector needs npm.
+fn node(data: &Path, need_npm: bool) -> Option<Node> {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let beside_or_found = |node: &Path| {
+        let beside = node.with_file_name(npm);
+        if beside.is_file() { Some(beside) } else { find("npm") }
+    };
+    choose_node(find_all("node"), need_npm, version_of, beside_or_found).or_else(|| {
+        let (node, npm) = setup::private_node(data, cfg!(windows))?;
+        Some(Node { npm: vec![node.clone(), npm], node })
+    })
+}
+
+const VERSION_WAIT: Duration = Duration::from_secs(10);
+/// Defender and Gatekeeper scan a program the first time it runs.
+const FIRST_RUN_WAIT: Duration = Duration::from_secs(90);
+
 fn version_of(path: &Path) -> Option<[u64; 3]> {
+    version_until(path, VERSION_WAIT, &|| false)
+}
+
+fn version_until(path: &Path, limit: Duration, stop: &dyn Fn() -> bool) -> Option<[u64; 3]> {
     let mut command = Command::new(path);
     command.arg("--version").env("PATH", search_path());
-    version(&output_within(command, Duration::from_secs(10))?)
+    version(&output_until(command, limit, stop)?)
 }
 
 #[derive(Serialize)]
 pub struct Probe {
-    /// "ready", "cli-missing", "cli-old", "node-missing" or "not-installed".
+    /// "ready", "setup" when Set up can fix it, or "unsupported".
     state: &'static str,
+    /// The CLI's version, when it is there but older than `minimum`.
     version: Option<String>,
     minimum: String,
+    /// What Set up would install.
+    missing: Vec<Piece>,
+    /// Roughly how much it would download.
+    megabytes: u32,
 }
 
 struct Tools {
@@ -178,70 +305,121 @@ struct Tools {
     node: PathBuf,
 }
 
-fn probe(agent: Agent, data: &Path) -> (Probe, Option<Tools>) {
-    let text = |v: [u64; 3]| format!("{}.{}.{}", v[0], v[1], v[2]);
-    let report = |state, found: Option<[u64; 3]>| Probe {
-        state,
-        version: found.map(text),
-        minimum: text(agent.minimum()),
-    };
-    let Some(cli) = find(agent.id()) else {
-        return (report("cli-missing", None), None);
-    };
-    let found = version_of(&cli);
-    if found.is_none_or(|v| v < agent.minimum()) {
-        return (report("cli-old", found), None);
-    }
-    let node = find("node").filter(|node| version_of(node).is_some_and(|v| v >= NODE_MINIMUM));
-    let Some(node) = node else {
-        return (report("node-missing", found), None);
-    };
-    let state = if agent.install_dir(data).join(agent.entry()).is_file() {
-        "ready"
-    } else {
-        "not-installed"
-    };
-    (report(state, found), Some(Tools { cli, node }))
+fn connector_installed(agent: Agent, data: &Path) -> bool {
+    agent.install_dir(data).join(agent.entry()).is_file()
 }
 
-fn install(agent: Agent, data: &Path, agents: &Agents) -> Result<(), String> {
-    static INSTALLING: Mutex<()> = Mutex::new(());
-    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+fn probe(agent: Agent, data: &Path) -> (Probe, Option<Tools>) {
+    let text = |v: [u64; 3]| format!("{}.{}.{}", v[0], v[1], v[2]);
+    let found = cli(agent);
+    let old = found.as_ref().and_then(|(_, version)| *version).filter(|v| *v < agent.minimum());
+    let cli = found.filter(|(_, version)| version.is_some_and(|v| v >= agent.minimum()));
+    let node = node(data, !connector_installed(agent, data));
+    let missing: Vec<Piece> = [
+        (Piece::Cli, cli.is_none()),
+        (Piece::Node, node.is_none()),
+        (Piece::Connector, !connector_installed(agent, data)),
+    ]
+    .into_iter()
+    .filter_map(|(piece, missing)| missing.then_some(piece))
+    .collect();
+    let state = if missing.is_empty() {
+        "ready"
+    } else if missing.contains(&Piece::Node) && setup::node_build().is_none() {
+        "unsupported"
+    } else {
+        "setup"
+    };
+    let report = Probe {
+        state,
+        version: old.map(text),
+        minimum: text(agent.minimum()),
+        megabytes: setup::megabytes(agent, &missing),
+        missing,
+    };
+    let tools = cli.zip(node).filter(|_| state == "ready");
+    (report, tools.map(|((cli, _), node)| Tools { cli, node: node.node }))
+}
+
+/// Installs the adapter from our lockfile.
+fn install_connector(agent: Agent, data: &Path, node: &Node, cancel: &Cancel) -> Result<(), Failure> {
     let target = agent.install_dir(data);
-    if target.join(agent.entry()).is_file() {
-        return Ok(());
-    }
-    let npm = find("npm").ok_or("npm was not found. Install Node.js 22 or newer.")?;
-    let staging = data.join("agents").join(format!(".install-{}", agent.id()));
-    let io = |e: std::io::Error| e.to_string();
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(io)?;
+    let name = format!(".install-{}", agent.id());
+    let staging = data.join("agents").join(&name);
+    setup::clear_staging(data, &name);
+    std::fs::create_dir_all(&staging)?;
     let (_, package, lock) = agent.package();
-    std::fs::write(staging.join("package.json"), package).map_err(io)?;
-    std::fs::write(staging.join("package-lock.json"), lock).map_err(io)?;
-    let mut command = Command::new(npm);
+    std::fs::write(staging.join("package.json"), package)?;
+    std::fs::write(staging.join("package-lock.json"), lock)?;
+    let mut command = Command::new(&node.npm[0]);
+    // npm's scripts look for `node` themselves.
+    let dirs = node.node.parent().map(Path::to_path_buf).into_iter().chain(std::env::split_paths(search_path()));
     command
+        .args(&node.npm[1..])
         // Optional dependencies are the bundled CLIs; we use the user's own.
         .args(["ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"])
         .current_dir(&staging)
-        .env("PATH", search_path());
-    let output = agents.run_until_quit(command)?;
-    if !output.status.success() {
-        let _ = std::fs::remove_dir_all(&staging);
-        let error = String::from_utf8_lossy(&output.stderr);
-        return Err(tail(&error, 600).to_string());
+        .env("PATH", std::env::join_paths(dirs).unwrap_or_default());
+    let (status, output) = setup::run_step(command, cancel, Duration::from_secs(10 * 60))?;
+    if !status.success() {
+        return Err(setup::reason(&output));
     }
     let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&staging, &target).map_err(io)?;
+    setup::rename(&staging, &target)?;
     // Drop adapters an earlier app version installed.
     let prefix = format!("{}-", agent.id());
-    for entry in std::fs::read_dir(data.join("agents")).map_err(io)?.flatten() {
+    for entry in std::fs::read_dir(data.join("agents"))?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(&prefix) && entry.path() != target {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
     Ok(())
+}
+
+/// This computer, for one agent's set up.
+struct Computer<'a> {
+    agent: Agent,
+    data: &'a Path,
+    progress: &'a dyn Fn(u8),
+    /// Set once the CLI has just been installed, with how to stop.
+    fresh: Option<Cancel>,
+}
+
+impl setup::Machine for Computer<'_> {
+    fn missing(&self, piece: Piece) -> bool {
+        match piece {
+            Piece::Cli => {
+                let found = match &self.fresh {
+                    Some(cancel) => {
+                        let stop = || cancel.load(Ordering::SeqCst);
+                        cli_by(self.agent, |path| version_until(path, FIRST_RUN_WAIT, &stop))
+                    }
+                    None => cli(self.agent),
+                };
+                !found.is_some_and(|(_, v)| v.is_some_and(|v| v >= self.agent.minimum()))
+            }
+            Piece::Node => node(self.data, !connector_installed(self.agent, self.data)).is_none(),
+            Piece::Connector => !connector_installed(self.agent, self.data),
+        }
+    }
+    fn install(&mut self, piece: Piece, cancel: &Cancel) -> Result<(), Failure> {
+        match piece {
+            Piece::Cli => {
+                setup::install_cli(self.agent, self.data, cancel, self.progress, |command| {
+                    leave_parent_session(command);
+                    command.env("PATH", search_path());
+                })?;
+                self.fresh = Some(cancel.clone());
+                Ok(())
+            }
+            Piece::Node => setup::install_node(self.data, cancel, self.progress),
+            Piece::Connector => {
+                let node = node(self.data, true).ok_or(Failure::Installer)?;
+                install_connector(self.agent, self.data, &node, cancel)
+            }
+        }
+    }
 }
 
 fn tail(text: &str, max: usize) -> &str {
@@ -303,12 +481,17 @@ fn workspace(data: &Path, in_use: bool) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Command, String> {
-    let mut command = Command::new(&tools.node);
-    command
-        .arg(agent.install_dir(data).join(agent.entry()))
-        .current_dir(workspace(data, in_use)?);
-    // A terminal launched from inside an agent session would mark the child as nested.
+/// A command in the empty work folder, with our PATH and no parent session.
+fn isolated(program: &Path, data: &Path, in_use: bool) -> Result<Command, String> {
+    let mut command = Command::new(program);
+    command.current_dir(workspace(data, in_use)?);
+    leave_parent_session(&mut command);
+    command.env("PATH", search_path());
+    Ok(command)
+}
+
+/// A terminal launched from inside an agent session would mark the child as nested.
+fn leave_parent_session(command: &mut Command) {
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
         if name == "CLAUDECODE"
@@ -320,7 +503,11 @@ fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Com
             command.env_remove(name);
         }
     }
-    command.env("PATH", search_path());
+}
+
+fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Command, String> {
+    let mut command = isolated(&tools.node, data, in_use)?;
+    command.arg(agent.install_dir(data).join(agent.entry()));
     match agent {
         Agent::Claude => {
             command
@@ -341,7 +528,103 @@ fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Com
     Ok(command)
 }
 
+/// The CLI's own sign-in. Fixed lists only; `method` picks one of them.
+fn sign_in_args(agent: Agent, method: &str) -> Result<&'static [&'static str], String> {
+    match (agent, method) {
+        // A Claude subscription is the CLI's default.
+        (Agent::Claude, "subscription") => Ok(&["auth", "login"]),
+        (Agent::Claude, "console") => Ok(&["auth", "login", "--console"]),
+        (Agent::Claude, "sso") => Ok(&["auth", "login", "--sso"]),
+        (Agent::Codex, "subscription") => Ok(&["login"]),
+        _ => Err("Unknown sign-in method.".into()),
+    }
+}
+
+/// Asks the CLI's status command, and reads only its exit code.
+fn account(agent: Agent, mut command: Command, limit: Duration) -> &'static str {
+    command.args(match agent {
+        Agent::Claude => ["auth", "status"],
+        Agent::Codex => ["login", "status"],
+    });
+    command.stdout(Stdio::null());
+    let status = spawn_quiet(command).and_then(|mut child| wait_within(&mut child, limit));
+    match status.and_then(|status| status.code()) {
+        Some(0) => "signed-in",
+        Some(1) => "signed-out",
+        _ => "unknown",
+    }
+}
+
+/// The sign-in page in a line the CLI printed: https, on the provider's own hosts.
+fn sign_in_link(agent: Agent, line: &str) -> Option<String> {
+    let hosts: &[&str] = match agent {
+        Agent::Claude => &["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"],
+        Agent::Codex => &["auth.openai.com"],
+    };
+    without_colors(line).split_whitespace().find(|word| {
+        word.strip_prefix("https://")
+            .and_then(|rest| rest.split(['/', '?', '#']).next())
+            .is_some_and(|host| hosts.contains(&host))
+    })
+    .map(String::from)
+}
+
+/// A line without a terminal's escape sequences. Each leaves a space, so what
+/// was around it stays apart.
+fn without_colors(line: &str) -> String {
+    let mut text = String::new();
+    let mut rest = line.chars();
+    while let Some(c) = rest.next() {
+        if c != '\u{1b}' {
+            text.push(c);
+            continue;
+        }
+        match rest.next() {
+            // Colours and cursor moves end at a letter or symbol.
+            Some('[') => _ = rest.by_ref().find(|c| ('@'..='~').contains(c)),
+            // Titles and links end at a bell, or escape and backslash.
+            Some(']') if rest.by_ref().find(|c| matches!(c, '\u{7}' | '\u{1b}')) == Some('\u{1b}') => {
+                rest.next();
+            }
+            _ => {}
+        }
+        text.push(' ');
+    }
+    text
+}
+
+/// `value`'s folders that are not inside the AppImage, if any are left.
+fn outside_bundle(value: &std::ffi::OsStr, bundle: &Path) -> Option<OsString> {
+    let kept: Vec<PathBuf> = std::env::split_paths(value)
+        .filter(|path| !path.as_os_str().is_empty() && !path.starts_with(bundle))
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    std::env::join_paths(kept).ok()
+}
+
+/// An AppImage points the loader at its own libraries, which break the system's
+/// programs. The user's own entries stay.
+fn leave_bundle(command: &mut Command) {
+    if !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_none() {
+        return;
+    }
+    let Some(bundle) = std::env::var_os("APPDIR").filter(|dir| !dir.is_empty()) else {
+        return;
+    };
+    for name in ["LD_LIBRARY_PATH", "LD_PRELOAD"] {
+        let Some(value) = std::env::var_os(name) else { continue };
+        match outside_bundle(&value, Path::new(&bundle)) {
+            Some(kept) => command.env(name, kept),
+            None => command.env_remove(name),
+        };
+    }
+}
+
+/// Every program we start gets its own process group and none of our bundle's libraries.
 fn own_group(command: &mut Command) {
+    leave_bundle(command);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     #[cfg(windows)]
@@ -400,21 +683,43 @@ fn kill_tree(pid: u32) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    /// The window's own agent.
+    Chat,
+    /// A side job, which the window's own agent neither stops nor is stopped by.
+    Aside,
+    /// The CLI signing in. There is one at a time, and it cannot outlast `limit`.
+    SignIn { limit: Duration },
+}
+
 struct Running {
     window: String,
-    /// A side job, which the window's own agent neither stops nor is stopped by.
-    aside: bool,
+    job: Job,
     pid: u32,
     stdin: Arc<Mutex<ChildStdin>>,
     exited: Arc<AtomicBool>,
+}
+
+fn end(running: &mut HashMap<u64, Running>, matches: impl Fn(u64, &Running) -> bool) {
+    running.retain(|id, agent| {
+        if !matches(*id, agent) {
+            return true;
+        }
+        // A reaped pid may already belong to another process.
+        if !agent.exited.load(Ordering::SeqCst) {
+            kill_tree(agent.pid);
+        }
+        false
+    });
 }
 
 #[derive(Default)]
 pub struct Agents {
     next: AtomicU64,
     running: Mutex<HashMap<u64, Running>>,
-    /// Installers at work, so that quitting ends them.
-    installing: Mutex<HashSet<u32>>,
+    /// The one set up at work.
+    setup: Mutex<Option<SetupRun>>,
     /// How often each window, or (under "") everything, was told to stop. A
     /// start that began before the latest time must not go through.
     stops: Mutex<HashMap<String, u64>>,
@@ -422,19 +727,34 @@ pub struct Agents {
 
 type Stops = (u64, u64);
 
+struct SetupRun {
+    window: String,
+    cancel: Cancel,
+    agent: Agent,
+    piece: Option<Piece>,
+    percent: Option<u8>,
+}
+
+/// What a page that was reloaded is told of the set up it started.
+#[derive(Serialize)]
+pub struct SetupStatus {
+    agent: &'static str,
+    piece: Option<Piece>,
+    percent: Option<u8>,
+}
+
+/// Frees the one set up slot, also when the work panics.
+struct Slot<'a>(&'a Agents);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *self.0.slot() = None;
+    }
+}
+
 impl Agents {
     fn stop_where(&self, matches: impl Fn(u64, &Running) -> bool) {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        running.retain(|id, agent| {
-            if !matches(*id, agent) {
-                return true;
-            }
-            // A reaped pid may already belong to another process.
-            if !agent.exited.load(Ordering::SeqCst) {
-                kill_tree(agent.pid);
-            }
-            false
-        });
+        end(&mut self.running.lock().unwrap_or_else(|e| e.into_inner()), matches);
     }
     fn stops(&self, window: &str) -> Stops {
         let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
@@ -448,40 +768,87 @@ impl Agents {
     pub fn stop_window(&self, label: &str) {
         self.count_stop(label);
         self.stop_where(|_, agent| agent.window == label);
+        self.cancel_setup(Some(label));
     }
     /// Quitting, or the feature was turned off.
     pub fn stop_all(&self) {
         self.count_stop("");
         self.stop_where(|_, _| true);
-        for pid in self.installing.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            kill_tree(*pid);
+        self.cancel_setup(None);
+        // Give a set up a moment to end its installer and clear up.
+        let started = Instant::now();
+        while self.slot().is_some() && started.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<SetupRun>> {
+        self.setup.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Stops the set up, or only the one `window` started.
+    fn cancel_setup(&self, window: Option<&str>) {
+        if let Some(run) = self.slot().as_ref() {
+            if window.is_none_or(|window| window == run.window) {
+                run.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    fn note_setup(&self, note: impl FnOnce(&mut SetupRun)) {
+        if let Some(run) = self.slot().as_mut() {
+            note(run);
+        }
+    }
+    fn setup_status(&self, window: &str) -> Option<SetupStatus> {
+        let slot = self.slot();
+        let run = slot.as_ref().filter(|run| run.window == window)?;
+        Some(SetupStatus { agent: run.agent.id(), piece: run.piece, percent: run.percent })
+    }
+    /// Takes the one set up slot. `since` is as for `add`.
+    fn begin_setup(&self, window: &str, agent: Agent, since: Stops) -> Result<Cancel, Failure> {
+        let mut slot = self.slot();
+        if slot.is_some() {
+            return Err(Failure::Busy);
+        }
+        if self.stops(window) != since {
+            return Err(Failure::Cancelled);
+        }
+        let cancel = Cancel::default();
+        *slot = Some(SetupRun { window: window.into(), cancel: cancel.clone(), agent, piece: None, percent: None });
+        Ok(cancel)
+    }
+    /// One set up, with its partial files cleared before and after.
+    fn set_up(
+        &self,
+        window: &str,
+        since: Stops,
+        agent: Agent,
+        data: &Path,
+        work: impl FnOnce(&Cancel) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let cancel = self.begin_setup(window, agent, since)?;
+        let _slot = Slot(self);
+        let clear = || {
+            setup::clear_staging(data, ".setup");
+            setup::clear_staging(data, &format!(".install-{}", agent.id()));
+        };
+        clear();
+        let result = work(&cancel);
+        clear();
+        // Whatever a stopped step reported, it was stopped.
+        match result {
+            Err(_) if cancel.load(Ordering::SeqCst) => Err(Failure::Cancelled),
+            result => result,
         }
     }
     /// Makes room for the window's next agent.
     fn replace(&self, window: &str) {
-        self.stop_where(|_, agent| agent.window == window && !agent.aside);
+        self.stop_where(|_, agent| agent.window == window && agent.job == Job::Chat);
     }
     fn busy(&self) -> bool {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
             .values().any(|agent| !agent.exited.load(Ordering::SeqCst))
     }
-    /// Like `output`, but `stop_all` ends it and everything it started.
-    fn run_until_quit(&self, mut command: Command) -> Result<std::process::Output, String> {
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        own_group(&mut command);
-        let started = self.stops("").1;
-        let child = command.spawn().map_err(|e| e.to_string())?;
-        let pid = child.id();
-        self.installing.lock().unwrap_or_else(|e| e.into_inner()).insert(pid);
-        if self.stops("").1 != started {
-            kill_tree(pid);
-        }
-        let output = child.wait_with_output().map_err(|e| e.to_string());
-        self.installing.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
-        output
-    }
     /// `since` is `stops(window)` from when this start began.
-    fn add(&self, window: &str, aside: bool, since: Stops, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
+    fn add(&self, window: &str, job: Job, since: Stops, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         own_group(&mut command);
         let mut child: Child = command.spawn().map_err(|e| e.to_string())?;
@@ -496,9 +863,12 @@ impl Agents {
         let pid = child.id();
         {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(job, Job::SignIn { .. }) {
+                end(&mut running, |_, other| matches!(other.job, Job::SignIn { .. }));
+            }
             running.insert(id, Running {
                 window: window.into(),
-                aside,
+                job,
                 pid,
                 stdin: Arc::new(Mutex::new(stdin)),
                 exited: exited.clone(),
@@ -512,7 +882,17 @@ impl Agents {
         let kept = Arc::new(Mutex::new(Vec::new()));
         let errors = kept.clone();
         let (drained, errors_read) = std::sync::mpsc::channel::<()>();
+        let printed = send.clone();
         std::thread::spawn(move || {
+            // Codex prints its sign-in page here.
+            if matches!(job, Job::SignIn { .. }) {
+                for line in BufReader::new(stderr).lines() {
+                    let Ok(line) = line else { break };
+                    printed(Event::Line { line });
+                }
+                let _ = drained.send(());
+                return;
+            }
             let mut buffer = [0; 4096];
             while let Ok(count @ 1..) = stderr.read(&mut buffer) {
                 let mut kept = errors.lock().unwrap_or_else(|e| e.into_inner());
@@ -534,6 +914,9 @@ impl Agents {
             let _ = done.send(());
         });
         std::thread::spawn(move || {
+            if let Job::SignIn { limit } = job {
+                wait_within(&mut child, limit);
+            }
             let code = child.wait().ok().and_then(|status| status.code());
             exited.store(true, Ordering::SeqCst);
             // An adapter that crashed can leave the CLI running, holding its pipes.
@@ -580,11 +963,48 @@ pub async fn agent_probe(window: WebviewWindow, agent: String) -> Result<Probe, 
     blocking(move || Ok(probe(agent, &data).0)).await
 }
 
+/// What the webview learns of a set up as it goes.
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SetupEvent {
+    Step { piece: Piece },
+    Progress { percent: u8 },
+}
+
+/// Installs what the agent is missing. Fails with a `Failure` code.
 #[tauri::command]
-pub async fn agent_install(window: WebviewWindow, agent: String) -> Result<(), String> {
+pub async fn agent_setup(window: WebviewWindow, agent: String, events: Channel<SetupEvent>) -> Result<(), String> {
     let agent = Agent::parse(&agent)?;
     let data = data_dir(&window);
-    blocking(move || install(agent, &data, &window.state::<Agents>())).await
+    let label = window.label().to_string();
+    let since = window.state::<Agents>().stops(&label);
+    blocking(move || {
+        let progress = |percent| {
+            window.state::<Agents>().note_setup(|run| run.percent = Some(percent));
+            let _ = events.send(SetupEvent::Progress { percent });
+        };
+        let step = |piece| {
+            window.state::<Agents>().note_setup(|run| (run.piece, run.percent) = (Some(piece), None));
+            let _ = events.send(SetupEvent::Step { piece });
+        };
+        let mut computer = Computer { agent, data: &data, progress: &progress, fresh: None };
+        window
+            .state::<Agents>()
+            .set_up(&label, since, agent, &data, |cancel| setup::run(&mut computer, cancel, &step))
+            .map_err(|failure| failure.code().into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_setup_status(window: WebviewWindow) -> Result<Option<SetupStatus>, String> {
+    Ok(window.state::<Agents>().setup_status(window.label()))
+}
+
+#[tauri::command]
+pub async fn agent_setup_cancel(window: WebviewWindow) -> Result<(), String> {
+    window.state::<Agents>().cancel_setup(Some(window.label()));
+    Ok(())
 }
 
 /// Returns the running id and the directory to open the session in.
@@ -605,10 +1025,62 @@ pub async fn agent_start(window: WebviewWindow, agent: String, aside: bool, even
         let tools = tools.filter(|_| report.state == "ready").ok_or(report.state)?;
         let command = command(agent, &tools, &data, agents.busy())?;
         let cwd = data.join("agents").join("workspace").to_string_lossy().into_owned();
-        let id = agents.add(&label, aside, since, command, move |event| {
+        let job = if aside { Job::Aside } else { Job::Chat };
+        let id = agents.add(&label, job, since, command, move |event| {
             let _ = events.send(event);
         })?;
         Ok((id, cwd))
+    })
+    .await
+}
+
+/// "signed-in", "signed-out", "missing" or "unknown".
+#[tauri::command]
+pub async fn agent_account(window: WebviewWindow, agent: String) -> Result<&'static str, String> {
+    let agent = Agent::parse(&agent)?;
+    let data = data_dir(&window);
+    blocking(move || {
+        let Some(cli) = cli_path(agent) else {
+            return Ok("missing");
+        };
+        let command = isolated(&cli, &data, window.state::<Agents>().busy())?;
+        Ok(account(agent, command, Duration::from_secs(20)))
+    })
+    .await
+}
+
+/// All the webview learns of a sign-in: the page to open, and how it ended.
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SignInEvent {
+    Link { url: String },
+    Exit { ok: bool },
+}
+
+/// Returns the running id, for `agent_send` (a pasted code) and `agent_stop`.
+#[tauri::command]
+pub async fn agent_sign_in(window: WebviewWindow, agent: String, method: String, events: Channel<SignInEvent>) -> Result<u64, String> {
+    let agent = Agent::parse(&agent)?;
+    let args = sign_in_args(agent, &method)?;
+    let data = data_dir(&window);
+    let label = window.label().to_string();
+    let since = window.state::<Agents>().stops(&label);
+    blocking(move || {
+        let agents = window.state::<Agents>();
+        let cli = cli_path(agent).ok_or("cli-missing")?;
+        let mut command = isolated(&cli, &data, agents.busy())?;
+        command.args(args);
+        let job = Job::SignIn { limit: Duration::from_secs(10 * 60) };
+        agents.add(&label, job, since, command, move |event| {
+            let event = match event {
+                Event::Line { line } => match sign_in_link(agent, &line) {
+                    Some(url) => SignInEvent::Link { url },
+                    None => return,
+                },
+                Event::Exit { code, .. } => SignInEvent::Exit { ok: code == Some(0) },
+            };
+            let _ = events.send(event);
+        })
     })
     .await
 }
@@ -687,7 +1159,7 @@ mod tests {
         // A child in the group and one that leaves it with its own session.
         let mut shell = Command::new("sh");
         shell.args(["-c", "sleep 60 & echo $!; setsid sleep 60 & echo $!; wait"]);
-        agents.add("main", false, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
             if let Event::Line { line } = event {
                 let _ = sender.lock().unwrap().send(line);
             }
@@ -718,8 +1190,8 @@ mod tests {
     #[test]
     fn a_side_job_and_the_windows_agent_leave_each_other_running() {
         let agents = Agents::default();
-        let main = agents.add("main", false, agents.stops("main"), sleeper(), |_| {}).unwrap();
-        let aside = agents.add("main", true, agents.stops("main"), sleeper(), |_| {}).unwrap();
+        let main = agents.add("main", Job::Chat, agents.stops("main"), sleeper(), |_| {}).unwrap();
+        let aside = agents.add("main", Job::Aside, agents.stops("main"), sleeper(), |_| {}).unwrap();
         agents.replace("main");
         let running = |id| agents.running.lock().unwrap().contains_key(&id);
         assert!(!running(main));
@@ -735,22 +1207,9 @@ mod tests {
         for stop in [Agents::stop_all, |agents: &Agents| agents.stop_window("main")] {
             let since = agents.stops("main");
             stop(&agents);
-            assert!(agents.add("main", false, since, sleeper(), |_| {}).is_err());
+            assert!(agents.add("main", Job::Chat, since, sleeper(), |_| {}).is_err());
             assert!(!agents.busy());
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn quitting_ends_an_install() {
-        let agents = Arc::new(Agents::default());
-        let installing = agents.clone();
-        let work = std::thread::spawn(move || installing.run_until_quit(sleeper()));
-        while agents.installing.lock().unwrap().is_empty() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        agents.stop_all();
-        assert!(!work.join().unwrap().unwrap().status.success());
     }
 
     #[cfg(target_os = "linux")]
@@ -762,7 +1221,7 @@ mod tests {
         let mut shell = Command::new("sh");
         // In its own session, so ending the group does not reach it.
         shell.args(["-c", "echo why >&2; setsid sleep 30 & echo $!; sleep 0.2; exit 3"]);
-        agents.add("main", false, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
             let _ = sender.lock().unwrap().send(event);
         }).unwrap();
         let mut stray = 0;
@@ -787,7 +1246,7 @@ mod tests {
         let agents = Agents::default();
         let mut shell = Command::new("sh");
         shell.args(["-c", "sleep 60 & echo $!; exit 3"]);
-        agents.add("main", false, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
             let _ = sender.lock().unwrap().send(event);
         }).unwrap();
         let mut child = 0;
@@ -802,6 +1261,216 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(100));
         assert!(child > 0 && !alive(child));
+    }
+
+    #[test]
+    fn sign_in_runs_only_the_clis_own_commands() {
+        assert_eq!(sign_in_args(Agent::Claude, "subscription").unwrap(), ["auth", "login"]);
+        assert_eq!(sign_in_args(Agent::Claude, "console").unwrap(), ["auth", "login", "--console"]);
+        assert_eq!(sign_in_args(Agent::Claude, "sso").unwrap(), ["auth", "login", "--sso"]);
+        assert_eq!(sign_in_args(Agent::Codex, "subscription").unwrap(), ["login"]);
+        for method in ["", "logout", "--console", "subscription ; sh"] {
+            assert!(sign_in_args(Agent::Claude, method).is_err(), "{method}");
+        }
+        assert!(sign_in_args(Agent::Codex, "console").is_err());
+    }
+
+    #[test]
+    fn only_the_providers_own_https_pages_are_offered() {
+        for url in ["https://claude.ai/oauth/authorize?a=1", "https://claude.com/cai/oauth/authorize", "https://platform.claude.com/oauth"] {
+            assert_eq!(sign_in_link(Agent::Claude, &format!("If the browser didn't open, visit: {url}")).as_deref(), Some(url));
+        }
+        let openai = "https://auth.openai.com/oauth/authorize?redirect_uri=http://localhost:1455";
+        assert_eq!(sign_in_link(Agent::Codex, openai).as_deref(), Some(openai));
+        for colored in [format!("\x1b[94m{openai}\x1b[0m"), format!("\x1b]8;;{openai}\x07{openai}\x1b]8;;\x1b\\")] {
+            assert_eq!(sign_in_link(Agent::Codex, &colored).as_deref(), Some(openai));
+        }
+        assert_eq!(sign_in_link(Agent::Claude, "\x1b[4mhttps://claude.ai.evil.example/x\x1b[0m"), None);
+        assert_eq!(sign_in_link(Agent::Claude, openai), None);
+        for line in [
+            "Starting local login server on http://localhost:1455.",
+            "http://claude.ai/oauth",
+            "https://claude.ai.evil.example/oauth",
+            "https://claude.ai@evil.example/oauth",
+            "https://evil.example/?next=https://claude.ai",
+            "https://evil.example\\@claude.ai",
+        ] {
+            assert_eq!(sign_in_link(Agent::Claude, line), None, "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_sign_in_at_a_time_ended_by_a_close_a_quit_or_time() {
+        let agents = Agents::default();
+        let sign_in = |window: &str, limit| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let sender = Mutex::new(sender);
+            let id = agents.add(window, Job::SignIn { limit }, agents.stops(window), sleeper(), move |event| {
+                let _ = sender.lock().unwrap().send(event);
+            }).unwrap();
+            (id, receiver)
+        };
+        let ended = |receiver: std::sync::mpsc::Receiver<Event>| {
+            assert!(matches!(receiver.recv_timeout(Duration::from_secs(10)), Ok(Event::Exit { code: None, .. })));
+        };
+        let long = Duration::from_secs(60);
+        let (first, first_events) = sign_in("main", long);
+        let (second, second_events) = sign_in("note-1", long);
+        assert!(!agents.running.lock().unwrap().contains_key(&first));
+        ended(first_events);
+        // The chat starting its agent leaves the sign-in alone; closing the window does not.
+        agents.replace("note-1");
+        assert!(agents.running.lock().unwrap().contains_key(&second));
+        agents.stop_window("note-1");
+        ended(second_events);
+        let (_, events) = sign_in("main", long);
+        agents.stop_all();
+        ended(events);
+        let (_, events) = sign_in("main", Duration::from_millis(50));
+        ended(events);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_takes_a_pasted_code_and_reports_the_page_from_stderr() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sender = Mutex::new(sender);
+        let agents = Agents::default();
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "echo https://auth.openai.com/x >&2; read code; [ \"$code\" = right ]"]);
+        let job = Job::SignIn { limit: Duration::from_secs(60) };
+        let id = agents.add("main", job, agents.stops("main"), shell, move |event| {
+            let _ = sender.lock().unwrap().send(event);
+        }).unwrap();
+        let next = || receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(next(), Event::Line { line } if sign_in_link(Agent::Codex, &line).is_some()));
+        agents.write(id, "right").unwrap();
+        assert!(matches!(next(), Event::Exit { code: Some(0), .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_account_comes_from_the_status_commands_exit_code() {
+        let ask = |script: &str| {
+            let mut command = Command::new("sh");
+            // The status arguments land in $0 and $1.
+            command.args(["-c", script]);
+            account(Agent::Claude, command, Duration::from_millis(500))
+        };
+        assert_eq!(ask("echo someone@example.com; [ \"$0 $1\" = 'auth status' ]"), "signed-in");
+        assert_eq!(ask("exit 1"), "signed-out");
+        assert_eq!(ask("exit 2"), "unknown");
+        assert_eq!(ask("sleep 30"), "unknown");
+    }
+
+    #[test]
+    fn the_vendors_cli_is_preferred_and_an_old_one_left_alone() {
+        let env = |name: &str| Some(OsString::from(match name { "HOME" => "/home/u", "USERPROFILE" => "/u", "LOCALAPPDATA" => "/local", _ => return None }));
+        assert_eq!(vendor_cli(Agent::Claude, false, env).unwrap(), Path::new("/home/u/.local/bin/claude"));
+        assert_eq!(vendor_cli(Agent::Codex, false, env).unwrap(), Path::new("/home/u/.local/bin/codex"));
+        assert_eq!(vendor_cli(Agent::Claude, true, env).unwrap(), Path::new("/u/.local/bin/claude.exe"));
+        assert_eq!(vendor_cli(Agent::Codex, true, env).unwrap(), Path::new("/local/Programs/OpenAI/Codex/bin/codex.exe"));
+
+        let dir = std::env::temp_dir().join(format!("memnoter-cli-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [vendor, brew, absent] = ["vendor", "brew", "absent"].map(|name| dir.join(name));
+        std::fs::write(&vendor, "").unwrap();
+        std::fs::write(&brew, "").unwrap();
+        let pick = |versions: [u64; 2]| {
+            let found = choose_cli([absent.clone(), vendor.clone(), brew.clone()].into_iter(), [2, 0, 0], |path| {
+                Some([if path == vendor { versions[0] } else { versions[1] }, 0, 0])
+            });
+            found.map(|(path, version)| (path, version.unwrap()[0]))
+        };
+        assert_eq!(pick([3, 4]), Some((vendor.clone(), 3)));
+        assert_eq!(pick([3, 1]), Some((vendor.clone(), 3)));
+        assert_eq!(pick([1, 4]), Some((brew.clone(), 4)));
+        assert_eq!(pick([1, 1]), Some((vendor.clone(), 1)));
+        // The user's own on PATH comes before the vendor's folder.
+        let order: Vec<_> = cli_candidates([brew.clone()].into_iter(), Some(vendor.clone())).collect();
+        assert_eq!(order, [brew.clone(), vendor.clone()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn npm_is_only_needed_to_install_the_connector() {
+        let choose = |need_npm, npm: Option<&str>| {
+            let npm = npm.map(PathBuf::from);
+            choose_node([PathBuf::from("/usr/bin/node")].into_iter(), need_npm, |_| Some([22, 0, 0]), |_| npm.clone())
+        };
+        assert!(choose(false, None).is_some_and(|node| node.npm.is_empty()));
+        assert!(choose(true, None).is_none());
+        assert_eq!(choose(true, Some("/usr/bin/npm")).unwrap().npm, [PathBuf::from("/usr/bin/npm")]);
+        assert!(choose_node([PathBuf::from("node")].into_iter(), false, |_| Some([20, 0, 0]), |_| None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_appimages_own_libraries_are_left_out() {
+        let bundle = Path::new("/tmp/.mount_memnoter");
+        let outside = |value: &str| outside_bundle(value.as_ref(), bundle);
+        assert_eq!(outside("/tmp/.mount_memnoter/usr/lib:/opt/mine:/tmp/.mount_memnoter/lib"), Some("/opt/mine".into()));
+        assert_eq!(outside("/tmp/.mount_memnoter/usr/lib:"), None);
+    }
+
+    #[test]
+    fn one_set_up_at_a_time_stopped_by_its_window_or_a_quit() {
+        let agents = Agents::default();
+        let data = std::env::temp_dir().join(format!("memnoter-slot-test-{}", std::process::id()));
+        let staging = data.join("agents/.setup");
+        let cancel = agents.begin_setup("main", Agent::Claude, agents.stops("main")).unwrap();
+        assert_eq!(agents.begin_setup("note-1", Agent::Codex, agents.stops("note-1")).unwrap_err(), Failure::Busy);
+        agents.stop_window("note-1");
+        assert!(!cancel.load(Ordering::SeqCst));
+        agents.stop_window("main");
+        assert!(cancel.load(Ordering::SeqCst));
+        *agents.slot() = None;
+
+        // Staging is cleared however it ends, and a stopped step counts as cancelled.
+        let result = agents.set_up("main", agents.stops("main"), Agent::Claude, &data, |cancel| {
+            std::fs::create_dir_all(&staging).unwrap();
+            agents.cancel_setup(Some("main"));
+            assert!(cancel.load(Ordering::SeqCst));
+            Err(Failure::Installer)
+        });
+        assert_eq!(result, Err(Failure::Cancelled));
+        assert!(!staging.exists() && agents.slot().is_none());
+
+        // A reloaded page is told of its own window's, and a panic frees the slot.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            agents.set_up("main", agents.stops("main"), Agent::Codex, &data, |_| {
+                agents.note_setup(|run| run.piece = Some(Piece::Node));
+                let status = agents.setup_status("main").unwrap();
+                assert_eq!((status.agent, status.piece), ("codex", Some(Piece::Node)));
+                assert!(agents.setup_status("note-1").is_none());
+                panic!("set up fell over");
+            })
+        }));
+        assert!(panicked.is_err() && agents.slot().is_none());
+
+        // A close before it began.
+        let since = agents.stops("main");
+        agents.stop_window("main");
+        assert_eq!(agents.begin_setup("main", Agent::Claude, since).unwrap_err(), Failure::Cancelled);
+
+        // Quitting waits for the set up to end.
+        let agents = Arc::new(agents);
+        let running = agents.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let work = std::thread::spawn(move || {
+            running.set_up("main", running.stops("main"), Agent::Claude, &data, |cancel| {
+                started.send(()).unwrap();
+                while !cancel.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(Failure::Cancelled)
+            })
+        });
+        ready.recv().unwrap();
+        agents.stop_all();
+        assert!(agents.slot().is_none());
+        assert_eq!(work.join().unwrap(), Err(Failure::Cancelled));
     }
 
     #[test]
