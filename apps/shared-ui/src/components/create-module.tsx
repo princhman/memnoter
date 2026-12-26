@@ -1,14 +1,15 @@
 import { action, formatKeys } from "@/lib/shortcuts";
 import { ImportAnkiDialog } from "./import-anki";
+import { stageImportedCards } from "./cards/card-browser-state";
 import { IMPORT_ANKI_EVENT, IMPORT_FOLDER_EVENT } from "@/lib/app-events";
-import { modulesCache } from "@/lib/modules";
+import { modulesCache, useModules } from "@/lib/modules";
 import { capabilities } from "@/lib/backend";
 import { ImportFolderDialog } from "./import-folder";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "./ui/dropdown-menu";
 import { useMutation } from "@tanstack/react-query";
 import { call as invoke } from "../lib/backend.ts";
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { NEW_MODULE_EVENT } from "@/lib/app-events";
 import { FolderPlus, FolderUp, Layers, Plus } from "lucide-react";
 import { NameDialog } from "./name-dialog";
@@ -17,12 +18,17 @@ import { useCommand, registerCommand } from "@/lib/commands";
 import { IconTooltip } from "./icon-tooltip";
 
 export function CreateModuleButton({ onNewFolder, folderPending }: { onNewFolder?: () => void; folderPending?: boolean }) {
+  // With no modules the control stays in view, unless the page offers New module itself.
+  const { data: modules } = useModules();
+  const pageOffers = useRouterState({ select: state => ["/", "/cards", "/statistics"].includes(state.location.pathname) });
+  const reveal = modules?.length === 0 && !pageOffers
+    ? undefined : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 any-pointer-coarse:opacity-100";
   return <DropdownMenu>
-    <IconTooltip label="New module" hint={formatKeys(action("module.new").keys)} side="right"><DropdownMenuTrigger render={<SidebarGroupAction aria-label="Add module" className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 any-pointer-coarse:opacity-100" />}><Plus className="size-3" /></DropdownMenuTrigger></IconTooltip>
+    <IconTooltip label="New module" hint={formatKeys(action("module.new").keys)} side="right"><DropdownMenuTrigger render={<SidebarGroupAction aria-label="Add module" className={reveal} />}><Plus className="size-3" /></DropdownMenuTrigger></IconTooltip>
     <DropdownMenuContent side="right">
       <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(NEW_MODULE_EVENT))}><Plus />New module</DropdownMenuItem>
       {onNewFolder && <DropdownMenuItem disabled={folderPending} onClick={onNewFolder}><FolderPlus />New folder</DropdownMenuItem>}
-      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_ANKI_EVENT))}><Layers />Import Anki deck…</DropdownMenuItem>}
+      {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_ANKI_EVENT))}><Layers />Import cards…</DropdownMenuItem>}
       {capabilities.folderImport && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(IMPORT_FOLDER_EVENT))}><FolderUp />Import folder…</DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
@@ -58,11 +64,14 @@ const CreateModule = () => {
   useEffect(() => capabilities.folderImport ? registerCommand({ id: "module.import", icon: FolderUp, title: "Import folder…", keywords: ["obsidian", "markdown"], run: openImport }) : undefined, []);
 
 
-  useEffect(() => capabilities.folderImport ? registerCommand({ id: "module.importAnki", icon: Layers, title: "Import Anki deck…", keywords: ["apkg", "flashcards"], run: () => { window.dispatchEvent(new Event(IMPORT_ANKI_EVENT)); } }) : undefined, []);
+  useEffect(() => capabilities.folderImport ? registerCommand({ id: "module.importAnki", icon: Layers, title: "Import cards…", keywords: ["anki", "apkg", "colpkg", "flashcards", "quizlet", "remnote", "csv", "tsv"], run: () => { window.dispatchEvent(new Event(IMPORT_ANKI_EVENT)); } }) : undefined, []);
 
   return (
     <>
-    {capabilities.folderImport && <ImportAnkiDialog onImported={async moduleId => { await modulesCache.invalidate(); void navigate({ to: "/$moduleId", params: { moduleId } }); }} />}
+    {capabilities.folderImport && <ImportAnkiDialog onImported={({ cardIds, modules }) => {
+      if (cardIds.length) void navigate({ to: "/cards", search: { imported: stageImportedCards(cardIds) } });
+      else if (modules[0]) void navigate({ to: "/$moduleId", params: { moduleId: modules[0].id } });
+    }} />}
     {capabilities.folderImport && <ImportFolderDialog onImported={async moduleId => {
       await modulesCache.invalidate();
       void navigate({ to: "/$moduleId", params: { moduleId } });

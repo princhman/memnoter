@@ -13,7 +13,7 @@ import StarterKit from "@tiptap/starter-kit";
 import * as Y from "yjs";
 import { GuardedCollaboration } from "./guarded-collaboration";
 import { hasUnknownContent } from "./schema-compatibility";
-import FileHandler from "@tiptap/extension-file-handler";
+import { MediaFiles } from "./editor-schema/media-files";
 import {
   TableOfContents,
   getHeadlineLevel,
@@ -24,7 +24,7 @@ import { LinkEditor } from "@/lib/link-editor";
 import { SectionFocus } from "@/lib/section-focus";
 import { Sections } from "@/lib/sections";
 import { HeadingFold } from "@/lib/heading-fold";
-import { IMAGE_TYPES, SavedImage, InlineImage } from "./editor-schema/images";
+import { SavedImage, InlineImage } from "./editor-schema/images";
 import { FindHighlights } from "@/lib/find-highlights";
 import { InlineMath } from "@/lib/inline-math";
 import { MathBlock } from "@/lib/math-block";
@@ -188,16 +188,7 @@ export function noteExtensions({
         class: "note-image",
       },
     }),
-    FileHandler.configure({
-      allowedMimeTypes: IMAGE_TYPES,
-      consumePasteEvent: true,
-      onPaste: (currentEditor, files) => {
-        insertImages(currentEditor, files, currentEditor.state.selection.from, "paste");
-      },
-      onDrop: (currentEditor, files, position) => {
-        insertImages(currentEditor, files, position, "drop");
-      },
-    }),
+    MediaFiles.configure({ insert: insertImages }),
   ];
 }
 

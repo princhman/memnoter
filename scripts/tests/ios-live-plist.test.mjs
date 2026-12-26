@@ -15,8 +15,10 @@ test('live permissions and URL appear only in opted-in Debug products, including
     assert.equal(live.MemnoterEditorDevURL, 'http://192.168.1.10:1420');
     assert.equal(live.NSAppTransportSecurity.NSAllowsArbitraryLoadsInWebContent, true);
     assert.ok(live.NSLocalNetworkUsageDescription);
-    assert.deepEqual(build('Release', 'http://192.168.1.10:1420'), {});
+    // Every build may record audio in the background.
+    const plain = { UIBackgroundModes: ['audio'] };
+    assert.deepEqual(build('Release', 'http://192.168.1.10:1420'), plain);
     build('Debug', 'http://192.168.1.10:1420');
-    assert.deepEqual(build('Debug', ''), {});
+    assert.deepEqual(build('Debug', ''), plain);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

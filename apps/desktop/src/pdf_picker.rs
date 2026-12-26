@@ -48,7 +48,7 @@ pub(crate) async fn pick_documents(
         extensions.extend(
             memnoter_core::documents::EDITABLE_KINDS
                 .iter()
-                .filter(|kind| module_id.is_some() || kind.kind == "markdown")
+                .filter(|kind| kind.kind != "recording" && (module_id.is_some() || kind.kind == "markdown"))
                 .map(|kind| kind.extension),
         );
         rfd::FileDialog::new().set_title("Add documents")

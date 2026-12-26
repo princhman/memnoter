@@ -35,6 +35,49 @@ test("card popup omits empty headings and new badges while retaining answers and
   }
 });
 
+test("the desktop card flag palette stays inside the note pane", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 800, height: 650 } });
+    try {
+      await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/editor.html`);
+      await page.evaluate(async () => {
+        const { cardSnapshot } = await import("/src/lib/cards.ts");
+        const container = document.getElementById("editor");
+        container.classList.add("app-scroll-container");
+        Object.assign(container.style, { position: "fixed", top: "0", left: "40px", padding: "270px 20px 0 40px", overflow: "auto" });
+        const editor = window.editor;
+        editor.commands.setContent("<p>Capital of France :: Paris</p>");
+        const [{ id }] = cardSnapshot(editor.state.doc);
+        editor.commands.setCardSchedules([{ id, state: 0, dueAt: 0, createdAt: 0, lastReviewAt: null }], Date.now(),
+          (_ids, edits) => { window.flagEdits = edits; });
+        const anchor = document.querySelector(".card-info").getBoundingClientRect();
+        container.style.height = `${anchor.bottom + 97}px`;
+      });
+      const geometry = () => page.evaluate(() => ({
+        dot: document.querySelector(".card-info").getBoundingClientRect().toJSON(),
+        text: document.querySelector(".card-block").getBoundingClientRect().toJSON(),
+        scroll: document.getElementById("editor").scrollTop,
+      }));
+      const original = await geometry();
+      await page.locator(".card-info").hover();
+      await page.getByRole("button", { name: "Flag", exact: true }).click();
+      const popup = page.locator(".card-info-popup");
+      assert.ok(await popup.evaluate(node => node.getBoundingClientRect().bottom <= document.getElementById("editor").getBoundingClientRect().bottom));
+      assert.deepEqual(await geometry(), original);
+      await page.getByRole("button", { name: "Purple flag", exact: true }).click();
+      assert.deepEqual(await page.evaluate(() => window.flagEdits), [{ field: "flag", value: 7 }]);
+    } finally { await page.close(); }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test("a foldable block becomes one cloze note and stays one when folded, and a formula becomes a cloze", async () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const server = await createServer({ root, configFile: `${root}/vite.config.ts`, server: { port: 0, strictPort: false }, logLevel: "error" });

@@ -40,8 +40,13 @@ pub fn sidebar_items(db: &Db) -> CommandResult<Vec<SidebarItem>> {
 pub fn save_sidebar_items(db: &Db, items: Vec<SidebarItem>) -> CommandResult<()> {
     let mut conn = db.lock()?;
     let tx = conn.transaction().map_err(db_err)?;
-    let mut known = read(&tx)?;
-    for item in &items {
+    save_in(&tx, &items)?;
+    tx.commit().map_err(db_err)
+}
+
+pub(crate) fn save_in(conn: &Connection, items: &[SidebarItem]) -> CommandResult<()> {
+    let mut known = read(conn)?;
+    for item in items {
         if item.id.is_empty()
             || item
                 .name
@@ -61,7 +66,7 @@ pub fn save_sidebar_items(db: &Db, items: Vec<SidebarItem>) -> CommandResult<()>
         known.retain(|entry| entry.id != item.id);
         known.push(item.clone());
     }
-    for item in &items {
+    for item in items {
         if let Some(parent) = &item.folder_id {
             if !known
                 .iter()
@@ -70,8 +75,7 @@ pub fn save_sidebar_items(db: &Db, items: Vec<SidebarItem>) -> CommandResult<()>
                 return Err("Folder no longer exists".into());
             }
         }
-        store(&tx, item)?;
+        store(conn, item)?;
     }
-    crate::sync::record_sidebar(&tx, &items)?;
-    tx.commit().map_err(db_err)
+    crate::sync::record_sidebar(conn, items)
 }

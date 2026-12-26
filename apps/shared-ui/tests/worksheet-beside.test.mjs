@@ -100,7 +100,7 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${setup.toString()})(${JSON.stringify({ state: noteState(), bank: algebraBank() })});`);
     await page.route("**/example.pdf", route => route.fulfill({ contentType: "application/pdf", body: samplePdf() }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/algebra`);
-    await page.getByRole("button", { name: /Algebra practice/ }).click();
+    await page.getByRole("button", { name: /^Resume Algebra practice/ }).click();
     const answer = page.locator(".worksheet-answer-input[contenteditable=true]");
     await answer.waitFor();
     // The side pane button sits to the right of Finish in the header.
@@ -114,8 +114,8 @@ test("opening, resizing and hiding worksheet Files preserves edits to the worksh
     const pause = () => proof ? page.waitForTimeout(900) : Promise.resolve();
     await pause();
     await page.keyboard.press("Meta+k");
-    await page.getByRole("combobox").fill("Toggle files panel");
-    await page.getByRole("option", { name: /Toggle files panel/ }).click();
+    await page.getByRole("combobox").fill("Show or hide files");
+    await page.getByRole("option", { name: /Show or hide files/ }).click();
     const example = aside.getByRole("button").filter({ has: page.getByText("Example", { exact: true }) });
     await example.waitFor();
     assert.equal(await aside.getByText("Other", { exact: true }).count(), 0);

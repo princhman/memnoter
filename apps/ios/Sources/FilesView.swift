@@ -11,12 +11,17 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     let pageCount: Int?
     let createdAt: Int64
     let available: Bool
+    /// Held back until a part deleted elsewhere is out of the audio.
+    var updating: Bool? = nil
+    var contentId: String? = nil
 
     var symbol: String {
         switch kind {
         case "docx": "doc.richtext"
         case "pptx": "rectangle.on.rectangle"
         case "latex": "function"
+        case "handwriting": "signature"
+        case "recording": "waveform"
         default: "doc.text"
         }
     }
@@ -27,6 +32,8 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         case "docx": "Document"
         case "pptx": "Presentation"
         case "latex": "LaTeX"
+        case "handwriting": "Handwriting"
+        case "recording": "Recording"
         default: kind.uppercased()
         }
     }
@@ -34,6 +41,8 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     var subject: String {
         switch kind {
         case "docx", "pptx": typeLabel.lowercased()
+        case "handwriting": "handwriting document"
+        case "recording": "recording"
         default: "\(typeLabel) file"
         }
     }
@@ -42,6 +51,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         switch kind {
         case "latex": name.lowercased().hasSuffix(".zip") ? ".zip" : ".tex"
         case "docx", "pptx", "pdf": "." + kind
+        case "handwriting": ".memink"
         default: ""
         }
     }
@@ -57,13 +67,13 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     }
 
     var metadata: String {
-        guard available else { return "Downloading" }
+        guard available else { return updating == true ? "Updating" : "Downloading" }
         if kind == "pdf", let pageCount { return pageCount == 1 ? "1 page" : "\(pageCount) pages" }
         return typeLabel
     }
 }
 
-private struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
+struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
 private struct RenameDocumentArgs: Encodable, Sendable { let id: String; let name: String }
 private struct FolderItemArgs: Encodable, Sendable { let item: FileFolderRecord }
 private struct PlaceDocumentsArgs: Encodable, Sendable {
@@ -91,12 +101,14 @@ private enum FolderNaming: Identifiable {
 
 struct FilesView: View {
     let client: CoreClient
+    let directory: URL
     let modules: [NoteModule]
     @Binding var moduleFilter: String?
     let busy: Bool
     let open: (LibraryDocument) -> Void
     let addFiles: (String) -> Void
     let create: (NewDocumentKind, String) -> Void
+    let createHandwriting: (HandwritingLayout, String) -> Void
     var previewId: String? = nil
     var previewChanged: ((LibraryDocument?) -> Void)? = nil
     @State private var documents: [LibraryDocument] = []
@@ -169,7 +181,7 @@ struct FilesView: View {
         .alert("Delete file?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete file", role: .destructive) {
                 guard let document = deleting else { return }
-                mutate("delete_document", LibraryDocumentArgs(id: document.id))
+                delete(document)
                 deleting = nil
             }
             Button("Cancel", role: .cancel) { deleting = nil }
@@ -249,7 +261,11 @@ struct FilesView: View {
     private func documentRow(_ document: LibraryDocument) -> some View {
         Button { open(document) } label: {
             HStack(spacing: 10) {
-                Image(systemName: document.symbol).foregroundStyle(.secondary).frame(width: 24)
+                if document.kind == "handwriting" {
+                    HandwritingThumbnail(document: document, client: client)
+                } else {
+                    Image(systemName: document.symbol).foregroundStyle(.secondary).frame(width: 24)
+                }
                 Text(document.displayName)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
@@ -320,6 +336,13 @@ struct FilesView: View {
     @ViewBuilder private func createActions(_ moduleId: String) -> some View {
         ForEach(NewDocumentKind.allCases) { kind in
             Button(kind.label, systemImage: kind.symbol) { create(kind, moduleId) }
+        }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            Menu {
+                ForEach(HandwritingLayout.allCases) { layout in
+                    Button(layout.title, systemImage: layout.symbol) { createHandwriting(layout, moduleId) }
+                }
+            } label: { Label("New handwriting document", systemImage: "signature") }
         }
         Button("Add files…", systemImage: "square.and.arrow.down") { addFiles(moduleId) }
         Button("New folder", systemImage: "folder.badge.plus") { beginFolder(.create(parent: nil, module: moduleId)) }
@@ -400,6 +423,9 @@ struct FilesView: View {
     }
     private func reload() async {
         do {
+            var recoveryError: String?
+            do { try await HandwritingRecovery.restore(in: directory, client: client) }
+            catch { recoveryError = "Couldn't restore unsaved handwriting: \(error.localizedDescription)" }
             let result: [LibraryDocument] = try await client.call("list_documents", Empty())
             let folders: [FileFolderRecord] = try await client.call("file_folder_items", Empty())
             let ownership = (try? await client.call("document_ownership_moves_enabled", Empty(), as: Bool.self)) ?? false
@@ -408,19 +434,62 @@ struct FilesView: View {
             documents = result
             if let previewId { previewChanged?(result.first { $0.id == previewId }) }
             canChangeOwner = ownership
-            error = nil
+            error = recoveryError
         } catch is CancellationError { return }
         catch { self.error = error.localizedDescription }
         loading = false
     }
+    private func delete(_ document: LibraryDocument) {
+        let args = LibraryDocumentArgs(id: document.id)
+        guard document.kind == "handwriting" else { return mutate("delete_document", args) }
+        mutate {
+            try await HandwritingRecovery.deletingDraft(of: document, in: directory) {
+                try await client.write("delete_document", args)
+            }
+        }
+    }
     private func mutate<A: Encodable & Sendable>(_ command: String, _ args: A) {
+        mutate { try await client.write(command, args) }
+    }
+    private func mutate(_ change: @escaping () async throws -> Void) {
         saving = true
         Task {
             defer { saving = false }
             do {
-                try await client.write(command, args)
+                try await change()
                 await reload()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct HandwritingThumbnail: View {
+    let document: LibraryDocument
+    let client: CoreClient
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                Image(systemName: document.symbol).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 32, height: 28)
+        .accessibilityHidden(true)
+        .task(id: document.available ? document.contentId : nil) {
+            image = nil
+            guard document.available else { return }
+            do {
+                let path: String = try await client.call("document_path", LibraryDocumentArgs(id: document.id))
+                let bytes = try await Task.detached(priority: .utility) { try HandwritingArchive.readThumbnail(at: path) }.value
+                if !Task.isCancelled, let bytes { image = UIImage(data: bytes) }
+            } catch {
+                // A synced revision can advance before its replacement bytes arrive.
+            }
         }
     }
 }
@@ -428,6 +497,10 @@ struct FilesView: View {
 struct StandalonePdfReader: View {
     let client: CoreClient
     let document: LibraryDocument
+    var todos: TodoStore? = nil
+    var initialPage: Int? = nil
+    @State private var currentPage = 1
+    @State private var todoCapture: TodoCapture?
     @Environment(\.dismiss) private var dismiss
     @State private var pdf: PDFDocument?
     @State private var error: String?
@@ -436,7 +509,7 @@ struct StandalonePdfReader: View {
         NavigationStack {
             Group {
                 if let pdf {
-                    StandalonePdfSurface(document: pdf, documentID: document.id)
+                    StandalonePdfSurface(document: pdf, documentID: document.id, initialPage: initialPage, currentPage: $currentPage)
                 } else if let error {
                     ContentUnavailableView("Can't open PDF", systemImage: "doc.text", description: Text(error))
                 } else {
@@ -447,11 +520,25 @@ struct StandalonePdfReader: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close PDF", systemImage: "xmark") { dismiss() }
+                    Button(initialPage == nil ? "Close PDF" : "Back to Todo",
+                           systemImage: initialPage == nil ? "xmark" : "chevron.backward") { dismiss() }
                         .labelStyle(.iconOnly)
+                }
+                if todos != nil, pdf != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("PDF actions", systemImage: "ellipsis.circle") {
+                            Button("Add to Todo", systemImage: "checklist") {
+                                let module = document.moduleId.isEmpty ? nil : document.moduleId
+                                let source = TodoSource(type: .pdf, label: "\(document.displayName), page \(currentPage)",
+                                                        moduleId: module, documentId: document.id, page: currentPage)
+                                todoCapture = TodoCapture(moduleId: module, source: source)
+                            }
+                        }
+                    }
                 }
             }
         }
+        .todoCapturePanel(client: client, store: todos, capture: $todoCapture)
         .tint(Color("BrandAccent"))
         .task {
             do {
@@ -473,11 +560,29 @@ struct StandalonePdfReader: View {
 private struct StandalonePdfSurface: UIViewRepresentable {
     let document: PDFDocument
     let documentID: String
+    let initialPage: Int?
+    @Binding var currentPage: Int
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor final class Coordinator: NSObject {
+        var currentPage: Binding<Int>?
+
+        @objc func pageChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView, let page = view.currentPage,
+                  let index = view.document?.index(for: page), index != NSNotFound else { return }
+            Task { currentPage?.wrappedValue = index + 1 }
+        }
+    }
 
     func makeUIView(context: Context) -> StandalonePageView {
         let view = StandalonePageView()
         view.zoomKey = "standalonePdfZoom." + documentID
         view.displayMode = .singlePageContinuous
+        view.initialPage = initialPage
+        context.coordinator.currentPage = $currentPage
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.pageChanged(_:)),
+                                               name: .PDFViewPageChanged, object: view)
         view.document = document
         view.autoScales = true
         return view
@@ -487,7 +592,8 @@ private struct StandalonePdfSurface: UIViewRepresentable {
         if view.document !== document { view.document = document }
     }
 
-    static func dismantleUIView(_ view: StandalonePageView, coordinator: ()) {
+    static func dismantleUIView(_ view: StandalonePageView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
         if view.didOpen && view.scaleFactor.isFinite && view.scaleFactor > 0 {
             UserDefaults.standard.set(Double(view.scaleFactor), forKey: view.zoomKey)
         }
@@ -496,11 +602,12 @@ private struct StandalonePdfSurface: UIViewRepresentable {
 
 private final class StandalonePageView: PDFView {
     var zoomKey = ""
+    var initialPage: Int?
     private(set) var didOpen = false
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard !didOpen, bounds.width > 0, let page = document?.page(at: 0) else { return }
+        guard !didOpen, bounds.width > 0, let page = document?.page(at: max(0, (initialPage ?? 1) - 1)) ?? document?.page(at: 0) else { return }
         let rect = page.bounds(for: displayBox)
         let width = page.rotation % 180 == 0 ? rect.width : rect.height
         guard width > 0 else { return }

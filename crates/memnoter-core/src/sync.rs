@@ -12,6 +12,9 @@
 //!   `sync_docs`. Map "cards" holds each reviewed card's FSRS state as JSON
 //!   (the latest write wins); map "log" holds review log rows by `sync_id`, with
 //!   "" marking a review that was undone.
+//! - Card metadata lives in 256 identity-based "r-card-state-<hex>" shards.
+//!   Card moves project metadata across lineage without copying it into notes.
+//!   These shards and "r-study-options" carry independent revision registers.
 //! - Images: the vault's "files" map records each file's module and type, and
 //!   `sync_file_uploads` queues files to upload. Other devices download what
 //!   they are missing; the bytes go to R2, encrypted, not through the log.
@@ -645,13 +648,170 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
             .map_or(DOCUMENTS_MAP, |entry| entry.vault_map),
     };
     let map = doc.get_or_insert_map(map_name);
+    let transcripts = doc.get_or_insert_map(TRANSCRIPTS_MAP);
+    let views = doc.get_or_insert_map(VIEWS_MAP);
     let update = {
         let mut txn = doc.transact_mut();
+        if deleted {
+            transcripts.remove(&mut txn, id);
+            views.remove(&mut txn, id);
+        }
         map.insert(&mut txn, id, record);
         txn.encode_update_v1()
     };
     save_vault(conn, &doc)?;
     push_outbox(conn, VAULT_DOC, &update)
+}
+
+const TRANSCRIPTS_MAP: &str = "recordingTranscripts";
+const VIEWS_MAP: &str = "recordingViews";
+// Only ever added to, so parts deleted on two computers are all deleted.
+const CUTS_MAP: &str = "recordingCuts";
+// Which cuts each version of the audio already has.
+const AUDIO_MAP: &str = "recordingAudio";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CutRecord {
+    id: String,
+    cuts: Vec<[i64; 2]>,
+}
+
+fn record_entry(conn: &Connection, map: &str, key: &str, value: String) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(map);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, key, value);
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn cut_entry(id: &str, range: [i64; 2]) -> CommandResult<(String, String)> {
+    let record = CutRecord { id: id.into(), cuts: vec![range] };
+    Ok((format!("{id}.{}.{}", range[0], range[1]), serde_json::to_string(&record).map_err(db_err)?))
+}
+
+pub(crate) fn record_cut(conn: &Connection, id: &str, range: [i64; 2]) -> CommandResult<()> {
+    let (key, value) = cut_entry(id, range)?;
+    record_entry(conn, CUTS_MAP, &key, value)
+}
+
+pub(crate) fn record_audio(conn: &Connection, content_id: &str) -> CommandResult<()> {
+    let (id, cuts): (String, String) = conn
+        .query_row("select document_id,cuts from recording_audio where content_id=?1", [content_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db_err)?;
+    let record = CutRecord { id, cuts: serde_json::from_str(&cuts).map_err(db_err)? };
+    record_entry(conn, AUDIO_MAP, content_id, serde_json::to_string(&record).map_err(db_err)?)
+}
+
+pub(crate) fn record_view(conn: &Connection, id: &str) -> CommandResult<()> {
+    let state = conn
+        .query_row("select state from recording_views where document_id=?1", [id], |r| r.get(0))
+        .map_err(db_err)?;
+    record_entry(conn, VIEWS_MAP, id, state)
+}
+
+fn reconcile_recordings(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let gone = deleted_documents(doc);
+    let mut cut = std::collections::BTreeSet::new();
+    for (_, value) in string_entries(doc, CUTS_MAP) {
+        let Ok(record) = serde_json::from_str::<CutRecord>(&value) else { continue };
+        if gone.contains(&record.id) {
+            continue;
+        }
+        for range in record.cuts {
+            let added = conn
+                .execute(
+                    "insert or ignore into recording_cuts(document_id,start_ms,end_ms) values (?1,?2,?3)",
+                    params![record.id, range[0], range[1]],
+                )
+                .map_err(db_err)?;
+            if added > 0 {
+                cut.insert(record.id.clone());
+            }
+        }
+    }
+    for (content, value) in string_entries(doc, AUDIO_MAP) {
+        let Ok(record) = serde_json::from_str::<CutRecord>(&value) else { continue };
+        if gone.contains(&record.id) {
+            continue;
+        }
+        conn.execute(
+            "insert or ignore into recording_audio(content_id,document_id,cuts) values (?1,?2,?3)",
+            params![content, record.id, serde_json::to_string(&record.cuts).map_err(db_err)?],
+        )
+        .map_err(db_err)?;
+    }
+    for (id, state) in string_entries(doc, VIEWS_MAP) {
+        if gone.contains(&id) || serde_json::from_str::<crate::recordings::RecordingView>(&state).is_err() {
+            continue;
+        }
+        conn.execute(
+            "insert into recording_views(document_id,state) values (?1,?2)
+             on conflict(document_id) do update set state=excluded.state",
+            params![id, state],
+        )
+        .map_err(db_err)?;
+    }
+    reconcile_transcripts(conn, doc)?;
+    for id in cut {
+        crate::recordings::trim_transcript(conn, &id)?;
+    }
+    Ok(())
+}
+
+// One register per recording, so two computers that transcribed the same audio
+// settle on one transcript. Released builds relay the map without reading it.
+pub(crate) fn record_transcript(conn: &Connection, id: &str) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let state: String = conn
+        .query_row("select state from recording_transcripts where document_id=?1", [id], |r| r.get(0))
+        .map_err(db_err)?;
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(TRANSCRIPTS_MAP);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, id, state);
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn reconcile_transcripts(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let gone = deleted_documents(doc);
+    for (id, state) in string_entries(doc, TRANSCRIPTS_MAP) {
+        if gone.contains(&id) {
+            continue;
+        }
+        let Ok(mut transcript) = serde_json::from_str::<crate::recordings::Transcript>(&state) else { continue };
+        // A transcript made from the old audio must not bring deleted words back.
+        let cuts = crate::recordings::cuts(conn, &id)?;
+        let stale = !crate::recordings::missing_cuts(&transcript.cuts, &cuts).is_empty();
+        let state = if stale {
+            transcript.apply_cuts(&cuts);
+            serde_json::to_string(&transcript).map_err(db_err)?
+        } else {
+            state
+        };
+        conn.execute(
+            "insert into recording_transcripts(document_id,state) values (?1,?2)
+             on conflict(document_id) do update set state=excluded.state",
+            params![id, state],
+        )
+        .map_err(db_err)?;
+        if stale {
+            record_transcript(conn, &id)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn record_document_move(
@@ -683,7 +843,12 @@ pub(crate) fn record_document_retention(
         return record_document(conn, id, false);
     }
     // This fallback is relevant only when that particular owner is deleted.
-    write_document_owner(conn, DOCUMENT_RETENTION_MAP, &format!("{id}.{deleted_owner}"), survivor)
+    write_document_owner(
+        conn,
+        DOCUMENT_RETENTION_MAP,
+        &format!("{id}.{deleted_owner}"),
+        survivor,
+    )
 }
 
 fn write_document_owner(conn: &Connection, map: &str, key: &str, owner: &str) -> CommandResult<()> {
@@ -808,7 +973,9 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
         BTreeMap::new()
     };
     let retention: BTreeMap<_, _> = if ownership {
-        string_entries(doc, DOCUMENT_RETENTION_MAP).into_iter().collect()
+        string_entries(doc, DOCUMENT_RETENTION_MAP)
+            .into_iter()
+            .collect()
     } else {
         BTreeMap::new()
     };
@@ -951,6 +1118,7 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
             .optional()
             .map_err(db_err)?;
             let mut preserved = None;
+            let mut replaced = None;
             if let Some((content, base, dirty, minted, history)) = &local {
                 // An ownership move is independent of revision ordering. Apply
                 // it even if this device already has a more recent edit.
@@ -972,7 +1140,12 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
                 let fast_forward = base
                     .as_ref()
                     .is_some_and(|base| record.history.contains(base));
-                if *dirty || (*minted && !fast_forward) {
+                // Audio is never edited, only trimmed, and every trim is applied
+                // again to whichever version wins. A conflicted copy would
+                // keep deleted speech.
+                if editable.kind == "recording" {
+                    replaced = Some(content.clone());
+                } else if *dirty || (*minted && !fast_forward) {
                     let copy = preserve_word_conflict(conn, &id, content)?;
                     crate::documents::publish(conn, &copy)?;
                     let replacement: String = conn
@@ -995,6 +1168,11 @@ fn reconcile_documents(conn: &Connection, doc: &Doc) -> CommandResult<()> {
             .map_err(db_err)?;
             if let Some((losing, replacement)) = preserved {
                 retire_word_asset(conn, &losing, &replacement)?;
+            }
+            if let Some(old) = replaced {
+                conn.execute("update documents set fallback_id=null where id=?1", [&id])
+                    .map_err(db_err)?;
+                queue_file_delete(conn, &old)?;
             }
             crate::documents::track_asset(conn, &id, asset)?;
             conn.execute(
@@ -1183,6 +1361,54 @@ pub fn record_review(
     Ok(true)
 }
 
+/// Records an imported module in one update using the existing review maps.
+pub(crate) fn record_imported_reviews<'a>(
+    conn: &Connection,
+    module_id: &str,
+    card_ids: impl Iterator<Item = &'a str>,
+    log_ids: &[i64],
+) -> CommandResult<()> {
+    let mut card_ids = card_ids.peekable();
+    if card_ids.peek().is_none() || !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc_id = review_doc_id(module_id);
+    let doc = load_doc(conn, &doc_id)?;
+    let cards = doc.get_or_insert_map(REVIEW_CARDS_MAP);
+    let logs = doc.get_or_insert_map(REVIEW_LOG_MAP);
+    let mut card_state = conn
+        .prepare(&format!(
+            "select {} from cards where id = ?1",
+            card_state_json()
+        ))
+        .map_err(db_err)?;
+    let mut review_log = conn
+        .prepare(&format!(
+            "select sync_id, {} from review_log where id = ?1",
+            log_json()
+        ))
+        .map_err(db_err)?;
+    let update = {
+        let mut txn = doc.transact_mut();
+        for id in card_ids {
+            let state: String = card_state
+                .query_row([id], |row| row.get(0))
+                .map_err(db_err)?;
+            cards.insert(&mut txn, id, state);
+        }
+        for id in log_ids {
+            let (key, value): (String, String) = review_log
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(db_err)?;
+            logs.insert(&mut txn, key, value);
+        }
+        txn.encode_update_v1()
+    };
+    save_doc(conn, &doc_id, &doc)?;
+    push_outbox(conn, &doc_id, &update)?;
+    Ok(())
+}
+
 pub(crate) fn load_doc(conn: &Connection, doc_id: &str) -> CommandResult<Doc> {
     let doc = Doc::new();
     let state: Option<Vec<u8>> = conn
@@ -1211,6 +1437,47 @@ fn save_doc(conn: &Connection, doc_id: &str, doc: &Doc) -> CommandResult<()> {
     )
     .map(|_| ())
     .map_err(db_err)
+}
+
+// Keep register updates independent of any previous Yjs client clocks. Each
+// payload can be applied before older payloads, including across compaction.
+pub(crate) fn register_update(map_name: &str, rows: Vec<(String, String)>) -> Vec<u8> {
+    let doc = Doc::new();
+    let map = doc.get_or_insert_map(map_name);
+    let mut txn = doc.transact_mut();
+    for (key, value) in rows {
+        map.insert(&mut txn, key, value);
+    }
+    txn.encode_update_v1()
+}
+
+pub(crate) fn queue_register_updates(
+    conn: &Connection,
+    name: &str,
+    map_name: &str,
+    rows: impl IntoIterator<Item = CommandResult<(String, String)>>,
+) -> CommandResult<()> {
+    const TARGET_BYTES: usize = 256 * 1024;
+    let mut batch = Vec::new();
+    let mut size = 0;
+    for row in rows {
+        let (key, value) = row?;
+        let bytes = key.len() + value.len() + 32;
+        if size + bytes > TARGET_BYTES && !batch.is_empty() {
+            push_outbox(
+                conn,
+                name,
+                &register_update(map_name, std::mem::take(&mut batch)),
+            )?;
+            size = 0;
+        }
+        batch.push((key, value));
+        size += bytes;
+    }
+    if !batch.is_empty() {
+        push_outbox(conn, name, &register_update(map_name, batch))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn string_entries(doc: &Doc, map_name: &str) -> Vec<(String, String)> {
@@ -1255,15 +1522,17 @@ fn apply_review_doc(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
     }
     for (sync_id, row) in string_entries(doc, REVIEW_LOG_MAP) {
         if row.is_empty() {
-            conn.execute("delete from review_log where sync_id = ?1", [&sync_id])
-                .map_err(db_err)?;
+            changed |= conn
+                .execute("delete from review_log where sync_id = ?1", [&sync_id])
+                .map_err(db_err)?
+                > 0;
             continue;
         }
         let Some(card_id) = crate::card_moves::card_of(&row) else {
             continue;
         };
         if !crate::card_moves::involved(conn, &card_id)? {
-            insert_log(conn, &sync_id, &row, &card_id)?;
+            changed |= insert_log(conn, &sync_id, &row, &card_id)? > 0;
         }
     }
     Ok(changed)
@@ -1296,6 +1565,7 @@ pub(crate) fn insert_log(
 // After a note's cards were (re)indexed, gives new card rows their synced
 // review state.
 pub fn apply_reviews(conn: &Connection, module_id: &str) -> CommandResult<()> {
+    crate::card_state::project_module(conn, module_id)?;
     let moved = crate::card_moves::cards_in(conn, module_id)?;
     crate::card_moves::materialize(conn, moved)?;
     if !is_enabled(conn)? {
@@ -1310,7 +1580,8 @@ pub fn apply_reviews(conn: &Connection, module_id: &str) -> CommandResult<()> {
         .map_err(db_err)?
         .is_some();
     if exists {
-        apply_review_doc(conn, &load_doc(conn, &doc_id)?)?;
+        let doc = load_doc(conn, &doc_id)?;
+        apply_review_doc(conn, &doc)?;
     }
     Ok(())
 }
@@ -1387,6 +1658,125 @@ pub(crate) fn record_file_folder_item(
     };
     save_vault(conn, &doc)?;
     push_outbox(conn, VAULT_DOC, &update)
+}
+
+const TODOS_MAP: &str = "todos";
+
+// Each key encodes [id, field, seeded]. Seed values provide defaults until
+// a save for the same field arrives, even when a device seeds before pulling.
+fn todo_key(id: &str, field: &str, seeded: bool) -> String {
+    serde_json::json!([id, field, seeded]).to_string()
+}
+
+pub(crate) fn record_todo(
+    conn: &Connection,
+    todo: &crate::todos::Todo,
+    before: Option<&crate::todos::Todo>,
+) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let before = before
+        .map(crate::todos::Todo::fields)
+        .transpose()?
+        .unwrap_or_default();
+    let mut fields = todo.fields()?;
+    fields.retain(|field, value| before.get(field) != Some(value));
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(TODOS_MAP);
+    let update = {
+        let mut txn = doc.transact_mut();
+        for (field, value) in fields {
+            map.insert(
+                &mut txn,
+                todo_key(&todo.id, &field, false),
+                value.to_string(),
+            );
+        }
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn reconcile_todos(conn: &Connection, doc: &Doc) -> CommandResult<bool> {
+    let map = doc.get_or_insert_map(TODOS_MAP);
+    let txn = doc.transact();
+    let mut records = BTreeMap::<String, BTreeMap<String, (bool, Out)>>::new();
+    for (key, value) in map.iter(&txn) {
+        let Ok((id, field, seeded)) = serde_json::from_str::<(String, String, bool)>(key) else {
+            continue;
+        };
+        let fields = records.entry(id).or_default();
+        if !seeded || !fields.contains_key(&field) {
+            fields.insert(field, (seeded, value));
+        }
+    }
+    let mut changed = false;
+    for (id, fields) in records {
+        let fields = fields
+            .into_iter()
+            .map(|(field, (_, value))| match value {
+                Out::Any(Any::String(json)) => {
+                    serde_json::from_str(&json).ok().map(|value| (field, value))
+                }
+                _ => None,
+            })
+            .collect::<Option<_>>();
+        if let Some(todo) = fields.and_then(|fields| crate::todos::Todo::from_fields(id, fields)) {
+            changed |= crate::todos::store(conn, &todo)?;
+        }
+    }
+    Ok(changed)
+}
+
+const MARKS_MAP: &str = "worksheet-marks";
+
+// Each key encodes [mark, seeded], with the same seed rule as todos.
+fn mark_key(key: &str, seeded: bool) -> String {
+    serde_json::json!([key, seeded]).to_string()
+}
+
+pub(crate) fn record_mark(conn: &Connection, key: &str, data: &str) -> CommandResult<()> {
+    if !is_enabled(conn)? {
+        return Ok(());
+    }
+    let doc = load_vault(conn)?;
+    let map = doc.get_or_insert_map(MARKS_MAP);
+    let update = {
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, mark_key(key, false), data);
+        txn.encode_update_v1()
+    };
+    save_vault(conn, &doc)?;
+    push_outbox(conn, VAULT_DOC, &update)
+}
+
+fn reconcile_marks(conn: &Connection, doc: &Doc) -> CommandResult<()> {
+    let map = doc.get_or_insert_map(MARKS_MAP);
+    let txn = doc.transact();
+    let mut marks = BTreeMap::<String, (bool, String)>::new();
+    for (key, value) in map.iter(&txn) {
+        let (Ok((key, seeded)), Out::Any(Any::String(data))) =
+            (serde_json::from_str::<(String, bool)>(key), value)
+        else {
+            continue;
+        };
+        if !seeded || !marks.contains_key(&key) {
+            marks.insert(key, (seeded, data.to_string()));
+        }
+    }
+    for (key, (_, data)) in marks {
+        crate::worksheets::marks::store(conn, &key, &data)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn project_cached_marks(conn: &Connection) -> CommandResult<()> {
+    reconcile_marks(conn, &load_vault(conn)?)
 }
 
 // The full order is one value so concurrent moves converge without mixed ranks.
@@ -1523,6 +1913,8 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
             }
         }
     }
+    changed |= reconcile_todos(tx, doc)?;
+    reconcile_marks(tx, doc)?;
     let order = doc.get_or_insert_map(DOCUMENT_ORDER_MAP);
     if let Some(Out::Any(Any::String(data))) = order.get(&doc.transact(), DOCUMENT_ORDER_KEY) {
         match serde_json::from_str::<Vec<String>>(&data) {
@@ -1531,6 +1923,7 @@ fn reconcile(tx: &Transaction, doc: &Doc) -> CommandResult<(bool, Vec<String>)> 
         }
     }
     reconcile_documents(tx, doc)?;
+    reconcile_recordings(tx, doc)?;
     Ok((changed, deleted))
 }
 
@@ -1586,6 +1979,31 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
             );
         }
     }
+    {
+        let todos = doc.get_or_insert_map(TODOS_MAP);
+        let mut txn = doc.transact_mut();
+        for todo in crate::todos::read(conn)? {
+            for (field, value) in todo.fields()? {
+                let key = todo_key(&todo.id, &field, true);
+                if !todos.contains_key(&txn, &key)
+                    && !todos.contains_key(&txn, &todo_key(&todo.id, &field, false))
+                {
+                    todos.insert(&mut txn, key, value.to_string());
+                }
+            }
+        }
+    }
+    {
+        let marks = doc.get_or_insert_map(MARKS_MAP);
+        let mut txn = doc.transact_mut();
+        for (key, data) in crate::worksheets::marks::rows(conn)? {
+            let seed = mark_key(&key, true);
+            if !marks.contains_key(&txn, &seed) && !marks.contains_key(&txn, &mark_key(&key, false))
+            {
+                marks.insert(&mut txn, seed, data);
+            }
+        }
+    }
     if !crate::documents::read_order(conn)?.is_empty() {
         set_value(conn, SEED_DOCUMENT_ORDER, true)?;
     }
@@ -1636,7 +2054,62 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
             map.insert(&mut doc.transact_mut(), id, record);
         }
     }
-    conn.execute("delete from sync_file_uploads", []).map_err(db_err)?;
+    {
+        let transcripts: Vec<(String, String)> = conn
+            .prepare("select document_id,state from recording_transcripts where document_id in (select id from documents)")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(TRANSCRIPTS_MAP);
+        let known: BTreeMap<_, _> = string_entries(&doc, TRANSCRIPTS_MAP).into_iter().collect();
+        for (id, state) in transcripts {
+            // A transcript already shared wins over an independently made one.
+            if !known.contains_key(&id) {
+                map.insert(&mut doc.transact_mut(), id, state);
+            }
+        }
+    }
+    {
+        let cuts: Vec<(String, i64, i64)> = conn
+            .prepare("select document_id,start_ms,end_ms from recording_cuts")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(CUTS_MAP);
+        for (id, start, end) in cuts {
+            let (key, value) = cut_entry(&id, [start, end])?;
+            map.insert(&mut doc.transact_mut(), key, value);
+        }
+        let audio: Vec<(String, String, String)> = conn
+            .prepare("select content_id,document_id,cuts from recording_audio")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(AUDIO_MAP);
+        for (content, id, cuts) in audio {
+            let record = CutRecord { id, cuts: serde_json::from_str(&cuts).map_err(db_err)? };
+            map.insert(&mut doc.transact_mut(), content, serde_json::to_string(&record).map_err(db_err)?);
+        }
+        let views: Vec<(String, String)> = conn
+            .prepare("select document_id,state from recording_views")
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let map = doc.get_or_insert_map(VIEWS_MAP);
+        for (id, state) in views {
+            map.insert(&mut doc.transact_mut(), id, state);
+        }
+    }
+    conn.execute("delete from sync_file_uploads", [])
+        .map_err(db_err)?;
     conn.execute(
         "insert into sync_file_uploads (file_id) select id from files
          where id not in (select file_id from sync_files_gone)
@@ -1663,6 +2136,8 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
     )
     .map_err(db_err)?;
     seed_reviews(conn, &modules)?;
+    crate::card_state::seed(conn)?;
+    crate::study::seed_options(conn)?;
     crate::card_moves::seed(conn)
 }
 
@@ -1703,11 +2178,11 @@ fn seed_reviews(conn: &Connection, modules: &[(String, String)]) -> CommandResul
                 .map_err(db_err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
         };
+        let doc_id = review_doc_id(module_id);
+        let doc = Doc::new();
         if states.is_empty() && logs.is_empty() {
             continue;
         }
-        let doc_id = review_doc_id(module_id);
-        let doc = Doc::new();
         let cards = doc.get_or_insert_map(REVIEW_CARDS_MAP);
         let log = doc.get_or_insert_map(REVIEW_LOG_MAP);
         {
@@ -1974,7 +2449,9 @@ fn ownership_replay(conn: &Connection) -> CommandResult<Option<OwnershipReplay>>
 pub(crate) fn legacy_pdf_tombstones(conn: &Connection) -> CommandResult<Vec<String>> {
     let mut ids = crate::pdf_annotations::tombstones(conn)?;
     let detached: HashSet<_> = detached_ownership(conn)?
-        .into_iter().flat_map(|replay| replay.deleted_pdfs).collect();
+        .into_iter()
+        .flat_map(|replay| replay.deleted_pdfs)
+        .collect();
     ids.retain(|id| !detached.contains(id));
     Ok(ids)
 }
@@ -2010,7 +2487,8 @@ pub(crate) fn restore_sync(conn: &Connection) -> CommandResult<RestoreSync> {
     Ok(RestoreSync {
         account: get_value(conn, "account")?,
         offline_preview: offline_preview(conn)?,
-        fence: get_value::<String>(conn, OWNERSHIP_FENCE)?.or(get_value(conn, OWNERSHIP_QUARANTINE)?),
+        fence: get_value::<String>(conn, OWNERSHIP_FENCE)?
+            .or(get_value(conn, OWNERSHIP_QUARANTINE)?),
         replay: ownership_replay(conn)?,
         detached: detached_ownership(conn)?,
     })
@@ -2037,7 +2515,10 @@ pub(crate) fn reconcile_restored_account(
     let tx = conn.transaction().map_err(db_err)?;
     if !same {
         if fence.is_some() && restored_fence.is_none() && legacy_vault_writes_pending(&tx)? {
-            return Err("This backup still has pre-upgrade Files changes or deletes for another account.".into());
+            return Err(
+                "This backup still has pre-upgrade Files changes or deletes for another account."
+                    .into(),
+            );
         }
         clear_sync(&tx)?;
     }
@@ -2107,17 +2588,27 @@ pub(crate) fn reconcile_restored_account(
     tx.commit().map_err(db_err)
 }
 
-fn store_detached_ownership(conn: &Connection, replay: Option<&OwnershipReplay>) -> CommandResult<()> {
-    let Some(replay) = replay else { return Ok(()); };
+fn store_detached_ownership(
+    conn: &Connection,
+    replay: Option<&OwnershipReplay>,
+) -> CommandResult<()> {
+    let Some(replay) = replay else {
+        return Ok(());
+    };
     let mut saved = detached_ownership(conn)?;
     saved.retain(|old| !old.matches(&replay.account, &replay.fence));
     saved.push(replay.clone());
-    set_value(conn, DETACHED_OWNERSHIP, serde_json::to_string(&saved).map_err(db_err)?)
+    set_value(
+        conn,
+        DETACHED_OWNERSHIP,
+        serde_json::to_string(&saved).map_err(db_err)?,
+    )
 }
 
 fn clear_sync(conn: &Connection) -> CommandResult<()> {
     // Provenance belongs to local deletion records, not the active connection.
-    conn.execute("delete from sync_state where key<>?1", [DETACHED_OWNERSHIP]).map_err(db_err)?;
+    conn.execute("delete from sync_state where key<>?1", [DETACHED_OWNERSHIP])
+        .map_err(db_err)?;
     conn.execute_batch(
         "delete from sync_outbox; delete from sync_docs; delete from sync_file_uploads; delete from sync_file_deletes; delete from word_upload_receipts; delete from word_asset_retirements;",
     )
@@ -2154,6 +2645,42 @@ pub(crate) fn outbox(conn: &Connection, limit_bytes: i64) -> CommandResult<Vec<O
         })
         .map_err(db_err)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+
+// Older builds relay these fields and documents without projecting them. The saved cursor
+// may already cover every update, including on a staged backup restore.
+pub(crate) fn project_cached_metadata(conn: &Connection) -> CommandResult<()> {
+    let mut stmt = conn
+        .prepare("select doc from sync_docs where doc glob 'r-card-state-*' or doc=?1")
+        .map_err(db_err)?;
+    let names = stmt
+        .query_map([crate::study::DOC], |row| row.get::<_, String>(0))
+        .map_err(db_err)?;
+    for name in names {
+        let name = name.map_err(db_err)?;
+        apply_register_doc(conn, &name, &load_doc(conn, &name)?)?;
+    }
+    conn.execute(
+        "delete from sync_docs where doc glob 'r-card-state-*' or doc=?1",
+        [crate::study::DOC],
+    )
+    .map_err(db_err)?;
+    let vault = load_vault(conn)?;
+    crate::study::apply_options(conn, &vault)?;
+    reconcile_todos(conn, &vault)?;
+    Ok(())
+}
+
+fn is_register_doc(name: &str) -> bool {
+    name.starts_with(crate::card_state::PREFIX) || name == crate::study::DOC
+}
+
+fn apply_register_doc(conn: &Connection, name: &str, doc: &Doc) -> CommandResult<bool> {
+    if name == crate::study::DOC {
+        crate::study::apply_options(conn, doc)
+    } else {
+        crate::card_state::apply_doc(conn, name, doc)
+    }
 }
 
 pub(crate) fn apply_remote(
@@ -2196,6 +2723,7 @@ pub(crate) fn apply_remote(
         // Remote file tombstones leave local bytes intact: note/card references
         // and undo leases remain authoritative. Normal cleanup reclaims them.
         save_vault(&tx, &doc)?;
+        result.reviews_changed |= crate::study::apply_options(&tx, &doc)?;
     }
     let (changed, deleted) = reconcile(&tx, &doc)?;
     result.annotations_changed = crate::pdf_annotations::reconcile(&tx, &doc)?;
@@ -2264,6 +2792,16 @@ pub(crate) fn apply_remote(
     }
     for (doc_id, entries) in reviews {
         let module_id = &doc_id[REVIEW_PREFIX.len()..];
+        if is_register_doc(&doc_id) {
+            for entry in entries {
+                let doc = Doc::new();
+                doc.transact_mut()
+                    .apply_update(Update::decode_v1(&entry.bytes).map_err(db_err)?)
+                    .map_err(db_err)?;
+                result.reviews_changed |= apply_register_doc(&tx, &doc_id, &doc)?;
+            }
+            continue;
+        }
         if vault.get(module_id).is_some_and(|module| module.deleted) {
             continue;
         }
@@ -2311,6 +2849,12 @@ pub(crate) fn snapshot(conn: &Connection, doc_id: &str) -> CommandResult<Option<
     }
     if let Some(op) = doc_id.strip_prefix(crate::card_moves::PREFIX) {
         return crate::card_moves::snapshot(conn, op);
+    }
+    if doc_id == crate::study::DOC {
+        return crate::study::snapshot(conn).map(Some);
+    }
+    if let Some(bucket) = doc_id.strip_prefix(crate::card_state::PREFIX) {
+        return crate::card_state::snapshot(conn, bucket);
     }
     if doc_id.starts_with(REVIEW_PREFIX) {
         return conn
@@ -2512,6 +3056,9 @@ fn store_file(
             owner.to_owned()
         }
     } else if let Some(editable) = EDITABLE_KINDS.iter().find(|kind| kind.mime == file_type) {
+        if editable.kind == "handwriting" {
+            crate::documents::validate_handwriting(bytes)?;
+        }
         // A move, including to Unassigned, may have landed during download.
         conn.query_row(
             "select coalesce(module_id,'') from documents where content_id=?1 and kind=?2",
@@ -2569,7 +3116,11 @@ pub fn sync_status(db: &Db) -> CommandResult<SyncStatus> {
 // Turns sync on (seeding the outbox) or replaces the stored account, e.g. a
 // renewed token. `account` is the frontend's JSON.
 pub fn sync_enable(db: &Db, account: String) -> CommandResult<()> {
-    if db.data_dir.join(crate::worksheets::bank::DEV_MARKER).exists() {
+    if db
+        .data_dir
+        .join(crate::worksheets::bank::DEV_MARKER)
+        .exists()
+    {
         return Err("This development vault cannot sync".into());
     }
     enable(&mut *sync_lock(db)?, &account)
@@ -2588,8 +3139,11 @@ pub fn sync_enable_fenced(db: &Db, account: String, fence: String) -> CommandRes
     if is_enabled(&tx)? {
         return Err("Use the existing sync connection to upgrade this vault".into());
     }
-    let replay = ownership_replay(&tx)?.filter(|replay| replay.matches(&account, &fence))
-        .or(detached_ownership(&tx)?.into_iter().find(|replay| replay.matches(&account, &fence)));
+    let replay = ownership_replay(&tx)?
+        .filter(|replay| replay.matches(&account, &fence))
+        .or(detached_ownership(&tx)?
+            .into_iter()
+            .find(|replay| replay.matches(&account, &fence)));
     if replay.is_none() && !crate::pdf_annotations::tombstones(&tx)?.is_empty() {
         return Err("This local vault has older PDF deletions. Use a fresh vault to join the upgraded account and keep this device's database for recovery.".into());
     }
@@ -2600,7 +3154,14 @@ pub fn sync_enable_fenced(db: &Db, account: String, fence: String) -> CommandRes
     store_detached_ownership(&tx, None)?;
     rotate_generation(&tx)?;
     set_value(&tx, "cursor", 0)?;
-    seed(&tx, Some(replay.as_ref().map_or(&[][..], |r| r.deleted_pdfs.as_slice())))?;
+    seed(
+        &tx,
+        Some(
+            replay
+                .as_ref()
+                .map_or(&[][..], |r| r.deleted_pdfs.as_slice()),
+        ),
+    )?;
     if let Some(replay) = replay {
         replay.queue_deletes(&tx)?;
     }
@@ -2904,6 +3465,164 @@ mod tests {
     }
 
     #[test]
+    fn register_snapshots_keep_winners_and_clear_markers_without_edit_history() {
+        let (dir, mut conn) = db();
+        conn.execute("insert into modules (id, name) values ('m', 'M')", [])
+            .unwrap();
+        conn.execute(
+            "insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+             values ('card','m','basic','[]','[]',10,0,0)",
+            [],
+        )
+        .unwrap();
+        enable(&mut conn, "{}").unwrap();
+        let flag = |value| [crate::card_state::Edit::Flag(Some(value))];
+        let ids = ["card".to_owned()];
+        let shard = {
+            let tx = conn.transaction().unwrap();
+            crate::card_state::edit_in(&tx, &ids, &flag(1)).unwrap();
+            crate::study::save(
+                &tx,
+                "",
+                BTreeMap::from([("newPerDay".into(), serde_json::json!(1))]),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            outbox_docs(&conn)
+                .into_iter()
+                .find(|name| name.starts_with(crate::card_state::PREFIX))
+                .unwrap()
+        };
+        let stale = snapshot(&conn, &shard).unwrap().unwrap();
+        let option_size = snapshot(&conn, crate::study::DOC).unwrap().unwrap().len();
+        let tx = conn.transaction().unwrap();
+        for i in 2..=101 {
+            crate::card_state::edit_in(&tx, &ids, &flag(i % 7)).unwrap();
+            crate::study::save(
+                &tx,
+                "",
+                BTreeMap::from([("newPerDay".into(), serde_json::json!(i))]),
+            )
+            .unwrap();
+        }
+        crate::card_state::edit_in(&tx, &ids, &flag(0)).unwrap();
+        tx.commit().unwrap();
+        let latest = snapshot(&conn, &shard).unwrap().unwrap();
+        assert!(latest.len() < stale.len() + 24, "{} bytes", latest.len());
+        assert!(snapshot(&conn, crate::study::DOC).unwrap().unwrap().len() < option_size + 24);
+        crate::delete_module_data(&mut conn, &dir.join("files"), "m").unwrap();
+        apply_remote(
+            &mut conn,
+            &dir.join("files"),
+            vec![RemoteEntry {
+                seq: 1,
+                doc: shard.clone(),
+                bytes: stale,
+            }],
+            1,
+        )
+        .unwrap();
+        // A late move may need the winner, but no active card or tag remains
+        // and rejoining with the oldest seed cannot grow or revive the shard.
+        assert_eq!(
+            conn.query_row("select count(*) from card_metadata", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("select value from card_state_entries", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "0"
+        );
+        // Random client IDs encode to different lengths, so allow a few bytes.
+        let after = snapshot(&conn, &shard).unwrap().unwrap().len();
+        assert!(after.abs_diff(latest.len()) <= 4, "{after} bytes");
+    }
+
+    #[test]
+    fn a_thirty_thousand_card_tag_import_syncs_in_compactable_shards() {
+        use crate::card_state::{self, Edit};
+        use std::time::Instant;
+
+        let (a_dir, mut a) = db();
+        let (b_dir, mut b) = db();
+        let fixture = "with recursive n(i) as (values(1) union all select i+1 from n where i<30000)
+            insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+            select printf('00000000-0000-4000-8000-%012x',i),'m','basic','[]','[]',10,0,0 from n;";
+        a.execute("insert into modules(id,name) values ('m','Imported')", [])
+            .unwrap();
+        a.execute_batch(fixture).unwrap();
+        let ids = (1..=30_000)
+            .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
+            .collect::<Vec<_>>();
+        let tags = serde_json::from_str::<Edit>(
+            r#"{"field":"tags","value":{"add":["Biology::Cell", "Exam", "Archived::2024"]}}"#,
+        )
+        .unwrap();
+        let transaction = a.transaction().unwrap();
+        card_state::edit_in(&transaction, &ids, &[tags]).unwrap();
+        transaction.commit().unwrap();
+
+        let start = Instant::now();
+        enable(&mut a, "{}").unwrap();
+        let entries = outbox(&a, i64::MAX).unwrap();
+        let seed = start.elapsed();
+        let mut total = 0;
+        let mut largest = 0;
+        let mut vault = 0;
+        let mut shards = 0;
+        for entry in &entries {
+            if entry.doc == VAULT_DOC {
+                vault = entry.bytes.len();
+            } else {
+                assert!(entry.doc.starts_with(card_state::PREFIX));
+                assert!(session::snapshot_fits(entry.bytes.len()));
+                total += entry.bytes.len();
+                largest = largest.max(entry.bytes.len());
+                shards += 1;
+            }
+        }
+        assert_eq!(shards, 256);
+        assert!(vault < 1024);
+        enable(&mut b, "{}").unwrap();
+        let start = Instant::now();
+        let last = entries.last().unwrap().id;
+        apply_remote(
+            &mut b,
+            &b_dir.join("files"),
+            entries
+                .into_iter()
+                .map(|entry| RemoteEntry {
+                    doc: entry.doc,
+                    bytes: entry.bytes,
+                    seq: entry.id,
+                })
+                .collect(),
+            last,
+        )
+        .unwrap();
+        let receive = start.elapsed();
+        let start = Instant::now();
+        let transaction = b.transaction().unwrap();
+        transaction.execute_batch(fixture).unwrap();
+        apply_reviews(&transaction, "m").unwrap();
+        transaction.commit().unwrap();
+        let reindex = start.elapsed();
+        let tags: i64 = b
+            .query_row("select count(*) from card_tags", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tags, 90_000);
+        eprintln!(
+            "{shards} shards, {total} B total, {largest} B largest, {vault} B vault; seed {seed:.2?}, apply {receive:.2?}, index/project {reindex:.2?}"
+        );
+        drop((a, b));
+        std::fs::remove_dir_all(a_dir).unwrap();
+        std::fs::remove_dir_all(b_dir).unwrap();
+    }
+
+    #[test]
     fn enabling_seeds_vault_then_content() {
         let (_dir, mut conn) = db();
         let update = text_update("hello");
@@ -3148,6 +3867,505 @@ mod tests {
             *seq,
         )
         .unwrap()
+    }
+
+    fn todo_device() -> (std::path::PathBuf, crate::Core) {
+        let dir = std::env::temp_dir().join(format!("todos-{}", uuid::Uuid::new_v4()));
+        let core = crate::Core::open(&dir).unwrap();
+        (dir, core)
+    }
+
+    fn save_todo(core: &crate::Core, todo: &serde_json::Value) {
+        crate::dispatch(
+            core,
+            "save_todo",
+            &serde_json::json!({ "todo": todo }).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn todos(core: &crate::Core) -> Vec<serde_json::Value> {
+        serde_json::from_str(&crate::dispatch(core, "todos", "{}").unwrap()).unwrap()
+    }
+
+    fn transfer_todos(from: &crate::Core, to: &crate::Core, seq: &mut i64) {
+        transfer(&from.db.lock().unwrap(), &mut to.db.lock().unwrap(), seq);
+    }
+
+    fn merge_todos(a: &crate::Core, b: &crate::Core, reverse: bool, seq: &mut i64) {
+        let (first, second) = if reverse { (b, a) } else { (a, b) };
+        transfer_todos(first, second, seq);
+        transfer_todos(second, first, seq);
+        assert_eq!(todos(a), todos(b));
+    }
+
+    #[test]
+    fn a_recording_syncs_before_its_transcript_and_competing_transcripts_settle() {
+        use crate::recordings::{Transcript, TranscriptLine};
+        let (a_dir, a) = todo_device();
+        let (b_dir, b) = todo_device();
+        let id = uuid::Uuid::new_v4().to_string();
+        let module = crate::create_module(&a.db, "Analysis".into()).unwrap();
+        crate::add_recording(&a_dir, &a.db, id.clone(), Some(module), "Lecture".into(), b"audio".to_vec()).unwrap();
+        // Recorded before sync was switched on, so it has to be seeded.
+        enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+        enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        let mut seq = 0;
+        transfer_todos(&a, &b, &mut seq);
+        assert_eq!(crate::list_documents(&b_dir, &b.db, None).unwrap()[0].kind, "recording");
+        assert_eq!(crate::recording_transcript(&b.db, id.clone()).unwrap(), None);
+        std::fs::create_dir_all(b_dir.join("files")).unwrap();
+        std::fs::write(b_dir.join("files").join(&id), b"audio").unwrap();
+        assert_eq!(crate::untranscribed_recordings(&b_dir, &b.db).unwrap().len(), 1);
+
+        let text = |text: &str| Transcript { lines: vec![TranscriptLine { t: 0, end: 1, text: text.into(), voice: None }], model: "test".into(), ..Default::default() };
+        crate::save_recording_transcript(&a.db, &id, &text("from a")).unwrap();
+        crate::save_recording_transcript(&b.db, &id, &text("from b")).unwrap();
+        transfer_todos(&a, &b, &mut seq);
+        transfer_todos(&b, &a, &mut seq);
+        let settled = crate::recording_transcript(&a.db, id.clone()).unwrap();
+        assert!(settled.is_some());
+        assert_eq!(settled, crate::recording_transcript(&b.db, id.clone()).unwrap());
+
+        // A released build reads neither map, so it never lists or drops these.
+        let vault = load_vault(&a.db.lock().unwrap()).unwrap();
+        assert!(string_entries(&vault, DOCUMENTS_MAP).is_empty());
+        assert!(string_entries(&vault, FILES_MAP).is_empty());
+        if let Ok(out) = std::env::var("MEMNOTER_WRITE_RELEASE_FIXTURE") {
+            std::fs::write(out, snapshot(&a.db.lock().unwrap(), VAULT_DOC).unwrap().unwrap()).unwrap();
+        }
+
+        crate::delete_document(&a_dir, &a.db, id.clone()).unwrap();
+        transfer_todos(&a, &b, &mut seq);
+        assert!(crate::list_documents(&b_dir, &b.db, None).unwrap().is_empty());
+        assert!(string_entries(&load_vault(&b.db.lock().unwrap()).unwrap(), TRANSCRIPTS_MAP).is_empty());
+    }
+
+    #[test]
+    fn a_recording_trimmed_on_two_computers_loses_both_parts_everywhere() {
+        use crate::recordings::{Transcript, TranscriptLine};
+        let (a_dir, a) = todo_device();
+        let (b_dir, b) = todo_device();
+        let id = uuid::Uuid::new_v4().to_string();
+        enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+        enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        crate::add_recording(&a_dir, &a.db, id.clone(), None, "Lecture".into(), b"original".to_vec()).unwrap();
+        let line = |t: i64, text: &str| TranscriptLine { t, end: t + 500, text: text.into(), voice: None };
+        let old = Transcript { lines: vec![line(0, "keep"), line(1000, "mine"), line(2000, "yours"), line(3000, "end")], model: "test".into(), ..Default::default() };
+        crate::save_recording_transcript(&a.db, &id, &old).unwrap();
+        let mut seq = 0;
+        transfer_todos(&a, &b, &mut seq);
+        // Downloads, as the sync client would store them.
+        let receive = |core: &crate::Core, dir: &std::path::Path, content: &str, bytes: &[u8]| {
+            std::fs::create_dir_all(dir.join("files")).unwrap();
+            std::fs::write(dir.join("files").join(content), bytes).unwrap();
+            core.db.lock().unwrap().execute("insert or ignore into files(id,module_id,path,file_type) values (?1,'','','audio')", [content]).unwrap();
+        };
+        receive(&b, &b_dir, &id, b"original");
+        let cut = |core: &crate::Core, dir: &std::path::Path, range: [i64; 2], bytes: &[u8]| {
+            let audio = crate::recording_audio(dir, &core.db, &id).unwrap().unwrap();
+            crate::replace_recording_audio(dir, &core.db, &id, &audio.content_id, bytes.to_vec(), &[range]).unwrap();
+        };
+        // Both delete a different part before hearing from each other.
+        cut(&a, &a_dir, [900, 1600], b"without mine");
+        cut(&b, &b_dir, [1900, 2600], b"without yours");
+        transfer_todos(&a, &b, &mut seq);
+        transfer_todos(&b, &a, &mut seq);
+        transfer_todos(&a, &b, &mut seq);
+        let words = |core: &crate::Core| crate::recording_transcript(&core.db, id.clone()).unwrap().unwrap()
+            .lines.into_iter().map(|line| line.text).collect::<Vec<_>>();
+        assert_eq!(words(&a), ["keep", "end"]);
+        assert_eq!(words(&b), ["keep", "end"]);
+        let content = |core: &crate::Core, dir: &std::path::Path| crate::list_documents(dir, &core.db, None).unwrap()[0].content_id.clone();
+        assert_eq!(content(&a, &a_dir), content(&b, &b_dir));
+        assert_eq!(crate::list_documents(&a_dir, &a.db, None).unwrap().len(), 1, "no conflicted copy");
+        // Whichever audio won still holds the other part, and is trimmed again.
+        let winner = content(&a, &a_dir);
+        for (core, dir) in [(&a, &a_dir), (&b, &b_dir)] {
+            if !dir.join("files").join(&winner).exists() {
+                receive(core, dir, &winner, b"one part");
+            }
+        }
+        assert_eq!(crate::recordings_to_cut(&a_dir, &a.db).unwrap(), std::slice::from_ref(&id));
+        let missing = crate::recording_audio(&a_dir, &a.db, &id).unwrap().unwrap().missing;
+        assert_eq!(missing.len(), 1);
+        cut(&a, &a_dir, missing[0], b"neither");
+        transfer_todos(&a, &b, &mut seq);
+        assert!(crate::recordings_to_cut(&a_dir, &a.db).unwrap().is_empty());
+        // A transcript of the original audio arriving late is trimmed too.
+        record_entry(&a.db.lock().unwrap(), TRANSCRIPTS_MAP, &id, serde_json::to_string(&old).unwrap()).unwrap();
+        transfer_todos(&a, &b, &mut seq);
+        assert_eq!(words(&b), ["keep", "end"]);
+        // No replaced audio stays on either computer.
+        crate::sweep_recording_audio(&b_dir, &b.db).unwrap();
+        for dir in [&a_dir, &b_dir] {
+            for file in std::fs::read_dir(dir.join("files")).unwrap() {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                assert!(bytes == b"neither", "{}", String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+
+    fn todo_pair() -> (crate::Core, crate::Core) {
+        let (_, a) = todo_device();
+        let (_, b) = todo_device();
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        (a, b)
+    }
+
+    #[test]
+    fn todo_fields_and_card_state_survive_reseed_and_sync_snapshots() {
+        let (_dir, a) = todo_device();
+        let (_dir, b) = todo_device();
+        let todo = serde_json::json!({
+            "id": "plan.for.card", "title": "Review the flagged card", "created_at": 1, "deleted": false
+        });
+        for core in [&a, &b] {
+            core.db
+                .lock()
+                .unwrap()
+                .execute_batch(
+                    "insert into modules (id, name) values ('m', 'History');
+                 insert into cards(id,module_id,kind,front,back,due_at,created_at,updated_at)
+                 values ('card','m','basic','[]','[]',10,0,0);",
+                )
+                .unwrap();
+        }
+        {
+            let mut conn = a.db.lock().unwrap();
+            enable(&mut conn, "{}").unwrap();
+            let tx = conn.transaction().unwrap();
+            crate::card_state::edit_in(
+                &tx,
+                &["card".to_owned()],
+                &[crate::card_state::Edit::Flag(Some(1))],
+            )
+            .unwrap();
+            crate::study::save(
+                &tx,
+                "",
+                BTreeMap::from([("newPerDay".into(), serde_json::json!(7))]),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        save_todo(&a, &todo);
+
+        let snapshots = {
+            let mut conn = a.db.lock().unwrap();
+            disable(&conn).unwrap();
+            assert_eq!(status(&conn).unwrap().pending, 0);
+            enable(&mut conn, "{}").unwrap();
+            let vault = load_vault(&conn).unwrap();
+            let map = vault.get_or_insert_map(TODOS_MAP);
+            assert!(map.contains_key(&vault.transact(), r#"["plan.for.card","title",true]"#));
+            let card_shard = outbox_docs(&conn)
+                .into_iter()
+                .find(|doc| doc.starts_with(crate::card_state::PREFIX))
+                .unwrap();
+            [
+                VAULT_DOC.to_owned(),
+                card_shard,
+                crate::study::DOC.to_owned(),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, doc)| RemoteEntry {
+                seq: i as i64 + 1,
+                bytes: snapshot(&conn, &doc).unwrap().unwrap(),
+                doc,
+            })
+            .collect()
+        };
+        {
+            let mut conn = b.db.lock().unwrap();
+            enable(&mut conn, "{}").unwrap();
+            apply_remote(&mut conn, &b.data_dir().join("files"), snapshots, 3).unwrap();
+            let flag: i64 = conn
+                .query_row(
+                    "select flag from card_metadata where card_id='card'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(flag, 1);
+        }
+        assert_eq!(todos(&b), vec![todo]);
+        let options: serde_json::Value =
+            serde_json::from_str(&crate::dispatch(&b, "study_options", "{}").unwrap()).unwrap();
+        assert_eq!(options["global"]["newPerDay"], 7);
+    }
+
+    #[test]
+    fn todos_merge_independent_offline_fields_in_both_orders() {
+        use serde_json::json;
+
+        let original = json!({
+            "id": "todo.with.dots", "title": "Original", "created_at": 1, "deleted": false,
+            "due_on": "2026-12-26"
+        });
+        for (left, right, expected) in [
+            (
+                json!({"title": "Renamed"}),
+                json!({"completed_at": 3}),
+                json!({"title": "Renamed", "completed_at": 3}),
+            ),
+            (
+                json!({"due_on": "2026-12-27"}),
+                json!({"module_id": "m"}),
+                json!({"due_on": "2026-12-27", "module_id": "m"}),
+            ),
+            (
+                json!({"deleted": true}),
+                json!({"title": "Edited while deleted"}),
+                json!({"deleted": true, "title": "Edited while deleted"}),
+            ),
+            (
+                json!({"due_on": null, "completed_at": null}),
+                json!({"title": "Cleared"}),
+                json!({"due_on": null, "completed_at": null, "title": "Cleared"}),
+            ),
+            (
+                json!({"future.field": {"text": "survives"}}),
+                json!({"title": "Future"}),
+                json!({"future.field": {"text": "survives"}, "title": "Future"}),
+            ),
+        ] {
+            for reverse in [false, true] {
+                let (a, b) = todo_pair();
+                let mut seq = 0;
+                let mut original = original.clone();
+                if left.get("completed_at") == Some(&serde_json::Value::Null) {
+                    original["completed_at"] = json!(2);
+                }
+                save_todo(&a, &original);
+                transfer_todos(&a, &b, &mut seq);
+                let with = |changes: &serde_json::Value| {
+                    let mut todo = original.clone();
+                    for (field, value) in changes.as_object().unwrap() {
+                        if value.is_null() {
+                            todo.as_object_mut().unwrap().remove(field);
+                        } else {
+                            todo[field] = value.clone();
+                        }
+                    }
+                    todo
+                };
+                save_todo(&a, &with(&left));
+                save_todo(&b, &with(&right));
+                merge_todos(&a, &b, reverse, &mut seq);
+                let mut merged = with(&expected);
+                assert_eq!(todos(&a), vec![merged.clone()]);
+                if merged["deleted"] == true {
+                    merged["deleted"] = json!(false);
+                    save_todo(&b, &merged);
+                    transfer_todos(&b, &a, &mut seq);
+                    assert_eq!(todos(&a), vec![merged]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn todo_same_field_converges_in_both_orders_and_accepts_a_later_write() {
+        use serde_json::json;
+
+        for reverse in [false, true] {
+            let (a, b) = todo_pair();
+            let mut seq = 0;
+            let mut todo =
+                json!({"id": "todo", "title": "Original", "created_at": 1, "deleted": false});
+            save_todo(&a, &todo);
+            transfer_todos(&a, &b, &mut seq);
+            todo["title"] = json!("Left");
+            save_todo(&a, &todo);
+            todo["title"] = json!("Right");
+            save_todo(&b, &todo);
+            merge_todos(&a, &b, reverse, &mut seq);
+            assert!(matches!(
+                todos(&a)[0]["title"].as_str(),
+                Some("Left" | "Right")
+            ));
+
+            todo["title"] = json!("After merge");
+            save_todo(&a, &todo);
+            transfer_todos(&a, &b, &mut seq);
+            assert_eq!(todos(&b), vec![todo]);
+        }
+    }
+
+    #[test]
+    fn incomplete_and_unreadable_todos_do_not_block_other_vault_data() {
+        use serde_json::json;
+
+        for reverse in [false, true] {
+            let (a, b) = todo_pair();
+            let mut seq = 0;
+            let first = json!({"id": "first", "title": "First", "created_at": 1, "deleted": false});
+            save_todo(&b, &first);
+            let inject = |fields: &[(&str, &str, &str)]| {
+                let conn = a.db.lock().unwrap();
+                let doc = load_vault(&conn).unwrap();
+                let map = doc.get_or_insert_map(TODOS_MAP);
+                let update = {
+                    let mut txn = doc.transact_mut();
+                    for &(id, field, value) in fields {
+                        map.insert(&mut txn, todo_key(id, field, false), value);
+                    }
+                    txn.encode_update_v1()
+                };
+                save_vault(&conn, &doc).unwrap();
+                push_outbox(&conn, VAULT_DOC, &update).unwrap();
+            };
+            inject(&[("second", "title", "\"Second\""), ("bad", "title", "{")]);
+            crate::create_module(&a.db, "Available".into()).unwrap();
+            merge_todos(&a, &b, reverse, &mut seq);
+            assert_eq!(todos(&b), vec![first.clone()]);
+            let conn = b.db.lock().unwrap();
+            assert!(vault_modules(&load_vault(&conn).unwrap())
+                .values()
+                .any(|module| module.name.as_deref() == Some("Available")));
+            drop(conn);
+
+            inject(&[
+                ("second", "created_at", "1"),
+                ("second", "deleted", "false"),
+            ]);
+            transfer_todos(&a, &b, &mut seq);
+            assert_eq!(
+                todos(&b),
+                vec![
+                    first,
+                    json!({"id": "second", "title": "Second", "created_at": 1, "deleted": false})
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn todo_patches_preserve_other_fields_and_skip_stale_history() {
+        use serde_json::json;
+
+        let (_a_dir, a) = todo_device();
+        let (_b_dir, b) = todo_device();
+        for core in [&a, &b] {
+            enable(&mut core.db.lock().unwrap(), "{}").unwrap();
+        }
+        let mut seq = 0;
+        let mut todo = json!({
+            "id": "todo", "title": "Original", "created_at": 1, "deleted": false,
+            "module_id": "assigned-module",
+            "source": { "type": "pdf", "document_id": "pdf", "module_id": "owner-module", "page": 2, "label": "PDF, page 2", "future_source_field": 7 },
+            "future_field": { "text": "survives" },
+        });
+        let patch = |core, change, expected| {
+            crate::dispatch(
+                core,
+                "save_todo",
+                &json!({
+                    "patch": { "id": "todo", "change": change, "expected": expected }
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        save_todo(&a, &todo);
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+
+        assert_eq!(
+            patch(
+                &a,
+                json!({"title": "Renamed in another window"}),
+                json!(null)
+            ),
+            "true"
+        );
+        assert_eq!(patch(&a, json!({"completed_at": 2}), json!(null)), "true");
+        todo["title"] = json!("Renamed in another window");
+        todo["completed_at"] = json!(2);
+        assert_eq!(todos(&a), vec![todo.clone()]);
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        assert_eq!(todos(&b), vec![todo.clone()]);
+
+        assert_eq!(
+            patch(&b, json!({"title": "Synced title"}), json!(null)),
+            "true"
+        );
+        transfer(&b.db.lock().unwrap(), &mut a.db.lock().unwrap(), &mut seq);
+        assert_eq!(
+            patch(
+                &a,
+                json!({"title": "Original"}),
+                json!({"title": "Renamed in another window"})
+            ),
+            "false"
+        );
+        assert_eq!(
+            patch(
+                &a,
+                json!({"title": "Renamed in another window"}),
+                json!({"title": "Original"})
+            ),
+            "false"
+        );
+        assert_eq!(
+            patch(
+                &a,
+                json!({"completed_at": null}),
+                json!({"completed_at": 2})
+            ),
+            "true"
+        );
+        todo["title"] = json!("Synced title");
+        todo.as_object_mut().unwrap().remove("completed_at");
+        assert_eq!(todos(&a), vec![todo.clone()]);
+        transfer_todos(&a, &b, &mut seq);
+        assert_eq!(todos(&b), vec![todo.clone()]);
+        assert_eq!(
+            patch(
+                &a,
+                json!({"completed_at": 2}),
+                json!({"completed_at": null})
+            ),
+            "true"
+        );
+        todo["completed_at"] = json!(2);
+        transfer_todos(&a, &b, &mut seq);
+        assert_eq!(todos(&b), vec![todo]);
+    }
+
+    #[test]
+    fn independently_seeded_todos_converge_and_joining_keeps_remote_edits() {
+        use serde_json::json;
+
+        for reverse in [false, true] {
+            let (_, a) = todo_device();
+            let (_, b) = todo_device();
+            let original = json!({
+                "id": "before-sync", "title": "Read chapter 3", "created_at": 1,
+                "due_on": "2026-12-26", "deleted": false
+            });
+            let mut stale = original.clone();
+            stale["module_id"] = json!("local-module");
+            save_todo(&a, &original);
+            save_todo(&b, &stale);
+            assert!(outbox(&a.db.lock().unwrap(), i64::MAX).unwrap().is_empty());
+            enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+
+            let mut edited = original.clone();
+            edited["title"] = json!("Read chapter 4");
+            edited.as_object_mut().unwrap().remove("due_on");
+            save_todo(&a, &edited);
+            enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+            let mut seq = 0;
+            merge_todos(&a, &b, reverse, &mut seq);
+            let mut expected = todos(&a)[0].clone();
+            assert!(expected["module_id"].is_null() || expected["module_id"] == "local-module");
+            expected.as_object_mut().unwrap().remove("module_id");
+            assert_eq!(expected, edited);
+        }
     }
 
     #[test]
@@ -3476,6 +4694,15 @@ mod tests {
         if kind == "markdown" {
             return text.as_bytes().to_vec();
         }
+        if kind == "handwriting" {
+            let manifest = br#"{"version":1,"layout":"whiteboard","paper":"grid","originX":0,"originY":0}"#;
+            let mut bytes = b"MNINK001".to_vec();
+            bytes.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0_u32.to_le_bytes());
+            bytes.extend_from_slice(manifest);
+            bytes.extend_from_slice(text.as_bytes());
+            return bytes;
+        }
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file(
             editable_kind(kind).unwrap().zip_entry.unwrap(),
@@ -3506,7 +4733,7 @@ mod tests {
         )
         .unwrap();
         let mut revisions = Vec::new();
-        for kind in EDITABLE_KINDS {
+        for kind in EDITABLE_KINDS.iter().filter(|kind| kind.kind != "recording") {
             let doc = crate::add_document_bytes(
                 &w.dirs[0],
                 db,
@@ -4274,13 +5501,19 @@ mod tests {
     }
 
     #[test]
-    fn identical_concurrent_word_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("docx"); }
+    fn identical_concurrent_word_saves_keep_a_durable_original_receipt() {
+        identical_concurrent_saves("docx");
+    }
 
     #[test]
-    fn identical_concurrent_latex_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("latex"); }
+    fn identical_concurrent_latex_saves_keep_a_durable_original_receipt() {
+        identical_concurrent_saves("latex");
+    }
 
     #[test]
-    fn identical_concurrent_powerpoint_saves_keep_a_durable_original_receipt() { identical_concurrent_saves("pptx"); }
+    fn identical_concurrent_powerpoint_saves_keep_a_durable_original_receipt() {
+        identical_concurrent_saves("pptx");
+    }
 
     fn identical_concurrent_saves(kind: &str) {
         let project_bytes = |text: &str| editable_bytes(kind, text);
@@ -4291,7 +5524,10 @@ mod tests {
             &dir,
             &core.db,
             Some(module),
-            format!("Essay.{}",crate::documents::editable_kind(kind).unwrap().extension),
+            format!(
+                "Essay.{}",
+                crate::documents::editable_kind(kind).unwrap().extension
+            ),
             project_bytes("base"),
         )
         .unwrap();
@@ -4342,9 +5578,29 @@ mod tests {
             crate::list_documents(&dir, &core.db, None).unwrap().len(),
             1
         );
-        let stale = crate::resolve_document_conflict(&dir,&core.db,doc.id.clone(),crate::encode_document_content(&project_bytes("base")),doc.content_id.clone()).unwrap();
-        assert_eq!(crate::read_document_content(&dir,&core.db,stale.id.clone()).unwrap().base64,crate::encode_document_content(&project_bytes("base")),"a recovery receipt must name a committed copy");
-        crate::save_document_content(&dir,&core.db,stale.id,crate::encode_document_content(&project_bytes("recovered edit")),stale.content_id).unwrap();
+        let stale = crate::resolve_document_conflict(
+            &dir,
+            &core.db,
+            doc.id.clone(),
+            crate::encode_document_content(&project_bytes("base")),
+            doc.content_id.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::read_document_content(&dir, &core.db, stale.id.clone())
+                .unwrap()
+                .base64,
+            crate::encode_document_content(&project_bytes("base")),
+            "a recovery receipt must name a committed copy"
+        );
+        crate::save_document_content(
+            &dir,
+            &core.db,
+            stale.id,
+            crate::encode_document_content(&project_bytes("recovered edit")),
+            stale.content_id,
+        )
+        .unwrap();
         drop(core);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4426,7 +5682,7 @@ mod tests {
     #[test]
     fn editable_document_mentions_do_not_transfer_only_the_original_asset_on_module_deletion() {
         use yrs::{Xml, XmlElementPrelim, XmlFragment};
-        for kind in EDITABLE_KINDS {
+        for kind in EDITABLE_KINDS.iter().filter(|kind| kind.kind != "recording") {
             let dir = std::env::temp_dir().join(format!("document-owner-{}", uuid::Uuid::new_v4()));
             let core = crate::Core::open(&dir).unwrap();
             let owner = crate::create_module(&core.db, "Owner".into()).unwrap();
@@ -4555,7 +5811,101 @@ mod tests {
     }
 
     #[test]
-    fn latex_autosaves_publish_download_conflict_cleanup_and_delete() { editable_roundtrip("latex"); }
+    fn latex_autosaves_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("latex");
+    }
+
+    #[test]
+    fn handwriting_autosaves_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("handwriting");
+    }
+
+    #[test]
+    fn invalid_handwriting_envelopes_cannot_replace_a_revision() {
+        let dir = std::env::temp_dir().join(format!("invalid-handwriting-{}", uuid::Uuid::new_v4()));
+        let core = crate::Core::open(&dir).unwrap();
+        let content = editable_bytes("handwriting", "native payload");
+        let doc = crate::add_document_bytes(
+            &dir, &core.db, None, "Sketch.memink".into(), content.clone(),
+        ).unwrap();
+        let mut invalid_lengths = content.clone();
+        invalid_lengths[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut invalid_layout = content.clone();
+        let layout = invalid_layout.windows(10).position(|window| window == b"whiteboard").unwrap();
+        invalid_layout[layout] = b'X';
+        let mut invalid_version = content.clone();
+        let version = invalid_version.windows(11).position(|window| window == b"\"version\":1").unwrap();
+        invalid_version[version + 10] = b'0';
+        for invalid in [content[..16].to_vec(), invalid_lengths, invalid_layout, invalid_version] {
+            assert_eq!(
+                crate::save_document_content(
+                    &dir, &core.db, doc.id.clone(),
+                    crate::encode_document_content(&invalid), doc.content_id.clone(),
+                ).unwrap_err(),
+                "Invalid handwriting document",
+            );
+        }
+        let stored = crate::read_document_content(&dir, &core.db, doc.id).unwrap();
+        assert_eq!(stored.base64, crate::encode_document_content(&content));
+        assert_eq!(stored.content_id, doc.content_id);
+        drop(core);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remote_handwriting_deletion_rescues_local_checkpoints_without_publishing_them() {
+        let a_dir = std::env::temp_dir().join(format!("ink-delete-a-{}", uuid::Uuid::new_v4()));
+        let b_dir = std::env::temp_dir().join(format!("ink-delete-b-{}", uuid::Uuid::new_v4()));
+        let a = crate::Core::open(&a_dir).unwrap();
+        let b = crate::Core::open(&b_dir).unwrap();
+        let module = crate::create_module(&a.db, "Ink".into()).unwrap();
+        enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+        enable(&mut b.db.lock().unwrap(), "{}").unwrap();
+        let initial = editable_bytes("handwriting", "shared sketch");
+        let doc = crate::add_document_bytes(
+            &a_dir, &a.db, Some(module.clone()), "Sketch.memink".into(), initial.clone(),
+        ).unwrap();
+        let mut seq = 0;
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        store_file(
+            &b.db.lock().unwrap(), &b_dir.join("files"), &doc.content_id, &module,
+            crate::documents::mime("handwriting"), &initial,
+        ).unwrap();
+
+        let mut base = doc.content_id.clone();
+        for step in 0..24 {
+            let ink = editable_bytes("handwriting", &format!("stroke {step}"));
+            let saved = crate::save_document_content(
+                &b_dir, &b.db, doc.id.clone(), crate::encode_document_content(&ink), base,
+            ).unwrap();
+            base = saved.content_id;
+        }
+        crate::publish_dirty_documents(&b.db).unwrap();
+        assert!(pending_uploads(&b.db.lock().unwrap()).unwrap().is_empty());
+        assert!(crate::read_document_content(&b_dir, &b.db, doc.id.clone()).unwrap().dirty);
+
+        crate::delete_document(&a_dir, &a.db, doc.id.clone()).unwrap();
+        transfer(&a.db.lock().unwrap(), &mut b.db.lock().unwrap(), &mut seq);
+        let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
+        assert_eq!(copies.len(), 1);
+        let copy = &copies[0];
+        assert_ne!(copy.id, doc.id);
+        assert_eq!(copy.kind, "handwriting");
+        let latest = crate::encode_document_content(&editable_bytes("handwriting", "stroke 23"));
+        assert_eq!(crate::read_document_content(&b_dir, &b.db, copy.id.clone()).unwrap().base64, latest);
+
+        // An editor that stayed open can follow the preserved copy on Retry.
+        assert_eq!(
+            crate::publish_document(&b_dir, &b.db, doc.id.clone(), Some(base.clone())).unwrap_err(),
+            crate::documents::STALE_DOCUMENT_CONTENT,
+        );
+        let retry = crate::resolve_document_conflict(&b_dir, &b.db, doc.id, latest, base).unwrap();
+        assert_eq!(retry.id, copy.id);
+        drop(a);
+        drop(b);
+        std::fs::remove_dir_all(a_dir).unwrap();
+        std::fs::remove_dir_all(b_dir).unwrap();
+    }
 
     #[test]
     fn markdown_autosaves_publish_download_conflict_cleanup_and_delete() {
@@ -4656,13 +6006,40 @@ mod tests {
             assert!(string_entries(&vault, DOCUMENTS_MAP).is_empty());
             // Released readers only touch known roots; checkpointing must retain this kind.
             let legacy = Doc::new();
-            legacy.transact_mut().apply_update(Update::decode_v1(&vault.transact().encode_state_as_update_v1(&StateVector::default())).unwrap()).unwrap();
-            legacy.get_or_insert_map(MODULES_MAP).insert(&mut legacy.transact_mut(), "legacy-name", "Legacy edit");
+            legacy
+                .transact_mut()
+                .apply_update(
+                    Update::decode_v1(
+                        &vault
+                            .transact()
+                            .encode_state_as_update_v1(&StateVector::default()),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            legacy.get_or_insert_map(MODULES_MAP).insert(
+                &mut legacy.transact_mut(),
+                "legacy-name",
+                "Legacy edit",
+            );
             let restored = Doc::new();
-            restored.transact_mut().apply_update(Update::decode_v1(&legacy.transact().encode_state_as_update_v1(&StateVector::default())).unwrap()).unwrap();
+            restored
+                .transact_mut()
+                .apply_update(
+                    Update::decode_v1(
+                        &legacy
+                            .transact()
+                            .encode_state_as_update_v1(&StateVector::default()),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
             let own_map = editable_kind(kind).unwrap().vault_map;
-            assert_eq!(string_entries(&restored, own_map), string_entries(&vault, own_map));
-            for entry in EDITABLE_KINDS {
+            assert_eq!(
+                string_entries(&restored, own_map),
+                string_entries(&vault, own_map)
+            );
+            for entry in EDITABLE_KINDS.iter().filter(|entry| entry.kind != "recording") {
                 assert_eq!(
                     string_entries(&vault, entry.vault_map).len(),
                     usize::from(entry.kind == kind)
@@ -4760,13 +6137,8 @@ mod tests {
         assert_eq!(missing[0].file_id, edited.content_id);
         assert_eq!(missing[0].file_type, mime(kind));
         assert_eq!(
-            publish_document(
-                &b_dir,
-                &b.db,
-                doc.id.clone(),
-                Some(two.content_id.clone()),
-            )
-            .unwrap_err(),
+            publish_document(&b_dir, &b.db, doc.id.clone(), Some(two.content_id.clone()),)
+                .unwrap_err(),
             STALE_DOCUMENT_CONTENT,
             "a stale {kind} editor cannot confirm publication of a remote revision"
         );

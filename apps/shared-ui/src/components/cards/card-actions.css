@@ -1,0 +1,7 @@
+.card-flag[data-flag="1"] { color: light-dark(#b62836, #fa7780); }
+.card-flag[data-flag="2"] { color: light-dark(#99510a, #f8ac5b); }
+.card-flag[data-flag="3"] { color: light-dark(#237540, #79d497); }
+.card-flag[data-flag="4"] { color: light-dark(#265db2, #86b2ff); }
+.card-flag[data-flag="5"] { color: light-dark(#ab3675, #ef93c4); }
+.card-flag[data-flag="6"] { color: light-dark(#047478, #68d0d1); }
+.card-flag[data-flag="7"] { color: light-dark(#713ca9, #ca9af5); }

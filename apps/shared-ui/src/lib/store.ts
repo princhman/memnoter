@@ -31,6 +31,9 @@ type appState = {
   // Review shows a card due soon when none is due yet, as Anki does.
   learnAhead: boolean;
   skipCardsCreatedToday: boolean;
+  autoplayAudio: boolean;
+  // Review asks for basic and cloze answers to be typed, as Anki can.
+  typeAnswer: boolean;
   // List foldable block titles under their heading in the outline popup.
   foldableBlocksInOutline: boolean;
   sidebarSections: boolean;
@@ -48,7 +51,7 @@ const RECENT_LIMIT = 20;
 const STORAGE_KEY = "app-state";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -60,6 +63,8 @@ const defaultState: appState = {
   recentModuleIds: [],
   learnAhead: false,
   skipCardsCreatedToday: false,
+  autoplayAudio: true,
+  typeAnswer: false,
   foldableBlocksInOutline: false,
   sidebarSections: false,
   moduleNavigation: {},
@@ -243,6 +248,14 @@ export function setSwipeToNavigate(enabled: boolean) {
 
 export function setAutoCorrectPastedImages(autoCorrectPastedImages: boolean) {
   appStore.setState(state => ({ ...state, autoCorrectPastedImages }));
+}
+
+export function setAutoplayAudio(autoplayAudio: boolean) {
+  setPreference("autoplayAudio", autoplayAudio);
+}
+
+export function setTypeAnswer(typeAnswer: boolean) {
+  setPreference("typeAnswer", typeAnswer);
 }
 
 export function setLearnAhead(learnAhead: boolean) {

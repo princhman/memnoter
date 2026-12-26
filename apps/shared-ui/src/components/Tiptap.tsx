@@ -44,6 +44,8 @@ import { noteExtensions, type ImageTransfer } from "@/lib/editor-schema";
 import { appStore, moduleNavigationPreference } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
+import { editFromCardDot } from "@/lib/card-dot-actions";
+import { requestSectionReview } from "@/lib/review-resume";
 import { useCardReveal } from "@/lib/card-reveal";
 import {
   TableOfContents,
@@ -73,11 +75,13 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     catch (error) { setDrawingError(error instanceof Error ? error.message : String(error)); }
   }, [moduleId]);
 
-  const insertOptions = useMemo(() => ({
+  const insertOptions = useMemo<InsertCommandOptions>(() => ({
     insertImages,
+    insertAudio: (editor, files, position) => { void insertImages(editor, files, position, undefined, true); },
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
     notesShortcuts: true,
-  }), [insertImages, launchDrawing]);
+    reviewSection: host.isNative ? undefined : (section, heading) => requestSectionReview(moduleId, section, heading),
+  }), [insertImages, launchDrawing, host.isNative, moduleId]);
 
   const editor = useNoteEditor({
     yDoc, element, isSuccess, beside, sidebarSectionsEnabled, withCardTransfers, tocStore, insertOptions, insertImages,
@@ -107,7 +111,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   useSearchIndexing(editor, moduleId, isSuccess && !newerVersion);
 
   useCardSync(editor, moduleId, isSuccess && !newerVersion);
-  useCardSchedules(editor, moduleId, isSuccess);
+  useCardSchedules(editor, moduleId, isSuccess, editFromCardDot);
   useCardReveal(editor, moduleId, isSuccess);
 
   // pass editor into the context
@@ -319,7 +323,8 @@ export function DesktopNoteEditor({ editor, tocStore, outlineKey, numbered, mark
   markdown?: boolean;
   wrapContent?: (content: ReactNode) => ReactNode;
 }) {
-  const content = <EditorContent editor={editor} className="relative" />;
+  // An empty note says how to start; see `.note-start-hint`.
+  const content = <EditorContent editor={editor} className={markdown ? "relative" : "note-start-hint relative"} />;
   return <>
     {wrapContent ? wrapContent(content) : content}
     <TextBubbleMenu editor={editor} notesShortcuts flashcards={!markdown} />

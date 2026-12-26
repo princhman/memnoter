@@ -418,7 +418,12 @@ fn synced_module_with_files_deletes_after_upgrading_a_version_6_database() {
         )
         .unwrap();
     let upgraded = Core::open(&f.dir).unwrap();
-    dispatch(&upgraded, "delete_module", &json!({"moduleId":module}).to_string()).unwrap();
+    dispatch(
+        &upgraded,
+        "delete_module",
+        &json!({"moduleId":module}).to_string(),
+    )
+    .unwrap();
     assert_eq!(dispatch(&upgraded, "modules", "{}").unwrap(), "[]");
 }
 
@@ -599,7 +604,8 @@ fn drawing_source_and_preview_survive_a_second_device_edit_and_restart() {
     }
     // The core transports opaque source data; actual PencilKit decoding belongs
     // to the native managed-source test, and schema retention to the web test.
-    let source_bytes = include_bytes!("../../../apps/ios/Tests/Fixtures/portable-drawing.json").to_vec();
+    let source_bytes =
+        include_bytes!("../../../apps/ios/Tests/Fixtures/portable-drawing.json").to_vec();
     let source = ipad.call("save_file", json!({"moduleId":module,"bytes":source_bytes,"mimeType":"application/vnd.memnoter.drawing+json"}));
     let preview = ipad.call(
         "save_file",
@@ -677,13 +683,32 @@ fn drawing_source_and_preview_survive_a_second_device_edit_and_restart() {
     .unwrap();
     assert_eq!(bytes["bytes"], json!(source_bytes));
     let backup = desktop.call("backup_now", json!({}));
-    let backup_path = desktop.dir.join("backups").join(backup["id"].as_str().unwrap());
-    assert_eq!(std::fs::read(backup_path.join("files").join(source["id"].as_str().unwrap())).unwrap(), source_bytes);
+    let backup_path = desktop
+        .dir
+        .join("backups")
+        .join(backup["id"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read(
+            backup_path
+                .join("files")
+                .join(source["id"].as_str().unwrap())
+        )
+        .unwrap(),
+        source_bytes
+    );
     desktop.call("restore_backup", json!({"id":backup["id"]}));
-    assert_eq!(desktop.call("read_file", json!({"moduleId":module,"fileId":source["id"]}))["bytes"], json!(source_bytes));
+    assert_eq!(
+        desktop.call(
+            "read_file",
+            json!({"moduleId":module,"fileId":source["id"]})
+        )["bytes"],
+        json!(source_bytes)
+    );
     let restored = reopen_note(&desktop, &module);
     let restored_root = restored.get_or_insert_xml_fragment("default");
-    assert!(restored_root.get_string(&restored.transact()).contains(source["id"].as_str().unwrap()));
+    assert!(restored_root
+        .get_string(&restored.transact())
+        .contains(source["id"].as_str().unwrap()));
 }
 
 #[test]
@@ -721,11 +746,17 @@ fn document_commands_keep_typed_frontend_payloads_and_local_availability() {
 fn transfer_vault(sender: &Fixture, receiver: &Fixture, seq: i32) {
     let sender_gen = sender.call("sync_status", json!({}))["generation"].clone();
     let receiver_gen = receiver.call("sync_status", json!({}))["generation"].clone();
-    let vault = sender.call("sync_snapshot", json!({"doc":"vault","generation":sender_gen}));
-    receiver.call("sync_apply", json!({
-        "entries":[{"doc":"vault","bytes":vault,"seq":seq}],
-        "cursor":seq,"generation":receiver_gen
-    }));
+    let vault = sender.call(
+        "sync_snapshot",
+        json!({"doc":"vault","generation":sender_gen}),
+    );
+    receiver.call(
+        "sync_apply",
+        json!({
+            "entries":[{"doc":"vault","bytes":vault,"seq":seq}],
+            "cursor":seq,"generation":receiver_gen
+        }),
+    );
 }
 
 #[test]
@@ -735,18 +766,30 @@ fn file_order_survives_restart_and_syncs_in_both_directions() {
     let module = source.call("create_module", json!({"name":"Algebra"}));
     let other = source.call("create_module", json!({"name":"Geometry"}));
     let add = |module: &Value, name: &str| {
-        source.call("add_document_bytes", json!({
-            "moduleId":module, "name":name, "bytes":b"%PDF-"
-        }))["id"].clone()
+        source.call(
+            "add_document_bytes",
+            json!({
+                "moduleId":module, "name":name, "bytes":b"%PDF-"
+            }),
+        )["id"]
+            .clone()
     };
     let first = add(&module, "First.pdf");
     let second = add(&other, "Second.pdf");
     let third = add(&module, "Third.pdf");
     let move_file = |fixture: &Fixture, id: &Value, target_id: &Value, after: bool| {
-        fixture.call("move_document", json!({"id":id,"targetId":target_id,"after":after}));
+        fixture.call(
+            "move_document",
+            json!({"id":id,"targetId":target_id,"after":after}),
+        );
     };
     let ids = |documents: Value| -> Vec<Value> {
-        documents.as_array().unwrap().iter().map(|doc| doc["id"].clone()).collect()
+        documents
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|doc| doc["id"].clone())
+            .collect()
     };
     move_file(&source, &third, &first, false);
     let reopened = Core::open(&source.dir).unwrap();
@@ -760,7 +803,10 @@ fn file_order_survives_restart_and_syncs_in_both_directions() {
     source.call("sync_enable", json!({"account":"{}"}));
     target.call("sync_enable", json!({"account":"{}"}));
     let generation = source.call("sync_status", json!({}))["generation"].clone();
-    source.call("sync_outbox", json!({"limitBytes":1048576,"generation":generation}));
+    source.call(
+        "sync_outbox",
+        json!({"limitBytes":1048576,"generation":generation}),
+    );
     transfer_vault(&source, &target, 1);
     assert_eq!(list(&target), [&third, &first, &second].map(Clone::clone));
     assert_eq!(
@@ -785,9 +831,13 @@ fn enabling_sync_keeps_the_vaults_newer_file_order() {
     let b = Fixture::new();
     let module = a.call("create_module", json!({"name":"PDFs"}));
     let add = |name: &str| {
-        a.call("add_document_bytes", json!({
-            "moduleId":module, "name":name, "bytes":b"%PDF-"
-        }))["id"].clone()
+        a.call(
+            "add_document_bytes",
+            json!({
+                "moduleId":module, "name":name, "bytes":b"%PDF-"
+            }),
+        )["id"]
+            .clone()
     };
     let first = add("First.pdf");
     let second = add("Second.pdf");
@@ -795,13 +845,22 @@ fn enabling_sync_keeps_the_vaults_newer_file_order() {
     b.call("sync_enable", json!({"account":"{}"}));
     transfer_vault(&a, &b, 1);
     b.call("sync_disable", json!({}));
-    b.call("move_document", json!({"id":second,"targetId":first,"after":false}));
-    a.call("move_document", json!({"id":first,"targetId":second,"after":false}));
+    b.call(
+        "move_document",
+        json!({"id":second,"targetId":first,"after":false}),
+    );
+    a.call(
+        "move_document",
+        json!({"id":first,"targetId":second,"after":false}),
+    );
 
     b.call("sync_enable", json!({"account":"{}"}));
     transfer_vault(&a, &b, 2);
     let generation = b.call("sync_status", json!({}))["generation"].clone();
-    let entries = b.call("sync_outbox", json!({"limitBytes":1048576,"generation":generation}));
+    let entries = b.call(
+        "sync_outbox",
+        json!({"limitBytes":1048576,"generation":generation}),
+    );
     let upload = Doc::new();
     let order = upload.get_or_insert_map("document-order");
     for entry in entries
@@ -823,7 +882,10 @@ fn enabling_sync_keeps_the_vaults_newer_file_order() {
     transfer_vault(&b, &a, 3);
     for device in [&a, &b] {
         let documents = device.call("list_documents", json!({}));
-        assert_eq!([&documents[0]["id"], &documents[1]["id"]], [&first, &second]);
+        assert_eq!(
+            [&documents[0]["id"], &documents[1]["id"]],
+            [&first, &second]
+        );
     }
 }
 
@@ -832,18 +894,24 @@ fn deleted_pdf_is_removed_from_arrival_order_on_both_devices() {
     let a = Fixture::new();
     let b = Fixture::new();
     let module = a.call("create_module", json!({"name":"PDFs"}));
-    let id = a.call("add_document_bytes", json!({
-        "moduleId":module, "name":"First.pdf", "bytes":b"%PDF-"
-    }))["id"].clone();
+    let id = a.call(
+        "add_document_bytes",
+        json!({
+            "moduleId":module, "name":"First.pdf", "bytes":b"%PDF-"
+        }),
+    )["id"]
+        .clone();
     a.call("sync_enable", json!({"account":"{}"}));
     b.call("sync_enable", json!({"account":"{}"}));
     transfer_vault(&a, &b, 1);
     let arrivals = |device: &Fixture| -> Value {
         let data: String = rusqlite::Connection::open(device.dir.join("main.db"))
             .unwrap()
-            .query_row("select arrivals from document_order where id = 1", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "select arrivals from document_order where id = 1",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         serde_json::from_str(&data).unwrap()
     };
@@ -860,9 +928,13 @@ fn synced_pdf_from_an_earlier_clock_appends_to_local_arrival_order() {
     let b = Fixture::new();
     let module = a.call("create_module", json!({"name":"PDFs"}));
     let add = |fixture: &Fixture, name: &str| {
-        fixture.call("add_document_bytes", json!({
-            "moduleId":module, "name":name, "bytes":b"%PDF-"
-        }))["id"].clone()
+        fixture.call(
+            "add_document_bytes",
+            json!({
+                "moduleId":module, "name":name, "bytes":b"%PDF-"
+            }),
+        )["id"]
+            .clone()
     };
     a.call("sync_enable", json!({"account":"{}"}));
     b.call("sync_enable", json!({"account":"{}"}));
@@ -872,13 +944,24 @@ fn synced_pdf_from_an_earlier_clock_appends_to_local_arrival_order() {
     // Advance A's import clock without changing the machine clock for both cores.
     rusqlite::Connection::open(a.dir.join("main.db"))
         .unwrap()
-        .execute("update documents set created_at = created_at + 86400000", [])
+        .execute(
+            "update documents set created_at = created_at + 86400000",
+            [],
+        )
         .unwrap();
-    a.call("rename_document", json!({"id":existing,"name":"Existing renamed.pdf"}));
+    a.call(
+        "rename_document",
+        json!({"id":existing,"name":"Existing renamed.pdf"}),
+    );
     let new = add(&b, "New.pdf");
     let list = |fixture: &Fixture| -> Vec<Value> {
-        fixture.call("list_documents", json!({})).as_array().unwrap()
-            .iter().map(|doc| doc["id"].clone()).collect()
+        fixture
+            .call("list_documents", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|doc| doc["id"].clone())
+            .collect()
     };
     transfer_vault(&b, &a, 2);
     assert_eq!(list(&a), [&existing, &new].map(Clone::clone));
@@ -894,31 +977,49 @@ fn receiving_an_import_before_its_reorder_does_not_publish_an_order() {
     let b = Fixture::new();
     let module = a.call("create_module", json!({"name":"PDFs"}));
     let add = |name: &str| {
-        a.call("add_document_bytes", json!({
-            "moduleId":module, "name":name, "bytes":b"%PDF-"
-        }))["id"].clone()
+        a.call(
+            "add_document_bytes",
+            json!({
+                "moduleId":module, "name":name, "bytes":b"%PDF-"
+            }),
+        )["id"]
+            .clone()
     };
     let existing = add("Existing.pdf");
     a.call("sync_enable", json!({"account":"{}"}));
     b.call("sync_enable", json!({"account":"{}"}));
     let generation = b.call("sync_status", json!({}))["generation"].clone();
     transfer_vault(&a, &b, 1);
-    let outbox = || b.call("sync_outbox", json!({"limitBytes":1048576,"generation":generation}));
+    let outbox = || {
+        b.call(
+            "sync_outbox",
+            json!({"limitBytes":1048576,"generation":generation}),
+        )
+    };
     let before_import = outbox();
 
     let new = add("New.pdf");
     transfer_vault(&a, &b, 2);
     let after_import = outbox();
-    a.call("move_document", json!({"id":new,"targetId":existing,"after":false}));
+    a.call(
+        "move_document",
+        json!({"id":new,"targetId":existing,"after":false}),
+    );
     transfer_vault(&a, &b, 3);
     transfer_vault(&b, &a, 4);
     transfer_vault(&a, &b, 5);
 
-    assert_eq!(after_import.as_array().unwrap().len(), before_import.as_array().unwrap().len(),
-        "receiving a PDF must not queue an order update");
+    assert_eq!(
+        after_import.as_array().unwrap().len(),
+        before_import.as_array().unwrap().len(),
+        "receiving a PDF must not queue an order update"
+    );
     for device in [&a, &b] {
         let documents = device.call("list_documents", json!({}));
-        assert_eq!([&documents[0]["id"], &documents[1]["id"]], [&new, &existing]);
+        assert_eq!(
+            [&documents[0]["id"], &documents[1]["id"]],
+            [&new, &existing]
+        );
     }
 }
 
@@ -1048,9 +1149,129 @@ fn home_counts_reviews_by_local_day() {
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert_ne!(rows[0]["day"], rows[1]["day"]);
-    assert!(rows.iter().all(|row| row["moduleId"] == id && row["reviews"] == 1));
+    assert!(rows
+        .iter()
+        .all(|row| row["moduleId"] == id && row["reviews"] == 1));
     f.call("sync_cards", json!({"moduleId":id,"cards":[]}));
     assert_eq!(f.call("home_activity", json!({})), json!(rows));
     f.call("delete_module", json!({"moduleId":id}));
     assert_eq!(f.call("home_activity", json!({})), json!([]));
+}
+
+#[test]
+fn inline_audio_keeps_its_file_and_review_history_even_if_a_legacy_index_hides_it() {
+    use yrs::{ReadTxn, Transact, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+
+    let f = Fixture::new();
+    let module = f.call("create_module", json!({"name":"Listening"}));
+    let mime = "image/x-memnoter-audio+mpeg";
+    let bytes = json!([73, 68, 51, 0, 127, 255]);
+    let file = f.call(
+        "save_file",
+        json!({"moduleId":module,"bytes":bytes,"mimeType":mime}),
+    );
+    let alt = "memnoter-audio:mpeg:listen.mp3";
+    let doc = yrs::Doc::new();
+    let root = doc.get_or_insert_xml_fragment("default");
+    let mut txn = doc.transact_mut();
+    let paragraph = root.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+    let audio = paragraph.push_back(&mut txn, XmlElementPrelim::empty("inlineImage"));
+    audio.insert_attribute(&mut txn, "fileId", file["id"].as_str().unwrap());
+    audio.insert_attribute(&mut txn, "alt", alt);
+    paragraph.push_back(&mut txn, XmlTextPrelim::new("\u{2063} :: Listen"));
+    let initial = txn.encode_state_as_update_v1(&yrs::StateVector::default());
+    drop(txn);
+    let update = f.call("add_update", json!({"moduleId":module,"bytes":initial}));
+    let lookup = json!({"moduleId":module,"fileId":file["id"]});
+
+    let card = json!({"id":"listening-card","kind":"basic",
+        "front":[{"type":"image","fileId":file["id"],"alt":alt}],
+        "back":[{"type":"text","text":"Listen"}]});
+    let index = || f.call("sync_cards", json!({"moduleId":module,"cards":[card]}));
+    index();
+    assert_eq!(
+        f.call("import_card_history", json!({"histories":[{"card_id":"listening-card","fsrs_model":"fsrs-7",
+            "card":{"dueAt":5000,"stability":4.0,"stabilityFast":0.0,"difficulty":5.0,"scheduledDays":4.0,
+                    "learningStep":0,"state":2,"scheduleStatus":"review","lastReviewAt":100,"reps":2,"lapses":0},
+            "logs":[{"dueAt":10,"stability":0.0,"stabilityFast":0.0,"difficulty":0.0,"scheduledDays":0.0,
+                    "learningStep":0,"state":0,"scheduleStatus":"new","lastReviewAt":null,
+                    "rating":3,"reviewTime":100,"durationMs":420,"fsrsModel":"fsrs-7"}]}]})),
+        json!([])
+    );
+    let due = || f.call("due_cards", json!({"moduleId":module,"now":i64::MAX - 1}));
+    let before = due();
+    assert_eq!(before[0]["reps"], 2);
+    assert_eq!(before[0]["dueAt"], 5000);
+
+    // A release that misses both the inline node and its fallback can hide
+    // the card when the note is indexed. Its review state must still survive.
+    f.call("sync_cards", json!({"moduleId":module,"cards":[]}));
+    assert_eq!(due(), json!([]));
+    let content = f.call("get_content", json!({"moduleId":module}));
+    f.call(
+        "cleanup_files",
+        json!({"moduleId":module,"fileIds":[],
+        "expectedState":content["state"],"expectedUpdateId":update["id"]}),
+    );
+    assert_eq!(
+        f.call("read_file", lookup.clone()),
+        json!({"bytes":bytes,"file_type":mime})
+    );
+    assert_eq!(
+        memnoter_core::markdown_backup::image_types(&f.core.db).unwrap()
+            [file["id"].as_str().unwrap()],
+        mime
+    );
+
+    let backup = f.call("backup_now", json!({}));
+    f.call("delete_module", json!({"moduleId":module}));
+    f.call("restore_backup", json!({"id":backup["id"]}));
+    assert_eq!(
+        f.call("read_file", lookup),
+        json!({"bytes":bytes,"file_type":mime})
+    );
+    index();
+    assert_eq!(due(), before);
+}
+
+#[test]
+fn native_editors_read_and_save_document_files_by_path() {
+    let f = Fixture::new();
+    let ink = |payload: &str| {
+        let manifest = br#"{"version":1,"layout":"whiteboard","paper":"blank","originX":0,"originY":0}"#;
+        let mut bytes = b"MNINK001".to_vec();
+        bytes.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(manifest);
+        bytes.extend_from_slice(payload.as_bytes());
+        bytes
+    };
+    let source = f.dir.join("upload");
+    let stored = |id: &Value| {
+        let file = f.call("document_content_file", json!({"id":id}));
+        (file["contentId"].clone(), std::fs::read(file["path"].as_str().unwrap()).unwrap())
+    };
+    let doc = f.call(
+        "add_document_bytes",
+        json!({"moduleId":null,"name":"Sketch.memink","bytes":ink("first")}),
+    );
+    assert_eq!(stored(&doc["id"]), (doc["contentId"].clone(), ink("first")));
+
+    std::fs::write(&source, ink("second")).unwrap();
+    let save = |expected: &Value, resolve: bool| {
+        let args = json!({"id":doc["id"],"path":source,"expectedContentId":expected,"resolveConflict":resolve});
+        dispatch(&f.core, "save_document_file", &args.to_string())
+    };
+    let saved: Value = serde_json::from_str(&save(&doc["contentId"], false).unwrap()).unwrap();
+    assert_eq!(saved["id"], doc["id"]);
+    assert_eq!(stored(&doc["id"]), (saved["contentId"].clone(), ink("second")));
+
+    // A stale receipt is refused until the editor asks for a conflicted copy.
+    std::fs::write(&source, ink("third")).unwrap();
+    let stale = save(&doc["contentId"], false);
+    assert!(matches!(stale, Err(CoreError::Storage(message)) if message == "STALE_DOCUMENT_CONTENT"));
+    let copy: Value = serde_json::from_str(&save(&doc["contentId"], true).unwrap()).unwrap();
+    assert_ne!(copy["id"], doc["id"]);
+    assert_eq!(stored(&copy["id"]).1, ink("third"));
+    assert_eq!(stored(&doc["id"]).1, ink("second"));
 }

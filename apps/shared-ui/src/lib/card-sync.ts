@@ -11,11 +11,14 @@ import { startOfDay, endOfDay, subscribeDay } from "@/lib/day-clock";
 import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { Editor } from "@tiptap/react";
 import { call as invoke } from "./backend.ts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { blockIdOf } from "@/lib/cards";
 import { readCardSnapshot } from "./card-snapshot";
-import type { CardSchedule } from "@/lib/flashcards";
+import type { CardSchedule, EditCards } from "@/lib/flashcards";
 
+import { dueCountsKey } from "./card-events";
+import { studyDay } from "./card-state";
+import type { Activity } from "./home-activity";
 import { isStaleNote } from "./stale-note";
 import { appStore } from "./store.ts";
 import { useSelector } from "@tanstack/react-store";
@@ -30,10 +33,14 @@ const refreshStoredNote = async (moduleId: string, permit?: WritePermit) =>
   (await import("@/lib/note-index")).refreshDerived(moduleId, permit);
 registerFlusher("cards", flushCardSyncs);
 
-export const dueCountsKey = ["cards", "due-counts"];
+export { dueCountsKey };
 const currentDay = () => startOfDay(Date.now());
 const noDay = () => null;
 const subscribeNoDay = () => () => {};
+
+export function createdAtCutoff() {
+  return appStore.state.skipCardsCreatedToday ? currentDay() : null;
+}
 
 export function useCreatedAtCutoff() {
   const enabled = useSelector(appStore, (state) => state.skipCardsCreatedToday);
@@ -179,7 +186,7 @@ function scheduleReader(moduleId: string) {
 // When the module's cards are due and were last reviewed, shown beside each
 // card in the editor. Under the due counts' key, so every change that
 // refreshes the counts (syncs, grades, deletions) refreshes these too.
-export function useCardSchedules(editor: Editor | null, moduleId: string, ready: boolean) {
+export function useCardSchedules(editor: Editor | null, moduleId: string, ready: boolean, edit?: EditCards) {
   const cutoff = useCreatedAtCutoff();
   const { data, dataUpdatedAt } = useQuery({
     queryKey: [...dueCountsKey, "schedules", moduleId],
@@ -194,8 +201,8 @@ export function useCardSchedules(editor: Editor | null, moduleId: string, ready:
     // As of the fetch, which repeats every minute.
     editor.commands.setCardSchedules(data.map((card) =>
       cutoff !== null && card.state === 0 && card.lastReviewAt === null && card.createdAt >= cutoff
-        ? { ...card, dueAt: Math.max(card.dueAt, endOfDay(Date.now())) } : card), dataUpdatedAt);
-  }, [editor, data, dataUpdatedAt, cutoff]);
+        ? { ...card, dueAt: Math.max(card.dueAt, endOfDay(Date.now())) } : card), dataUpdatedAt, edit);
+  }, [editor, data, dataUpdatedAt, cutoff, edit]);
 }
 
 // Cards due now, split like Anki: never reviewed, in (re)learning steps, and
@@ -208,42 +215,71 @@ const none = (): Required<CardCounts> => ({
   new: 0, learning: 0, review: 0, laterToday: { new: 0, learning: 0, review: 0 },
 });
 
-export function useDueCounts() {
-  const cutoff = useCreatedAtCutoff();
-  const { data } = useQuery({
+export type DailyLimit = { new: number; review: number };
+type DueCountRow = Split & {
+  moduleId: string; count: number; laterNew: number; laterLearning: number; laterReview: number;
+  dailyLimit?: DailyLimit;
+};
+const splitCount = (row: DueCountRow): Required<CardCounts> => ({
+  new: row.new,
+  learning: row.learning,
+  review: row.review,
+  laterToday: { new: row.laterNew, learning: row.laterLearning, review: row.laterReview },
+});
+
+export const reviewActivityQuery = queryOptions({
+  queryKey: [...dueCountsKey, "review-activity"],
+  queryFn: () => invoke<Activity[]>("home_activity"),
+  staleTime: DUE_REFRESH_MS,
+  refetchInterval: DUE_REFRESH_MS,
+});
+
+export function dueCountsQuery(cutoff: number | null) {
+  return queryOptions({
     queryKey: [...dueCountsKey, cutoff],
-    placeholderData: (previous) => previous,
-    queryFn: () => {
+    placeholderData: previous => previous,
+    queryFn: async () => {
       const now = Date.now();
-      return invoke<({ moduleId: string; count: number; laterNew: number;
-        laterLearning: number; laterReview: number } & Split)[]>(
-        "due_counts",
-        { now, dayEnd: endOfDay(now), createdAtCutoff: cutoff },
-      );
+      const [rows, day] = await Promise.all([
+        invoke<(DueCountRow & { all?: DueCountRow })[]>("due_counts", { now, dayEnd: endOfDay(now), createdAtCutoff: cutoff }),
+        studyDay(now).catch(() => undefined),
+      ]);
+      return { rows, end: day?.end ?? endOfDay(now), studyDate: day?.label };
     },
-    // Cards fall due as time passes, not only after edits.
-    refetchInterval: DUE_REFRESH_MS,
+    refetchInterval: query => {
+      const end = query.state.data?.end;
+      return end ? Math.min(DUE_REFRESH_MS, Math.max(50, end - Date.now() + 50)) : DUE_REFRESH_MS;
+    },
   });
-  const byModule = new Map<string, Required<CardCounts>>(
-    data?.map((row) => [
-      row.moduleId,
-      {
-        new: row.new,
-        learning: row.learning,
-        review: row.review,
-        laterToday: { new: row.laterNew, learning: row.laterLearning, review: row.laterReview },
-      },
-    ]),
-  );
+}
+
+export function useDueCounts(enabled = true) {
+  const cutoff = useCreatedAtCutoff();
+  const { data, isPending, isError, refetch } = useQuery({ ...dueCountsQuery(cutoff), enabled });
+  const rows = data?.rows ?? [];
+  const byModule = new Map(rows.map(row => [row.moduleId, row]));
   const total = none();
-  for (const counts of byModule.values()) {
+  const limited = { new: 0, review: 0 };
+  for (const row of rows) {
+    const scoped = row.all ?? row;
+    const counts = splitCount(scoped);
     for (const key of ["new", "learning", "review"] as const) {
       total[key] += counts[key];
       total.laterToday[key] += counts.laterToday[key];
     }
+    limited.new += scoped.dailyLimit?.new ?? 0;
+    limited.review += scoped.dailyLimit?.review ?? 0;
   }
   return {
     total,
-    forModule: (moduleId: string) => byModule.get(moduleId) ?? none(),
+    isPending,
+    isError,
+    refetch,
+    studyDate: data?.studyDate,
+    forModule: (moduleId: string) => {
+      const row = byModule.get(moduleId);
+      return row ? splitCount(row) : none();
+    },
+    limitFor: (moduleId?: string) => moduleId ? byModule.get(moduleId)?.dailyLimit : limited,
   };
 }

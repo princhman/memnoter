@@ -1,10 +1,11 @@
 import { DocumentIcon, documentKinds, documentDownloadName } from "@/lib/document-kinds";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Ellipsis, FolderInput, FolderOpen, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
+import { Copy, Ellipsis, FolderInput, FolderOpen, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { deleteDocument, renameDocument, revealDocument, revealDocumentLabel, type DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
+import { canRecordLectures, copyRecording } from "@/lib/lecture";
 import { isNativeHost, isTauri } from "@/lib/backend";
 import { documentsKey } from "@/lib/use-documents";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "./ui/context-menu";
@@ -95,6 +96,7 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
         <Item disabled={!doc.available} onClick={() => {
           void revealDocument(doc.id).catch(error => toast.error(String(error instanceof Error ? error.message : error)));
         }}><FolderOpen />{revealDocumentLabel}</Item>
+        {doc.kind === "recording" && canRecordLectures() && <Item onClick={() => copyRecording(doc)}><Copy />Copy</Item>}
         <Separator />
       </>}
       <Item onClick={() => setAction("rename")}><Pencil />Rename</Item>
@@ -109,7 +111,7 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
           <DialogDescription>“{doc.name}” will be removed from every device. This cannot be undone.</DialogDescription>
         </DialogHeader>
         {mutation.error && <p role="alert" className="py-2 text-sm text-destructive">{mutation.error.message}</p>}
-        <DialogFooter><DialogClose render={<Button variant="outline" disabled={mutation.isPending}>Cancel</Button>} /><Button type="submit" variant="destructive" disabled={mutation.isPending}>{mutation.isPending ? "Deleting…" : documentKinds[doc.kind].editable ? "Delete document" : "Delete PDF"}</Button></DialogFooter>
+        <DialogFooter><DialogClose render={<Button variant="outline" disabled={mutation.isPending}>Cancel</Button>} /><Button type="submit" variant="destructive" disabled={mutation.isPending}>{mutation.isPending ? "Deleting…" : doc.kind === "pdf" ? "Delete PDF" : "Delete document"}</Button></DialogFooter>
       </form>
     </DialogContent></Dialog>
   </>;

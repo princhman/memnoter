@@ -1,8 +1,9 @@
+import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
-import { settingsCopy, type SettingCopy } from "@/components/settings/settings-copy";
+import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
@@ -14,10 +15,14 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
+import LectureSection from "@/components/settings/lecture-section";
+import { canRecordLectures } from "@/lib/lecture";
 import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
 import { IS_MAC } from "@/lib/platform";
 import { toast } from "sonner";
 import SyncSection from "@/components/settings/sync-section";
+import { IMPORT_ANKI_EVENT, requestApp } from "@/lib/app-events";
+import { requestCardExport } from "@/lib/card-export";
 
 export const Route = createFileRoute("/settings")({
   component: Settings,
@@ -28,6 +33,8 @@ const settingsSections = [
   { id: "navigation", label: "Navigation" },
   { id: "editor", label: "Editor" },
   { id: "review", label: "Review" },
+  { id: "agents", label: "Agents" },
+  { id: "import-export", label: "Import and export" },
   { id: "about", label: "About" },
 ] as const;
 
@@ -35,6 +42,10 @@ type SettingsSection = (typeof settingsSections)[number]["id"];
 
 const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCopy.foldable];
 const hasSwipeSetting = IS_MAC && isTauri();
+const cardTransfers = [
+  ...(capabilities.folderImport ? [{ setting: settingsCopy.importCards, button: "Import…", run: () => requestApp(IMPORT_ANKI_EVENT) }] : []),
+  ...(isTauri() ? [{ setting: settingsCopy.exportCards, button: "Export…", run: () => requestCardExport() }] : []),
+];
 
 function settingsIndex(secondary: boolean, adaptImages: boolean): Record<SettingsSection, SettingCopy[]> {
   const copy = settingsCopy;
@@ -45,8 +56,10 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
-    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
-    review: [copy.learnAhead, copy.skipToday],
+    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : []), ...(canRecordLectures() ? [copy.lecture] : [])],
+    review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
+    agents: isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : [],
+    "import-export": cardTransfers.map(({ setting }) => setting),
     about: [copy.about],
   };
 }
@@ -102,7 +115,8 @@ function Settings() {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
   const index = searching ? settingsIndex(secondary, autoCorrectPastedImages) : undefined;
-  const matches = index ? settingsSections.flatMap(section => {
+  const availableSections = settingsSections.filter(section => section.id === "agents" ? isTauri() : section.id !== "import-export" || cardTransfers.length);
+  const matches = index ? availableSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
     const entries = index[section.id].filter(item => match(`${section.label} ${item.label} ${item.description ?? ""} ${item.keywords ?? ""}`));
@@ -140,7 +154,7 @@ function Settings() {
               className="bg-muted pl-9" />
           </div>
           <nav aria-label="Settings sections" className="flex flex-wrap gap-1 @min-[36rem]:flex-col">
-            {settingsSections.map(({ id, label }) => (
+            {availableSections.map(({ id, label }) => (
               <Button
                 key={id}
                 id={`settings-nav-${id}`}
@@ -186,12 +200,29 @@ function Settings() {
             {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
               {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
+              {canRecordLectures() && showSetting(settingsCopy.lecture) && <LectureSection />}
             </div>}
           </section>
           <section id="settings-section-review" aria-labelledby="settings-nav-review" tabIndex={-1} hidden={!showSection("review")}>
             {searchHeading("review")}
             {(visitedSections.has("review") || (searching && showSection("review"))) && <ReviewSection settingIds={searching ? matchedSettings : undefined} />}
           </section>
+          {isTauri() && <section id="settings-section-agents" aria-labelledby="settings-nav-agents" tabIndex={-1} hidden={!showSection("agents")}>
+            {searchHeading("agents")}
+            <AgentsSection visible={setting => showSetting(setting)} shown={showSection("agents")} />
+          </section>}
+          {cardTransfers.length > 0 && <section id="settings-section-import-export" aria-labelledby="settings-nav-import-export"
+            tabIndex={-1} hidden={!showSection("import-export")}>
+            {searchHeading("import-export")}
+            <div className="flex flex-col gap-3">
+              {cardTransfers.filter(({ setting }) => showSetting(setting)).map(({ setting, button, run }) => (
+                <div key={setting.id} className="flex items-center justify-between gap-3 text-sm">
+                  <span>{setting.label}</span>
+                  <Button id={setting.id} aria-label={setting.label} size="sm" variant="secondary" onClick={run}>{button}</Button>
+                </div>
+              ))}
+            </div>
+          </section>}
           <section id="settings-section-about" aria-labelledby="settings-nav-about" tabIndex={-1} hidden={!showSection("about")}>
             {searchHeading("about")}
             {(visitedSections.has("about") || (searching && showSection("about"))) && <AboutSection />}

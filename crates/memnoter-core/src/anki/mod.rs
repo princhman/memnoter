@@ -10,6 +10,7 @@
 
 mod collection;
 mod container;
+pub mod export;
 mod html;
 mod occlusion;
 mod schedule;
@@ -28,6 +29,19 @@ pub struct AnkiDeck {
     pub name: String,
     /// Cards that sit directly in this deck, not in its subdecks.
     pub card_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<AnkiDeckOptions>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiDeckOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_per_day: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviews_per_day: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desired_retention: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -82,6 +96,9 @@ pub enum CardKind {
 pub struct AnkiReview {
     pub time: i64,
     pub rating: i64,
+    pub duration_ms: i64,
+    pub kind: CardKind,
+    pub previous_interval_days: f64,
 }
 
 /// An Anki card's schedule. Times are epoch milliseconds.
@@ -97,6 +114,13 @@ pub struct AnkiCard {
     pub mask: Option<String>,
     pub kind: CardKind,
     pub suspended: bool,
+    pub buried: bool,
+    pub flag: u8,
+    pub guid: String,
+    pub tags: Vec<String>,
+    pub original_ord: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_model: Option<AnkiModelIdentity>,
     /// When the card is next due; absent for new cards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<i64>,
@@ -106,6 +130,44 @@ pub struct AnkiCard {
     pub reps: i64,
     pub lapses: i64,
     pub reviews: Vec<AnkiReview>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportModel {
+    Basic = 1,
+    Reversed = 2,
+    Cloze = 5,
+    Occlusion = 6,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiModelIdentity {
+    pub id: i64,
+    pub kind: ExportModel,
+    // Anki uses signed 64-bit IDs. Keep them as strings over the JS bridge.
+    pub fields: Vec<Option<String>>,
+    pub templates: Vec<Option<String>>,
+}
+
+impl AnkiModelIdentity {
+    pub(crate) fn valid(&self) -> bool {
+        let (fields, templates) = match self.kind {
+            ExportModel::Basic | ExportModel::Cloze => (2, 1),
+            ExportModel::Reversed => (2, 2),
+            ExportModel::Occlusion => (5, 1),
+        };
+        (1..(1_i64 << 53)).contains(&self.id)
+            && self.fields.len() == fields
+            && self.templates.len() == templates
+            && self
+                .fields
+                .iter()
+                .chain(&self.templates)
+                .flatten()
+                .all(|id| id.len() <= 20 && id.parse::<i64>().is_ok())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -129,6 +191,8 @@ pub enum AnkiContent {
         back: String,
         extra: String,
         reversed: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        type_in: bool,
     },
     #[serde(rename_all = "camelCase")]
     Cloze { text: String, extra: String },
@@ -166,6 +230,7 @@ pub struct AnkiPackage {
     /// The names of the package's media files.
     pub media: Vec<String>,
     pub warnings: Vec<String>,
+    pub omitted_reviews: usize,
 }
 
 pub fn read_package(archive: &AnkiArchive) -> CommandResult<AnkiPackage> {

@@ -1,3 +1,4 @@
+import { audioExtension, audioInline, audioMime, playbackAudioMime, storedAudioMime } from "../src/lib/card-audio.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { backupDocument, documentBoundary, jsonToMarkdown } from "../src/lib/markdown-export.ts";
@@ -218,4 +219,25 @@ test("Markdown table spans and image presentation survive editing without duplic
   const markdown = jsonToMarkdown(doc, () => "", options);
   assert.match(markdown, /\| Before<br><br>After \| !\[Diagram\]\(missing\.png\)/);
   assert.deepEqual(markdownToJSON(markdown, undefined, options), doc);
+});
+
+test("audio uses a release-compatible storage type and Markdown links playable files", () => {
+  for (const [extension, type] of [
+    ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["ogg", "audio/ogg"],
+    ["wav", "audio/wav"], ["flac", "audio/flac"],
+  ]) {
+    assert.equal(audioMime(`CLIP.${extension.toUpperCase()}`), type);
+    const stored = storedAudioMime(type);
+    assert.match(stored, /^image\/x-memnoter-audio\+/);
+    assert.equal(playbackAudioMime(stored), type);
+    assert.equal(audioExtension(stored), extension);
+  }
+  assert.equal(audioMime("bad.constructor"), undefined);
+  assert.equal(playbackAudioMime("image/x-memnoter-audio+html"), undefined);
+  assert.equal(playbackAudioMime("image/png"), undefined);
+  const note = { type: "doc", content: [{ type: "paragraph", content: [
+    ...audioInline("sound-id", "Sound [one].mp3", "audio/mpeg"), text(" :: Listen"),
+  ] }] };
+  assert.equal(jsonToMarkdown(note, id => `attachments/${id}.mp3`),
+    "[Sound \\[one\\].mp3](attachments/sound-id.mp3) :: Listen");
 });

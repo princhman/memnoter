@@ -1,4 +1,4 @@
-import { insertGroupCard, makeGroupCard, removeGroupCard, type GroupKind } from "./group-card-commands";
+import { enterGroupAnswer, insertGroupCard, makeGroupCard, removeGroupCard, type GroupKind } from "./group-card-commands";
 import { action } from "./shortcuts.ts";
 import { isImageNode } from "./cards.ts";
 import { Fragment, Slice } from "@tiptap/pm/model";
@@ -13,6 +13,8 @@ import { renderKatex } from "./inline-math.ts";
 import { cardGroupsOf, groupOpener, isCardBlock, cardIdsOf, changedRanges, clozeIdsOf, clozeNotesOf, parseBlock, planCardIds, validatedClozeIds, validatedClozeGroups, validatedClozeNote, type ClozeId, type ClozeNote, type Range, type Segment } from "./cards.ts";
 import { assignPastedClozes, clozeClipboard, clozeCutKey, clozePasteKey, renewClipboardClozeBlock, type WithCardTransfers } from "./cloze-clipboard.ts";
 import { CardState, formatInterval } from "./fsrs.ts";
+import { CARD_FLAGS } from "./card-flags.ts";
+import type { CardStateEdit } from "./card-state";
 
 import { sectionFocusBackground } from "./section-focus.ts";
 
@@ -24,6 +26,8 @@ declare module "@tiptap/core" {
       insertGroupCard: (kind: GroupKind) => ReturnType;
       makeGroupCard: (kind: GroupKind) => ReturnType;
       removeGroupCard: (kind: GroupKind) => ReturnType;
+      // Go from a group card's question to its answer.
+      enterGroupAnswer: () => ReturnType;
       // Wrap the selection in {{…}}, making it a cloze card.
       makeCloze: () => ReturnType;
       joinClozes: () => ReturnType;
@@ -34,7 +38,8 @@ declare module "@tiptap/core" {
       // Remove the braces of the cloze holding the selection, keeping its text.
       removeCloze: () => ReturnType;
       // Show when the note's cards are due and were last reviewed, as of `now`.
-      setCardSchedules: (schedules: CardSchedule[], now: number) => ReturnType;
+      // With `edit`, the dots also suspend and flag cards.
+      setCardSchedules: (schedules: CardSchedule[], now: number, edit?: EditCards) => ReturnType;
       // Give these blocks fresh card ids, e.g. when another note owns them.
       renewCardIds: (blockIds: string[]) => ReturnType;
     };
@@ -47,9 +52,25 @@ export type CardSchedule = {
   createdAt: number;
   lastReviewAt: number | null;
   state: number;
+  suspended?: boolean;
+  flag?: number;
 };
 
-export type Schedules = { byId: Map<string, CardSchedule>; now: number };
+export type EditCards = (cardIds: string[], edits: CardStateEdit[]) => void;
+export type Schedules = { byId: Map<string, CardSchedule>; now: number; edit?: EditCards };
+
+type DotEntry = { answer: string | null; parts?: Segment[] | null; schedule: CardSchedule | undefined };
+
+// A suspended card is never due.
+export function hasDueCard(entries: DotEntry[], now: number) {
+  return entries.some(({ schedule }) => schedule && !schedule.suspended && schedule.dueAt <= now);
+}
+
+// What a dot shows of its cards, so it is redrawn when that changes.
+function dotKey(entries: DotEntry[], now: number) {
+  return JSON.stringify([hasDueCard(entries, now), entries.map(({ answer, schedule }) =>
+    [answer, schedule?.state ?? null, schedule?.dueAt ?? null, schedule?.lastReviewAt ?? null, !!schedule?.suspended, schedule?.flag ?? 0])]);
+}
 
 // The schedules the note's card dots show, as of their last fetch.
 export function cardSchedulesOf(state: EditorState): Schedules | undefined {
@@ -72,6 +93,7 @@ const decorationsKey = new PluginKey<DecorationsState>(
 // An answer's text, with its formulas rendered as they are in the note.
 function answerNode(segment: Segment): globalThis.Node {
   if (segment.type === "text") return document.createTextNode(segment.text);
+  if (segment.type === "image") return document.createTextNode(segment.alt || "(image)");
   if (segment.type === "math") {
     const formula = document.createElement("span");
     renderKatex(formula, segment.tex);
@@ -84,13 +106,68 @@ function answerNode(segment: Segment): globalThis.Node {
   return group;
 }
 
+// Lucide's flag, circle-pause and circle-play, for popups built without React.
+const ICONS = {
+  flag: '<path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"/>',
+  suspend: '<circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/>',
+  unsuspend: '<path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z"/><circle cx="12" cy="12" r="10"/>',
+};
+
+function popupButton(className: string, label: string, icon: keyof typeof ICONS, run: () => void) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon]}</svg>`;
+  if (label) button.append(label);
+  button.addEventListener("mousedown", (event) => event.preventDefault());
+  button.addEventListener("click", run);
+  return button;
+}
+
+// Suspend or unsuspend one card, and flag it from a row of colours.
+function cardControls(card: CardSchedule, edit: EditCards, reposition: () => void) {
+  const flag = card.flag ?? 0;
+  const controls = document.createElement("span");
+  controls.className = "card-info-controls";
+  const suspend = popupButton("card-info-control", card.suspended ? "Unsuspend" : "Suspend",
+    card.suspended ? "unsuspend" : "suspend", () => edit([card.id], [{ field: "suspended", value: !card.suspended }]));
+  const flags = document.createElement("span");
+  flags.className = "card-info-flags";
+  flags.setAttribute("role", "group");
+  flags.setAttribute("aria-label", "Flag colour");
+  flags.hidden = true;
+  const toggle = popupButton("card-info-control", flag ? `${CARD_FLAGS[flag].name} flag` : "Flag", "flag", () => {
+    flags.hidden = !flags.hidden;
+    toggle.setAttribute("aria-expanded", String(!flags.hidden));
+    reposition();
+  });
+  toggle.setAttribute("aria-expanded", "false");
+  if (flag) {
+    toggle.querySelector("svg")!.classList.add("card-flag", "fill-current");
+    toggle.querySelector("svg")!.dataset.flag = String(flag);
+  }
+  for (const { flag: colour, name } of CARD_FLAGS.slice(1)) {
+    // The colour set again takes the flag off.
+    const swatch = popupButton("card-info-swatch", "", "flag",
+      () => edit([card.id], [{ field: "flag", value: flag === colour ? 0 : colour }]));
+    swatch.setAttribute("aria-label", `${name} flag`);
+    swatch.setAttribute("aria-pressed", String(flag === colour));
+    swatch.querySelector("svg")!.classList.add("card-flag", "fill-current");
+    swatch.querySelector("svg")!.dataset.flag = String(colour);
+    flags.append(swatch);
+  }
+  controls.append(suspend, toggle);
+  return [controls, flags];
+}
+
 // A small margin dot with each card's schedule shown on hover, and an
 // optional action at the foot of its popup.
 export function cardInfo(
-  entries: { answer: string | null; parts?: Segment[] | null; schedule: CardSchedule | undefined }[],
+  entries: DotEntry[],
   due: boolean,
   now: number,
   action: { label: string; run: () => void } | null,
+  edit?: EditCards,
 ) {
   const info = document.createElement("span");
   info.className = "card-info";
@@ -100,18 +177,40 @@ export function cardInfo(
   info.setAttribute("aria-label", "Card details");
   if (due) info.dataset.due = "";
   // A block may contain several cards; its dot follows the next one due.
-  const next = entries.flatMap(({ schedule }) => schedule ? [schedule] : [])
+  const saved = entries.flatMap(({ schedule }) => schedule ? [schedule] : []);
+  const next = saved.filter(card => !card.suspended)
     .reduce<CardSchedule | undefined>((first, card) => !first || card.dueAt < first.dueAt ? card : first, undefined);
   const stateName = (state: number) => state === CardState.New ? "New" : state === CardState.Learning ? "Learning" : state === CardState.Relearning ? "Relearning" : "Review";
-  info.dataset.state = next ? stateName(next.state).toLowerCase() : "unsaved";
+  // Suspended once every card of the dot is.
+  const suspended = saved.length > 0 && !next;
+  info.dataset.state = suspended ? "suspended" : next ? stateName(next.state).toLowerCase() : "unsaved";
+  if (suspended) info.setAttribute("aria-label", "Card details, suspended");
 
   const showDetails = () => {
     info.removeEventListener("pointerenter", showDetails);
     info.removeEventListener("focusin", showDetails);
     const popup = document.createElement("span");
     popup.className = "card-info-popup";
-    popup.setAttribute("role", action ? "dialog" : "tooltip");
-    if (action) popup.setAttribute("aria-label", "Card details");
+    const reposition = () => {
+      // The native host positions its own top-layer popup.
+      if (popup.offsetParent !== info) return;
+      const pane = info.closest(".app-scroll-container")?.getBoundingClientRect();
+      const top = Math.max(0, pane?.top ?? 0) + 8;
+      const bottom = Math.min(window.innerHeight, pane?.bottom ?? window.innerHeight) - 8;
+      const left = Math.max(0, pane?.left ?? 0) + 8;
+      const right = Math.min(window.innerWidth, pane?.right ?? window.innerWidth) - 8;
+      popup.style.maxHeight = `${Math.max(0, bottom - top)}px`;
+      popup.style.maxWidth = `${Math.max(0, right - left)}px`;
+      popup.style.overflowY = "auto";
+      const anchor = info.getBoundingClientRect();
+      const size = popup.getBoundingClientRect();
+      // Keep the hovered part reachable while the colours expand near an edge.
+      popup.style.top = `${Math.max(top, Math.min(anchor.bottom, bottom - size.height)) - anchor.top}px`;
+      popup.style.left = `${Math.max(left, Math.min(anchor.left, right - size.width)) - anchor.left}px`;
+    };
+    const interactive = !!action || !!edit && saved.length > 0;
+    popup.setAttribute("role", interactive ? "dialog" : "tooltip");
+    if (interactive) popup.setAttribute("aria-label", "Card details");
     for (const { answer, parts, schedule } of entries) {
       const row = document.createElement("span");
       row.className = "card-info-row";
@@ -125,17 +224,18 @@ export function cardInfo(
         name.title = answer;
         heading.append(name);
       }
-      if (!schedule || schedule.state !== 0) {
+      if (!schedule || schedule.suspended || schedule.state !== 0) {
         const badge = document.createElement("span");
         badge.className = "card-info-state";
-        badge.dataset.state = schedule ? stateName(schedule.state).toLowerCase() : "unsaved";
-        badge.textContent = schedule ? stateName(schedule.state) : "Unsaved";
+        const label = !schedule ? "Unsaved" : schedule.suspended ? "Suspended" : stateName(schedule.state);
+        badge.dataset.state = label.toLowerCase();
+        badge.textContent = label;
         heading.append(badge);
       }
       if (heading.childElementCount) row.append(heading);
       const dueText = document.createElement("span");
       dueText.className = "card-info-due";
-      dueText.textContent = !schedule ? "Not saved yet" : schedule.dueAt <= now
+      dueText.textContent = !schedule ? "Not saved yet" : schedule.suspended ? "Not in reviews" : schedule.dueAt <= now
         ? "Due now" : `Due in ${formatInterval(schedule.dueAt - now)}`;
       row.append(dueText);
       if (schedule) {
@@ -144,6 +244,7 @@ export function cardInfo(
         reviewed.textContent = schedule.lastReviewAt === null ? "Never reviewed"
           : `Last reviewed ${formatInterval(now - schedule.lastReviewAt)} ago`;
         row.append(reviewed);
+        if (edit) row.append(...cardControls(schedule, edit, reposition));
       }
       popup.append(row);
     }
@@ -160,6 +261,9 @@ export function cardInfo(
       popup.append(footer);
     }
     info.append(popup);
+    info.addEventListener("pointerenter", reposition);
+    info.addEventListener("focusin", reposition);
+    reposition();
   };
   info.addEventListener("pointerenter", showDetails);
   info.addEventListener("focusin", showDetails);
@@ -186,16 +290,15 @@ function blockDecorations(node: Node, pos: number, schedules: Schedules, place?:
     if (!syntax.cards.length && !place?.cards?.length) return [];
     const decorations = [Decoration.node(pos, pos + node.nodeSize, { class: "cloze-math-block" })];
     if (entries.length) {
-      const due = entries.some(({ schedule }) => schedule && schedule.dueAt <= schedules.now);
-      const key = JSON.stringify([due, entries.map(({ answer, schedule }) =>
-        [answer, schedule?.state ?? null, schedule?.dueAt ?? null, schedule?.lastReviewAt ?? null])]);
+      const due = hasDueCard(entries, schedules.now);
+      const key = dotKey(entries, schedules.now);
       decorations.push(Decoration.widget(pos, (view) => {
         const anchor = document.createElement("div");
         anchor.className = "math-card-info";
         anchor.contentEditable = "false";
         anchor.append(cardInfo(entries, due, schedules.now, place ? {
           label: "Split note", run: () => view.dispatch(splitNote(view.state.tr, place.id)),
-        } : null));
+        } : null, schedules.edit));
         return anchor;
       }, { side: 1, leading: true, ignoreSelection: true, stopEvent: () => true, key: `math-info:${schedules.now}:${place?.id ?? ""}:${key}` }));
     }
@@ -204,10 +307,8 @@ function blockDecorations(node: Node, pos: number, schedules: Schedules, place?:
   const start = pos + 1;
   const decorations: Decoration[] = [];
   if (entries.length > 0) {
-    const due = entries.some(({ schedule }) => schedule && schedule.dueAt <= schedules.now);
-    // Redrawn when what it shows changes.
-    const key = JSON.stringify([due, entries.map(({ answer, schedule }) =>
-      [answer, schedule?.state ?? null, schedule?.dueAt ?? null, schedule?.lastReviewAt ?? null])]);
+    const due = hasDueCard(entries, schedules.now);
+    const key = dotKey(entries, schedules.now);
     decorations.push(
       Decoration.widget(start, (view, getPos) => cardInfo(entries, due, schedules.now,
         place ? { label: "Split note", run: () => {
@@ -219,7 +320,7 @@ function blockDecorations(node: Node, pos: number, schedules: Schedules, place?:
           const $pos = view.state.doc.resolve(position);
           const groups = joinedClozeGroups($pos.parent, 0, $pos.parent.content.size);
           if (groups) view.dispatch(view.state.tr.setNodeAttribute($pos.before(), "clozeGroups", groups));
-        } } : null), {
+        } } : null, schedules.edit), {
         side: -1,
         ignoreSelection: true,
         stopEvent: () => true,
@@ -298,13 +399,12 @@ function foldableDecorations(doc: Node, notes: ClozeNote[], blocks: Map<string, 
     const place = note && blocks.get(note.id);
     if (place) {
       const entries = place.cards!.map(({ id, answer, parts }) => ({ answer, parts, schedule: schedules.byId.get(id) }));
-      const due = entries.some(({ schedule }) => schedule && schedule.dueAt <= schedules.now);
-      const key = JSON.stringify([due, entries.map(({ answer, schedule }) =>
-        [answer, schedule?.state ?? null, schedule?.dueAt ?? null, schedule?.lastReviewAt ?? null])]);
+      const due = hasDueCard(entries, schedules.now);
+      const key = dotKey(entries, schedules.now);
       decorations.push(Decoration.widget(title, (view) => {
         const info = cardInfo(entries, due, schedules.now, {
           label: "Split note", run: () => view.dispatch(splitNote(view.state.tr, place.id)),
-        });
+        }, schedules.edit);
         info.classList.add("cloze-note-dot");
         return info;
       }, { side: -1, ignoreSelection: true, stopEvent: () => true, key: `note-dot:${schedules.now}:${place.id}:${key}` }));
@@ -523,8 +623,17 @@ function buildDecorations(doc: Node, schedules: Schedules): DecorationsState {
   for (const group of groups) {
     groupDecorations.push(Decoration.inline(group.marker.from, group.marker.to, { class: "card-group-opener" }));
     groupDecorations.push(Decoration.node(group.from, group.from + group.node.nodeSize, { class: "card-group-question" }));
-    if (!group.valid) groupDecorations.push(hint(group.marker.to, group.hint));
     if (!group.node.textContent.slice(0, group.marker.from - group.from - 1).trim()) groupDecorations.push(hint(group.from + 1, "Question", "card-group-placeholder"));
+    // The line the answer goes on says so while nothing is written there.
+    let answerAt = -1;
+    if (group.closer !== null && group.answers.length === 1 && !group.answers[0].node.textContent) {
+      const { node, pos } = group.answers[0];
+      if (node.isTextblock) answerAt = pos + 1;
+      else node.descendants((child, offset) => { if (answerAt < 0 && child.isTextblock) answerAt = pos + 2 + offset; return answerAt < 0; });
+    }
+    if (answerAt >= 0) groupDecorations.push(hint(answerAt, group.kind === "list" ? "First item" : "Answer", "card-group-placeholder"));
+    // Beside the marker, only what that placeholder does not already say.
+    if (!group.valid && (answerAt < 0 || group.hint === "Add a question")) groupDecorations.push(hint(group.marker.to, group.hint));
     if (group.closer !== null) {
       groupDecorations.push(Decoration.node(group.closer, group.to, { class: "card-group-closer" }));
       groupDecorations.push(Decoration.inline(group.closer + 1, group.to - 1, { class: "card-group-end-marker" }));
@@ -554,7 +663,7 @@ function buildDecorations(doc: Node, schedules: Schedules): DecorationsState {
       groupDecorations.push(Decoration.node(group.from, group.from + group.node.nodeSize, { class: "card-block" }));
       groupDecorations.push(Decoration.widget(group.from + 1, (view, getPos) => {
         const description = group.kind === "list" ? "List card: Reveals one by one" : "Block card: Reveals together";
-        const info = cardInfo([{ answer: description, schedule }], !!schedule && schedule.dueAt <= schedules.now, schedules.now, null);
+        const info = cardInfo([{ answer: description, schedule }], hasDueCard([{ answer: description, schedule }], schedules.now), schedules.now, null, schedules.edit);
         info.setAttribute("aria-label", `${description}. Card details`);
         // Pointer interaction must not move the editor's caret into the group.
         // Keyboard focus still exposes the same details and answer underline.
@@ -729,7 +838,7 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
 
   addCommands() {
     return {
-      insertGroupCard, makeGroupCard, removeGroupCard,
+      insertGroupCard, makeGroupCard, removeGroupCard, enterGroupAnswer,
       joinClozes:
         () =>
         ({ state, tr, dispatch }) => {
@@ -842,11 +951,11 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
           return true;
         },
       setCardSchedules:
-        (schedules, now) =>
+        (schedules, now, edit) =>
         ({ tr, dispatch }) => {
           if (dispatch) {
             const byId = new Map(schedules.map((schedule) => [schedule.id, schedule]));
-            tr.setMeta(decorationsKey, { byId, now } satisfies Schedules);
+            tr.setMeta(decorationsKey, { byId, now, edit } satisfies Schedules);
             tr.setMeta("addToHistory", false);
           }
           return true;
@@ -878,6 +987,7 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
 
   addKeyboardShortcuts() {
     return {
+      Enter: () => this.editor.commands.enterGroupAnswer(),
       [action("card.cloze").keys]: () => this.editor.can().removeCloze()
         ? this.editor.commands.removeCloze()
         : this.editor.commands.makeCloze(),

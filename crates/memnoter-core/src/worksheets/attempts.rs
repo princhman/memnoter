@@ -2,8 +2,9 @@
 use super::*;
 use crate::{Core, CoreError};
 use yrs::{
-    types::{AsPrelim, SharedRef}, BranchID, GetString, StateVector, XmlElementPrelim, Any, Array, ArrayPrelim, In, MapPrelim, MapRef, Text, TransactionMut, Xml,
-    XmlFragment, XmlFragmentPrelim, XmlOut, XmlTextPrelim,
+    types::{AsPrelim, SharedRef},
+    Any, Array, ArrayPrelim, BranchID, GetString, In, MapPrelim, MapRef, StateVector, Text,
+    TransactionMut, Xml, XmlElementPrelim, XmlFragment, XmlFragmentPrelim, XmlOut, XmlTextPrelim,
 };
 
 #[derive(Serialize)]
@@ -33,7 +34,9 @@ fn write<T>(
     let old = read(&doc)?.ok_or("Create questions before starting a worksheet")?;
     let admitted = admitted_assets(&doc);
     let before = doc.transact().state_vector();
-    if let Some(owner) = answer_owner { initialize_answer(&doc, &owner)?; }
+    if let Some(owner) = answer_owner {
+        initialize_answer(&doc, &owner)?;
+    }
     let (update, result) = {
         let mut txn = doc.transact_mut();
         let root = txn.get_map(ROOT).ok_or_else(invalid)?;
@@ -64,11 +67,18 @@ fn initialize_answer(doc: &Doc, owner: &[&str; 3]) -> CommandResult<()> {
     let key = serde_json::to_string(owner).map_err(db_err)?;
     let txn = doc.transact();
     let root = txn.get_map(ROOT).ok_or_else(invalid)?;
-    if shared_map(&txn, &root, "answers")?.get(&txn, &key).is_some() { return Ok(()); }
+    if shared_map(&txn, &root, "answers")?
+        .get(&txn, &key)
+        .is_some()
+    {
+        return Ok(());
+    }
     let state = txn.encode_state_as_update_v1(&StateVector::default());
     drop(txn);
     let seed = Doc::with_client_id(initialization_client("worksheet-answer-init", &key));
-    seed.transact_mut().apply_update(Update::decode_v1(&state).map_err(db_err)?).map_err(db_err)?;
+    seed.transact_mut()
+        .apply_update(Update::decode_v1(&state).map_err(db_err)?)
+        .map_err(db_err)?;
     let update = {
         let mut txn = seed.transact_mut();
         let root = txn.get_map(ROOT).ok_or_else(invalid)?;
@@ -82,7 +92,9 @@ fn initialize_answer(doc: &Doc, owner: &[&str; 3]) -> CommandResult<()> {
         answer.insert(&mut txn, "canvases", MapPrelim::default());
         txn.encode_update_v1()
     };
-    doc.transact_mut().apply_update(Update::decode_v1(&update).map_err(db_err)?).map_err(db_err)?;
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&update).map_err(db_err)?)
+        .map_err(db_err)?;
     Ok(())
 }
 
@@ -113,7 +125,10 @@ pub fn create(
         // Keep the provided selection order and pin current live revisions.
         let mut pins = Vec::with_capacity(question_ids.len());
         for qid in &question_ids {
-            let question = bank.questions.get(qid).filter(|q| !q.deleted)
+            let question = bank
+                .questions
+                .get(qid)
+                .filter(|q| !q.deleted)
                 .ok_or("A selected question is unavailable. Refresh the bank and try again.")?;
             pins.push(MapPrelim::from([
                 ("questionId", In::from(qid.clone())),
@@ -137,7 +152,9 @@ pub fn create(
 /// Finish only after the caller has durably drained its pending answers.
 pub fn finish(core: &Core, module: String, attempt_id: String) -> Result<SaveReceipt, CoreError> {
     let (bank, ()) = write(core, &module, None, |txn, root, bank| {
-        bank.attempts.get(&attempt_id).filter(|a| !a.deleted)
+        bank.attempts
+            .get(&attempt_id)
+            .filter(|a| !a.deleted)
             .ok_or("This worksheet is unavailable")?;
         let attempts = shared_map(txn, root, "attempts")?;
         let attempt = shared_map(txn, &attempts, &attempt_id)?;
@@ -147,8 +164,33 @@ pub fn finish(core: &Core, module: String, attempt_id: String) -> Result<SaveRec
     Ok(SaveReceipt { bank })
 }
 
+/// Remove a worksheet and its answers from every device. The attempt itself
+/// stays as a tombstone: older apps require its pins, and it hides answers
+/// another device was still writing offline.
+pub fn delete(core: &Core, module: String, attempt_id: String) -> Result<SaveReceipt, CoreError> {
+    let (bank, ()) = write(core, &module, None, |txn, root, bank| {
+        if !bank.attempts.contains_key(&attempt_id) {
+            return Err("This worksheet is unavailable".into());
+        }
+        let attempts = shared_map(txn, root, "attempts")?;
+        let attempt = shared_map(txn, &attempts, &attempt_id)?;
+        attempt.insert(txn, "deleted", true);
+        let answers = shared_map(txn, root, "answers")?;
+        for (key, answer) in &bank.answers {
+            if answer.attempt_id == attempt_id {
+                answers.remove(txn, key);
+            }
+        }
+        Ok(())
+    })?;
+    marks::clear(core, &module, &attempt_id)?;
+    Ok(SaveReceipt { bank })
+}
+
 fn editable(attempt: &Attempt) -> CommandResult<()> {
-    if attempt.finished { return Err("Finished worksheet answers are read-only".into()); }
+    if attempt.finished {
+        return Err("Finished worksheet answers are read-only".into());
+    }
     Ok(())
 }
 
@@ -160,7 +202,8 @@ fn plain_text_child(
     txn: &impl ReadTxn,
     fragment: &yrs::XmlFragmentRef,
 ) -> CommandResult<Option<yrs::XmlTextRef>> {
-    let unsupported = || "This answer contains rich text that this worksheet editor cannot edit".to_owned();
+    let unsupported =
+        || "This answer contains rich text that this worksheet editor cannot edit".to_owned();
     match fragment.len(txn) {
         0 => Ok(None),
         1 => {
@@ -170,7 +213,10 @@ fn plain_text_child(
             if text.attributes(txn).next().is_some()
                 || text.diff(txn, |_| ()).iter().any(|chunk| {
                     !matches!(&chunk.insert, Out::Any(Any::String(_)))
-                        || chunk.attributes.as_ref().is_some_and(|attrs| !attrs.is_empty())
+                        || chunk
+                            .attributes
+                            .as_ref()
+                            .is_some_and(|attrs| !attrs.is_empty())
                 })
             {
                 return Err(unsupported());
@@ -189,39 +235,57 @@ pub fn save_answer(
     leaf_part_id: String,
     text: String,
 ) -> Result<SaveReceipt, CoreError> {
-    let (bank, ()) = write(core, &module, Some([&attempt_id, &revision_id, &leaf_part_id]), |txn, root, bank| {
-        if text.len() > 1024 * 1024 {
-            return Err("This answer is too long (maximum 1 MiB of text)".into());
-        }
-        let attempt = bank.attempts.get(&attempt_id).filter(|a| !a.deleted)
-            .ok_or("This worksheet is unavailable. Refresh the bank and try again.")?;
-        editable(attempt)?;
-        let revision = bank.revisions.get(&revision_id)
-            .filter(|revision| attempt.questions.iter().any(|pin| {
-                pin.revision_id == revision_id && pin.question_id == revision.question_id
-            }))
-            .ok_or("This question revision does not belong to this worksheet")?;
-        if !revision.parts.contains_key(&leaf_part_id)
-            || revision.parts.values().any(|part| part.parent_id.as_ref() == Some(&leaf_part_id))
-        {
-            return Err("Answers can only be saved to a leaf part of this worksheet's pinned question".into());
-        }
-        let key = serde_json::to_string(&[&attempt_id, &revision_id, &leaf_part_id])
-            .map_err(db_err)?;
-        let fragment = answer_fragment(txn, root, &key)?.ok_or_else(invalid)?;
-        if let Some(child) = plain_text_child(txn, &fragment)? {
-            let len = child.len(txn);
-            if len > 0 {
-                child.remove_range(txn, 0, len);
+    let (bank, ()) = write(
+        core,
+        &module,
+        Some([&attempt_id, &revision_id, &leaf_part_id]),
+        |txn, root, bank| {
+            if text.len() > 1024 * 1024 {
+                return Err("This answer is too long (maximum 1 MiB of text)".into());
             }
-            if !text.is_empty() {
-                child.insert(txn, 0, &text);
+            let attempt = bank
+                .attempts
+                .get(&attempt_id)
+                .filter(|a| !a.deleted)
+                .ok_or("This worksheet is unavailable. Refresh the bank and try again.")?;
+            editable(attempt)?;
+            let revision = bank
+                .revisions
+                .get(&revision_id)
+                .filter(|revision| {
+                    attempt.questions.iter().any(|pin| {
+                        pin.revision_id == revision_id && pin.question_id == revision.question_id
+                    })
+                })
+                .ok_or("This question revision does not belong to this worksheet")?;
+            if !revision.parts.contains_key(&leaf_part_id)
+                || revision
+                    .parts
+                    .values()
+                    .any(|part| part.parent_id.as_ref() == Some(&leaf_part_id))
+            {
+                return Err(
+                    "Answers can only be saved to a leaf part of this worksheet's pinned question"
+                        .into(),
+                );
             }
-        } else {
-            fragment.insert(txn, 0, XmlTextPrelim::new(text.as_str()));
-        }
-        Ok(())
-    })?;
+            let key = serde_json::to_string(&[&attempt_id, &revision_id, &leaf_part_id])
+                .map_err(db_err)?;
+            let fragment = answer_fragment(txn, root, &key)?.ok_or_else(invalid)?;
+            if let Some(child) = plain_text_child(txn, &fragment)? {
+                let len = child.len(txn);
+                if len > 0 {
+                    child.remove_range(txn, 0, len);
+                }
+                if !text.is_empty() {
+                    child.insert(txn, 0, &text);
+                }
+            } else {
+                fragment.insert(txn, 0, XmlTextPrelim::new(text.as_str()));
+            }
+            Ok(())
+        },
+    )?;
     Ok(SaveReceipt { bank })
 }
 
@@ -237,50 +301,84 @@ fn copy_xml(
     budget: &mut usize,
     mut drawing_ids: Option<&mut HashSet<String>>,
 ) -> CommandResult<()> {
-    if depth > 128 || children.len() > *budget { return Err("Answer document is too complex".into()); }
+    if depth > 128 || children.len() > *budget {
+        return Err("Answer document is too complex".into());
+    }
     *budget -= children.len();
     for child in children {
         match child {
             XmlOut::Element(element) => {
                 let copied = target.push_back(txn, XmlElementPrelim::empty(element.tag().clone()));
                 for (key, value) in element.attributes(source) {
-                    let Out::Any(value) = value else { return Err(invalid()); };
+                    let Out::Any(value) = value else {
+                        return Err(invalid());
+                    };
                     copied.insert_attribute(txn, key, value);
                 }
                 if let Some(ids) = drawing_ids.as_deref_mut() {
                     if matches!(element.tag().as_ref(), "image" | "inlineImage")
-                        && matches!(element.get_attribute(source, "drawing"), Some(Out::Any(Any::Map(_))))
+                        && matches!(
+                            element.get_attribute(source, "drawing"),
+                            Some(Out::Any(Any::Map(_)))
+                        )
                     {
-                        if let Some(Out::Any(Any::String(image_id))) = element.get_attribute(source, "imageId") {
+                        if let Some(Out::Any(Any::String(image_id))) =
+                            element.get_attribute(source, "imageId")
+                        {
                             if !ids.insert(image_id.to_string()) {
                                 // Offline answer replacements may both carry the same imageId.
                                 // Derive the copy's identity from the shared item so reopening
                                 // this answer still finds any draft saved against that copy.
                                 let hook = element.hook();
-                                let BranchID::Nested(item) = hook.id() else { return Err(invalid()); };
+                                let BranchID::Nested(item) = hook.id() else {
+                                    return Err(invalid());
+                                };
                                 use sha2::{Digest, Sha256};
-                                let hash = Sha256::digest(format!("memnoter:answer-drawing:v1:{image_id}:{}:{}", item.client, item.clock));
-                                let id = uuid::Builder::from_custom_bytes(hash[..16].try_into().unwrap()).into_uuid().to_string();
+                                let hash = Sha256::digest(format!(
+                                    "memnoter:answer-drawing:v1:{image_id}:{}:{}",
+                                    item.client, item.clock
+                                ));
+                                let id = uuid::Builder::from_custom_bytes(
+                                    hash[..16].try_into().unwrap(),
+                                )
+                                .into_uuid()
+                                .to_string();
                                 ids.insert(id.clone());
                                 copied.insert_attribute(txn, "imageId", id);
                             }
                         }
                     }
                 }
-                copy_xml(source, element.children(source).collect(), &copied, txn, depth + 1, budget, drawing_ids.as_deref_mut())?;
+                copy_xml(
+                    source,
+                    element.children(source).collect(),
+                    &copied,
+                    txn,
+                    depth + 1,
+                    budget,
+                    drawing_ids.as_deref_mut(),
+                )?;
             }
             XmlOut::Text(text) => {
-                if text.diff(source, |_| ()).iter().any(|d| !matches!(d.insert, Out::Any(Any::String(_)))) {
+                if text
+                    .diff(source, |_| ())
+                    .iter()
+                    .any(|d| !matches!(d.insert, Out::Any(Any::String(_))))
+                {
                     return Err("Unsupported embedded answer content; retained unchanged".into());
                 }
                 let copied = target.push_back(txn, XmlTextPrelim::new(""));
                 copied.apply_delta(txn, text.as_prelim(source).delta);
                 for (key, value) in text.attributes(source) {
-                    let Out::Any(value) = value else { return Err(invalid()); };
+                    let Out::Any(value) = value else {
+                        return Err(invalid());
+                    };
                     copied.insert_attribute(txn, key, value);
                 }
             }
-            XmlOut::Fragment(_) => return Err("Unsupported nested answer fragment; retained unchanged".into()),
+            XmlOut::Fragment(_) => {
+                return Err("Unsupported nested answer fragment; retained unchanged".into())
+            }
         }
     }
     Ok(())
@@ -288,8 +386,15 @@ fn copy_xml(
 
 // Typed canonical token for optimistic concurrency, including attributes and
 // formatting (XML display strings alone lose attribute types).
-fn content_token(txn: &impl ReadTxn, nodes: Vec<XmlOut>, depth: usize, budget: &mut usize) -> CommandResult<serde_json::Value> {
-    if depth > 128 || nodes.len() > *budget { return Err(invalid()); }
+fn content_token(
+    txn: &impl ReadTxn,
+    nodes: Vec<XmlOut>,
+    depth: usize,
+    budget: &mut usize,
+) -> CommandResult<serde_json::Value> {
+    if depth > 128 || nodes.len() > *budget {
+        return Err(invalid());
+    }
     *budget -= nodes.len();
     let mut result = Vec::new();
     for node in nodes {
@@ -297,21 +402,37 @@ fn content_token(txn: &impl ReadTxn, nodes: Vec<XmlOut>, depth: usize, budget: &
             XmlOut::Element(e) => {
                 let mut attrs = BTreeMap::new();
                 for (k, v) in e.attributes(txn) {
-                    let Out::Any(v) = v else { return Err(invalid()); };
+                    let Out::Any(v) = v else {
+                        return Err(invalid());
+                    };
                     attrs.insert(k.to_owned(), v);
                 }
-                serde_json::json!(["element", e.tag().as_ref(), attrs, content_token(txn, e.children(txn).collect(), depth + 1, budget)?])
+                serde_json::json!([
+                    "element",
+                    e.tag().as_ref(),
+                    attrs,
+                    content_token(txn, e.children(txn).collect(), depth + 1, budget)?
+                ])
             }
             XmlOut::Text(t) => {
                 let mut attrs = BTreeMap::new();
                 for (k, v) in t.attributes(txn) {
-                    let Out::Any(v) = v else { return Err(invalid()); };
+                    let Out::Any(v) = v else {
+                        return Err(invalid());
+                    };
                     attrs.insert(k.to_owned(), v);
                 }
                 let mut delta = Vec::new();
                 for d in t.diff(txn, |_| ()) {
-                    let Out::Any(Any::String(value)) = d.insert else { return Err(invalid()); };
-                    let marks: BTreeMap<_, _> = d.attributes.unwrap_or_default().into_iter().map(|(k,v)| (k.to_string(),v)).collect();
+                    let Out::Any(Any::String(value)) = d.insert else {
+                        return Err(invalid());
+                    };
+                    let marks: BTreeMap<_, _> = d
+                        .attributes
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect();
                     delta.push(serde_json::json!([value.as_ref(), marks]));
                 }
                 serde_json::json!(["text", attrs, delta])
@@ -323,23 +444,49 @@ fn content_token(txn: &impl ReadTxn, nodes: Vec<XmlOut>, depth: usize, budget: &
     Ok(serde_json::Value::Array(result))
 }
 fn token(txn: &impl ReadTxn, fragment: &yrs::XmlFragmentRef) -> CommandResult<String> {
-    serde_json::to_string(&content_token(txn, fragment.children(txn).collect(), 0, &mut 100_000)?).map_err(db_err)
+    serde_json::to_string(&content_token(
+        txn,
+        fragment.children(txn).collect(),
+        0,
+        &mut 100_000,
+    )?)
+    .map_err(db_err)
 }
-fn answer_fragment(txn: &impl ReadTxn, root: &MapRef, key: &str) -> CommandResult<Option<yrs::XmlFragmentRef>> {
+fn answer_fragment(
+    txn: &impl ReadTxn,
+    root: &MapRef,
+    key: &str,
+) -> CommandResult<Option<yrs::XmlFragmentRef>> {
     let answers = shared_map(txn, root, "answers")?;
     match answers.get(txn, key) {
         None => Ok(None),
         Some(Out::YMap(answer)) => match answer.get(txn, "text") {
-            Some(Out::YXmlFragment(f)) => Ok(Some(f)), _ => Err(invalid()),
+            Some(Out::YXmlFragment(f)) => Ok(Some(f)),
+            _ => Err(invalid()),
         },
         _ => Err(invalid()),
     }
 }
 fn owner(bank: &Bank, attempt: &str, revision: &str, leaf: &str) -> CommandResult<String> {
-    let a = bank.attempts.get(attempt).filter(|a| !a.deleted).ok_or("This worksheet is unavailable")?;
-    let r = bank.revisions.get(revision).filter(|r| a.questions.iter().any(|p| p.revision_id == revision && p.question_id == r.question_id))
+    let a = bank
+        .attempts
+        .get(attempt)
+        .filter(|a| !a.deleted)
+        .ok_or("This worksheet is unavailable")?;
+    let r = bank
+        .revisions
+        .get(revision)
+        .filter(|r| {
+            a.questions
+                .iter()
+                .any(|p| p.revision_id == revision && p.question_id == r.question_id)
+        })
         .ok_or("This revision does not belong to the worksheet")?;
-    if !r.parts.contains_key(leaf) || r.parts.values().any(|p| p.parent_id.as_deref() == Some(leaf)) {
+    if !r.parts.contains_key(leaf)
+        || r.parts
+            .values()
+            .any(|p| p.parent_id.as_deref() == Some(leaf))
+    {
         return Err("Answers require a pinned leaf part".into());
     }
     serde_json::to_string(&[attempt, revision, leaf]).map_err(db_err)
@@ -395,43 +542,105 @@ fn answer_document(doc: &Doc, key: &str) -> Result<AnswerDocument, CoreError> {
     let output = isolated.get_or_insert_xml_fragment("default");
     let (expected, plain_text) = if let Some(f) = fragment {
         let expected = token(&txn, &f)?;
-        let plain = plain_text_child(&txn, &f).ok().map(|child| child.map(|t| t.get_string(&txn)).unwrap_or_default());
-        copy_xml(&txn, f.children(&txn).collect(), &output, &mut isolated.transact_mut(), 0, &mut 100_000, Some(&mut HashSet::new()))?;
+        let plain = plain_text_child(&txn, &f)
+            .ok()
+            .map(|child| child.map(|t| t.get_string(&txn)).unwrap_or_default());
+        copy_xml(
+            &txn,
+            f.children(&txn).collect(),
+            &output,
+            &mut isolated.transact_mut(),
+            0,
+            &mut 100_000,
+            Some(&mut HashSet::new()),
+        )?;
         (expected, plain)
-    } else { ("[]".into(), Some(String::new())) };
-    let document = isolated.transact().encode_state_as_update_v1(&StateVector::default());
-    Ok(AnswerDocument { document, expected, plain_text })
+    } else {
+        ("[]".into(), Some(String::new()))
+    };
+    let document = isolated
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    Ok(AnswerDocument {
+        document,
+        expected,
+        plain_text,
+    })
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DocumentReceipt { bank: Bank, expected: String }
-pub fn save_answer_document(core: &Core, module: String, attempt: String, revision: String, leaf: String, document: Vec<u8>, expected: String) -> Result<DocumentReceipt, CoreError> {
-    if document.len() > 4 * 1024 * 1024 || expected.len() > 8 * 1024 * 1024 { return Err("Answer document is too large".into()); }
+pub struct DocumentReceipt {
+    bank: Bank,
+    expected: String,
+}
+pub fn save_answer_document(
+    core: &Core,
+    module: String,
+    attempt: String,
+    revision: String,
+    leaf: String,
+    document: Vec<u8>,
+    expected: String,
+) -> Result<DocumentReceipt, CoreError> {
+    if document.len() > 4 * 1024 * 1024 || expected.len() > 8 * 1024 * 1024 {
+        return Err("Answer document is too large".into());
+    }
     // Decode untrusted state into a disposable doc. Its updates NEVER enter the
     // module: only default's validated XML children can be transplanted.
     let isolated = Doc::new();
     let source = isolated.get_or_insert_xml_fragment("default");
-    isolated.transact_mut().apply_update(Update::decode_v1(&document).map_err(db_err)?).map_err(db_err)?;
+    isolated
+        .transact_mut()
+        .apply_update(Update::decode_v1(&document).map_err(db_err)?)
+        .map_err(db_err)?;
     let source_txn = isolated.transact();
-    if source_txn.has_missing_updates() || source_txn.root_refs().any(|(name, _)| name != "default") { return Err(invalid().into()); }
+    if source_txn.has_missing_updates() || source_txn.root_refs().any(|(name, _)| name != "default")
+    {
+        return Err(invalid().into());
+    }
     let next = token(&source_txn, &source)?;
-    let (bank, ()) = write(core, &module, Some([&attempt, &revision, &leaf]), |txn, root, bank| {
-        editable(bank.attempts.get(&attempt).ok_or_else(invalid)?)?;
-        let key = owner(bank, &attempt, &revision, &leaf)?;
-        let current = answer_fragment(txn, root, &key)?;
-        let actual = match current.as_ref() { Some(f) => token(txn, f)?, None => "[]".into() };
-        if actual == next { return Ok(()); } // lost receipt retry
-        if actual != expected { return Err("This answer changed elsewhere. Your local draft is retained; reopen before resolving the conflict.".into()); }
-        // Keep the shared fragment's identity. Concurrent offline replacements
-        // delete only their observed children; both new versions survive as
-        // sibling blocks on merge. The next open shows both for reconciliation.
-        let target = current.ok_or_else(invalid)?;
-        let len = target.len(txn);
-        if len > 0 { target.remove_range(txn, 0, len); }
-        copy_xml(&source_txn, source.children(&source_txn).collect(), &target, txn, 0, &mut 100_000, None)?;
-        Ok(())
-    })?;
-    Ok(DocumentReceipt { bank, expected: next })
+    let (bank, ()) = write(
+        core,
+        &module,
+        Some([&attempt, &revision, &leaf]),
+        |txn, root, bank| {
+            editable(bank.attempts.get(&attempt).ok_or_else(invalid)?)?;
+            let key = owner(bank, &attempt, &revision, &leaf)?;
+            let current = answer_fragment(txn, root, &key)?;
+            let actual = match current.as_ref() {
+                Some(f) => token(txn, f)?,
+                None => "[]".into(),
+            };
+            if actual == next {
+                return Ok(());
+            } // lost receipt retry
+            if actual != expected {
+                return Err("This answer changed elsewhere. Your local draft is retained; reopen before resolving the conflict.".into());
+            }
+            // Keep the shared fragment's identity. Concurrent offline replacements
+            // delete only their observed children; both new versions survive as
+            // sibling blocks on merge. The next open shows both for reconciliation.
+            let target = current.ok_or_else(invalid)?;
+            let len = target.len(txn);
+            if len > 0 {
+                target.remove_range(txn, 0, len);
+            }
+            copy_xml(
+                &source_txn,
+                source.children(&source_txn).collect(),
+                &target,
+                txn,
+                0,
+                &mut 100_000,
+                None,
+            )?;
+            Ok(())
+        },
+    )?;
+    Ok(DocumentReceipt {
+        bank,
+        expected: next,
+    })
 }
 
 /// Attach native-persisted assets only after validating pinned answer ownership.
@@ -451,74 +660,122 @@ pub fn save_canvas(
     height: f64,
     as_copy: bool,
 ) -> Result<SaveReceipt, CoreError> {
-    let (bank, ()) = write(core, &module, Some([&attempt_id, &revision_id, &leaf_part_id]), |txn, root, bank| {
-        for value in [&canvas_id, &source_id, &preview_id] { id(value)?; }
-        if let Some(expected) = &expected_source_id { id(expected)?; }
-        if source_id == preview_id || !width.is_finite() || !height.is_finite()
-            || width <= 0.0 || width > 100_000.0 || height <= 0.0 || height > 1_000_000.0 {
-            return Err("Invalid drawing dimensions or assets".into());
-        }
-        let attempt = bank.attempts.get(&attempt_id).filter(|a| !a.deleted)
-            .ok_or("This worksheet is unavailable. Your local drawing draft is retained.")?;
-        editable(attempt)?;
-        let revision = bank.revisions.get(&revision_id).filter(|r| attempt.questions.iter()
-            .any(|pin| pin.revision_id == revision_id && pin.question_id == r.question_id))
-            .ok_or("This question revision does not belong to this worksheet")?;
-        if !revision.parts.contains_key(&leaf_part_id) || revision.parts.values()
-            .any(|p| p.parent_id.as_ref() == Some(&leaf_part_id)) {
-            return Err("Drawings can only be saved to a leaf of the pinned question".into());
-        }
-        let key = serde_json::to_string(&[&attempt_id, &revision_id, &leaf_part_id]).map_err(db_err)?;
-        for (other_key, answer) in &bank.answers {
-            if other_key != &key && answer.canvases.contains_key(&canvas_id) {
-                return Err("This drawing belongs to another answer".into());
+    let (bank, ()) = write(
+        core,
+        &module,
+        Some([&attempt_id, &revision_id, &leaf_part_id]),
+        |txn, root, bank| {
+            for value in [&canvas_id, &source_id, &preview_id] {
+                id(value)?;
             }
-            for canvas in answer.canvases.values() {
-                for ink in canvas.revision.iter().chain(&canvas.copies) {
-                    if (ink.source_id == source_id && ink.preview_id != preview_id)
-                        || (ink.preview_id == preview_id && ink.source_id != source_id) {
-                        return Err("Drawing source and preview pairs are immutable".into());
+            if let Some(expected) = &expected_source_id {
+                id(expected)?;
+            }
+            if source_id == preview_id
+                || !width.is_finite()
+                || !height.is_finite()
+                || width <= 0.0
+                || width > 100_000.0
+                || height <= 0.0
+                || height > 1_000_000.0
+            {
+                return Err("Invalid drawing dimensions or assets".into());
+            }
+            let attempt = bank
+                .attempts
+                .get(&attempt_id)
+                .filter(|a| !a.deleted)
+                .ok_or("This worksheet is unavailable. Your local drawing draft is retained.")?;
+            editable(attempt)?;
+            let revision = bank
+                .revisions
+                .get(&revision_id)
+                .filter(|r| {
+                    attempt.questions.iter().any(|pin| {
+                        pin.revision_id == revision_id && pin.question_id == r.question_id
+                    })
+                })
+                .ok_or("This question revision does not belong to this worksheet")?;
+            if !revision.parts.contains_key(&leaf_part_id)
+                || revision
+                    .parts
+                    .values()
+                    .any(|p| p.parent_id.as_ref() == Some(&leaf_part_id))
+            {
+                return Err("Drawings can only be saved to a leaf of the pinned question".into());
+            }
+            let key = serde_json::to_string(&[&attempt_id, &revision_id, &leaf_part_id])
+                .map_err(db_err)?;
+            for (other_key, answer) in &bank.answers {
+                if other_key != &key && answer.canvases.contains_key(&canvas_id) {
+                    return Err("This drawing belongs to another answer".into());
+                }
+                for canvas in answer.canvases.values() {
+                    for ink in canvas.revision.iter().chain(&canvas.copies) {
+                        if (ink.source_id == source_id && ink.preview_id != preview_id)
+                            || (ink.preview_id == preview_id && ink.source_id != source_id)
+                        {
+                            return Err("Drawing source and preview pairs are immutable".into());
+                        }
                     }
                 }
             }
-        }
-        let current = bank.answers.get(&key).and_then(|a| a.canvases.get(&canvas_id));
-        // Retry after a durable write but lost receipt is harmless.
-        if current.is_some_and(|c| c.revision.iter().chain(&c.copies)
-            .any(|r| r.source_id == source_id && r.preview_id == preview_id)) { return Ok(()); }
-        if !as_copy && current.and_then(|c| c.revision.as_ref()).map(|r| &r.source_id) != expected_source_id.as_ref() {
-            return Err("This drawing changed. Reopen it and save a copy to keep both versions. Your local draft is retained.".into());
-        }
-        let answers = shared_map(txn, root, "answers")?;
-        let answer = shared_map(txn, &answers, &key)?;
-        let canvases = shared_map(txn, &answer, "canvases")?;
-        let pair = Any::from(std::collections::HashMap::from([
-            ("sourceId".to_owned(), Any::from(source_id.clone())),
-            ("previewId".to_owned(), Any::from(preview_id.clone())),
-        ]));
-        match canvases.get(txn, canvas_id.as_str()) {
-            Some(Out::YMap(canvas)) => {
-                if as_copy {
-                    let Some(Out::YArray(copies)) = canvas.get(txn, "copies") else { return Err(invalid()); };
-                    copies.push_back(txn, pair);
-                } else {
-                    canvas.insert(txn, "revision", pair);
+            let current = bank
+                .answers
+                .get(&key)
+                .and_then(|a| a.canvases.get(&canvas_id));
+            // Retry after a durable write but lost receipt is harmless.
+            if current.is_some_and(|c| {
+                c.revision
+                    .iter()
+                    .chain(&c.copies)
+                    .any(|r| r.source_id == source_id && r.preview_id == preview_id)
+            }) {
+                return Ok(());
+            }
+            if !as_copy
+                && current
+                    .and_then(|c| c.revision.as_ref())
+                    .map(|r| &r.source_id)
+                    != expected_source_id.as_ref()
+            {
+                return Err("This drawing changed. Reopen it and save a copy to keep both versions. Your local draft is retained.".into());
+            }
+            let answers = shared_map(txn, root, "answers")?;
+            let answer = shared_map(txn, &answers, &key)?;
+            let canvases = shared_map(txn, &answer, "canvases")?;
+            let pair = Any::from(std::collections::HashMap::from([
+                ("sourceId".to_owned(), Any::from(source_id.clone())),
+                ("previewId".to_owned(), Any::from(preview_id.clone())),
+            ]));
+            match canvases.get(txn, canvas_id.as_str()) {
+                Some(Out::YMap(canvas)) => {
+                    if as_copy {
+                        let Some(Out::YArray(copies)) = canvas.get(txn, "copies") else {
+                            return Err(invalid());
+                        };
+                        copies.push_back(txn, pair);
+                    } else {
+                        canvas.insert(txn, "revision", pair);
+                        canvas.insert(txn, "width", width);
+                        canvas.insert(txn, "height", height);
+                    }
+                }
+                None => {
+                    let canvas = canvases.insert(txn, canvas_id.as_str(), MapPrelim::default());
                     canvas.insert(txn, "width", width);
                     canvas.insert(txn, "height", height);
+                    canvas.insert(txn, "revision", pair);
+                    canvas.insert(txn, "copies", ArrayPrelim::default());
+                    let Some(Out::YArray(order)) = answer.get(txn, "canvasOrder") else {
+                        return Err(invalid());
+                    };
+                    order.push_back(txn, canvas_id.as_str());
                 }
+                _ => return Err(invalid()),
             }
-            None => {
-                let canvas = canvases.insert(txn, canvas_id.as_str(), MapPrelim::default());
-                canvas.insert(txn, "width", width);
-                canvas.insert(txn, "height", height);
-                canvas.insert(txn, "revision", pair);
-                canvas.insert(txn, "copies", ArrayPrelim::default());
-                let Some(Out::YArray(order)) = answer.get(txn, "canvasOrder") else { return Err(invalid()); };
-                order.push_back(txn, canvas_id.as_str());
-            }
-            _ => return Err(invalid()),
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     Ok(SaveReceipt { bank })
 }

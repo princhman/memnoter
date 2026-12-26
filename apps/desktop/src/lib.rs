@@ -1,9 +1,12 @@
 use memnoter_core::{Core, CoreError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+mod agent_chats;
+mod agents;
 mod latex;
 mod import_folder;
 mod import_anki;
+mod export_cards;
 mod pdf_picker;
 mod local_backup;
 #[cfg(target_os = "macos")]
@@ -19,6 +22,8 @@ mod sync_credentials;
 mod development_data;
 #[cfg(target_os = "macos")]
 mod drawing;
+#[cfg(desktop)]
+mod recording;
 #[derive(Default)]
 struct ExitGate(AtomicBool);
 #[tauri::command]
@@ -39,6 +44,9 @@ fn confirm_restart(window: tauri::WebviewWindow) -> Result<(), String> {
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
     app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+    #[cfg(desktop)]
+    recording::shutdown(app);
+    app.state::<agents::Agents>().stop_all();
     app.restart();
 }
 
@@ -136,9 +144,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(latex::WindowProjects::default())
         .manage(latex::ArchiveRequests::default())
+        .manage(agents::Agents::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 latex::close_window(window);
+                window.state::<agents::Agents>().stop_window(window.label());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if !window.app_handle().state::<ExitGate>().0.load(Ordering::SeqCst) {
@@ -148,6 +158,10 @@ pub fn run() {
                     api.prevent_close();
                     #[cfg(target_os = "macos")]
                     drawing::close(window.app_handle(), Some(window.label()));
+                    #[cfg(any(windows, target_os = "linux"))]
+                    if recording::on_close(window) {
+                        return;
+                    }
                     windows::close_requested(window);
                 }
             }
@@ -197,6 +211,8 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(3600));
                 }
             });
+            #[cfg(desktop)]
+            recording::start(app.handle(), core.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -206,6 +222,36 @@ pub fn run() {
             drawing::drawing_committed,
             #[cfg(target_os = "macos")]
             menu::set_editor_history,
+            #[cfg(desktop)]
+            recording::recording_status,
+            #[cfg(desktop)]
+            recording::recording_configure,
+            #[cfg(desktop)]
+            recording::recording_download,
+            #[cfg(desktop)]
+            recording::recording_cancel_download,
+            #[cfg(desktop)]
+            recording::recording_delete_model,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_wav,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_seconds,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_close_asked,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_stop_and_close,
+            #[cfg(desktop)]
+            recording::recording_start,
+            #[cfg(desktop)]
+            recording::recording_stop,
+            #[cfg(desktop)]
+            recording::recording_cut,
+            #[cfg(desktop)]
+            recording::recording_take_saved,
+            #[cfg(desktop)]
+            recording::recording_progress,
+            #[cfg(desktop)]
+            recording::recording_retry,
             windows::open_window,
             windows::show_main_settings,
             windows::request_desktop_file,
@@ -221,9 +267,15 @@ pub fn run() {
             import_folder::pick_import_folder,
             import_folder::pick_import_image_folder,
             import_anki::pick_anki_package,
+            import_anki::open_anki_bytes,
             import_anki::read_anki_media,
+            import_anki::begin_anki_media,
+            import_anki::stage_anki_media,
             import_anki::import_anki_module,
+            import_anki::discard_anki_media,
             import_anki::close_anki_package,
+            export_cards::export_cards,
+            export_cards::cancel_card_export,
             pdf_picker::pick_pdfs,
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,
@@ -241,6 +293,20 @@ pub fn run() {
             latex::latex_disable_instant,
             latex::latex_sync_forward,
             latex::latex_sync_inverse,
+            agents::agent_probe,
+            agents::agent_setup,
+            agents::agent_setup_cancel,
+            agents::agent_setup_status,
+            agents::agent_start,
+            agents::agent_send,
+            agents::agent_account,
+            agents::agent_sign_in,
+            agents::agent_stop,
+            agents::agent_stop_all,
+            agent_chats::agent_chat_list,
+            agent_chats::agent_chat_read,
+            agent_chats::agent_chat_write,
+            agent_chats::agent_chat_delete,
             spelling::check_spelling,
             spelling::add_to_dictionary,
             spelling::spelling_languages,
@@ -252,6 +318,9 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+                #[cfg(desktop)]
+                recording::shutdown(app);
+                app.state::<agents::Agents>().stop_all();
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {

@@ -34,7 +34,10 @@ test('PDF crops create nested revisioned questions through the gated real core a
     await page.goto(url);
     await page.getByRole('region',{name:'Question bank',exact:true}).waitFor();
     const crop=async({waitForDialog=true}={})=>{
-      const tool = page.getByRole('button',{name:'Crop question',exact:true});
+      // Saving re-arms the tool. Read its pressed state only after the pending
+      // dialog releases it, so a queued click cannot switch it back off.
+      const tool = page.getByRole('button',{name:'Crop question',exact:true}).and(page.locator(':enabled'));
+      await tool.waitFor();
       if (await tool.getAttribute('aria-pressed') !== 'true') await tool.click();
       const area=page.getByLabel('Drag a region on this PDF page').first();await area.waitFor();
       const box=await area.boundingBox();await page.mouse.move(box.x+box.width*.25,box.y+box.height*.25);await page.mouse.down();await page.mouse.move(box.x+box.width*.75,box.y+box.height*.75);await page.mouse.up();
@@ -219,5 +222,55 @@ test('PDF crops create nested revisioned questions through the gated real core a
     const updated = await call('question_bank_get', { moduleId: module });
     const mixed = Object.values(updated.attempts).find(attempt => attempt.title === 'Mixed practice');
     assert.deepEqual(mixed.questions.map(pin => pin.questionId), [firstMotion, secondMotion, forcesQuestion]);
+
+    await page.getByRole('navigation', { name: 'breadcrumb' })
+      .getByRole('button', { name: 'Questions', exact: true }).click();
+    const worksheets = page.getByRole('region', { name: 'Worksheets', exact: true });
+    await worksheets.getByRole('button', { name: 'Actions for Motion', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Delete worksheet', exact: true }).click();
+    const confirm = page.getByRole('dialog', { name: 'Delete worksheet?', exact: true });
+    await confirm.getByRole('button', { name: 'Delete worksheet', exact: true }).click();
+    await worksheets.getByTitle('Motion', { exact: true }).waitFor({ state: 'detached' });
+    await worksheets.getByTitle('Mixed practice', { exact: true }).waitFor();
+    const remaining = Object.values((await call('question_bank_get', { moduleId: module })).attempts).filter(attempt => !attempt.deleted);
+    assert.deepEqual(remaining.map(attempt => attempt.title), ['Mixed practice']);
+
+    await worksheets.getByRole('button', { name: 'Resume Mixed practice', exact: true }).click();
+    const mixedSheet = page.getByRole('region', { name: 'Mixed practice', exact: true });
+    await mixedSheet.locator('.worksheet-answer-input').first().waitFor();
+    assert.equal(await mixedSheet.getByRole('button', { name: /^Mark / }).count(), 0, 'marking waits for Finish');
+    await page.getByRole('button', { name: 'Finish', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Finish worksheet?', exact: true }).getByRole('button', { name: 'Finish', exact: true }).click();
+    // Full marks everywhere except one part of the first question.
+    let marked = 0;
+    for (let question = 0; question < 3; question++) {
+      if (question) await page.getByRole('button', { name: 'Next question', exact: true }).click();
+      const unmarked = mixedSheet.getByRole('button', { name: /^Mark / });
+      await unmarked.first().waitFor();
+      for (let left = await unmarked.count(); left > 0; left--, marked++) {
+        const label = (await unmarked.first().getAttribute('aria-label')).replace('Mark ', '');
+        await unmarked.first().click();
+        const asking = page.getByRole('group', { name: `Total marks for ${label}`, exact: true });
+        if (marked === 0) {
+          await asking.getByRole('textbox', { name: 'Other total' }).fill('12');
+          await page.keyboard.press('Enter');
+        } else await asking.getByRole('button', { name: 'Out of 2', exact: true }).click();
+        const score = marked === 0 ? '9 of 12 marks' : '2 of 2 marks';
+        await page.getByRole('group', { name: `Marks for ${label}`, exact: true }).getByRole('button', { name: score, exact: true }).click();
+        await mixedSheet.getByRole('button', { name: `${label}: ${score}`, exact: true }).waitFor();
+      }
+    }
+    const total = `${9 + 2 * (marked - 1)}/${12 + 2 * (marked - 1)}`;
+    await page.getByText(total, { exact: true }).waitFor();
+    await page.getByRole('navigation', { name: 'breadcrumb' })
+      .getByRole('button', { name: 'Questions', exact: true }).click();
+    await worksheets.getByText(total, { exact: true }).waitFor();
+    await worksheets.getByRole('button', { name: 'Review Mixed practice', exact: true }).waitFor();
+    await worksheets.getByRole('button', { name: 'Actions for Mixed practice', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Practise lost marks', exact: true }).click();
+    await page.getByRole('region', { name: 'Practice: Mixed practice', exact: true }).waitFor();
+    const practice = Object.values((await call('question_bank_get', { moduleId: module })).attempts).find(attempt => attempt.title === 'Practice: Mixed practice');
+    assert.deepEqual(practice.questions.map(pin => pin.questionId), [firstMotion]);
+    assert.equal(Object.keys((await call('worksheet_marks', { moduleId: module })).scores).length, marked);
   } finally {await browser?.close();await server?.close();child.stdin.end();await new Promise(resolve=>child.on('exit',resolve));}
 });

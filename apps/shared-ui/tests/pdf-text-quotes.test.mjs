@@ -39,7 +39,7 @@ test('text quotes insert atomically through the normal note owner and survive HT
     assert.ok(lateText.indexOf('Before') < lateText.indexOf('Late reader quote') && lateText.indexOf('Late reader quote') < lateText.lastIndexOf('after'), lateText);
     await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-quotes.html`);
     await page.waitForFunction(() => window.textQuoteTest);
-    const parts = [1, 2].map(page => ({ text: page === 1 ? '<script>unsafe & editable</script>\nSecond line' : 'Next page', source: { documentId: 'pdf-one', page, name: 'Lecture.pdf', region: { x: .1, y: .2, width: .5, height: .4 } } }));
+    const parts = [1, 2].map(page => ({ text: page === 1 ? '<script>unsafe & editable</script>\nSecond line' : 'Next page x2 12', ...page === 2 && { content: [['Next page ', { tex: 'x^2', display: false }], [{ tex: '\\frac{1}{2}', display: true }]] }, source: { documentId: 'pdf-one', page, name: 'Lecture.pdf', region: { x: .1, y: .2, width: .5, height: .4 } } }));
     await page.evaluate(() => { const { editor } = window.textQuoteTest; editor.commands.setContent('<p>before after</p>'); editor.commands.setTextSelection({ from: 8, to: 13 }); });
     const inserted = await page.evaluate(parts => {
       const { editor, owner } = window.textQuoteTest;
@@ -57,6 +57,10 @@ test('text quotes insert atomically through the normal note owner and survive HT
     assert.ok(quotes.every(node => /^[0-9a-f-]{36}$/.test(node.attrs.quoteId) && !('imageId' in node.attrs)));
     assert.notEqual(quotes[0].attrs.quoteId, quotes[1].attrs.quoteId);
     assert.equal(inserted.json.content[0].content[0].text, 'before '); assert.equal(inserted.json.content.at(-1).content[0].text, 'after');
+    assert.deepEqual(quotes[1].content.map(({ type, content }) => ({ type, content: content.map(({ attrs, ...node }) => node) })), [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Next page ' }, { type: 'inlineMath', content: [{ type: 'text', text: 'x^2' }] }] },
+      { type: 'paragraph', content: [{ type: 'inlineMath', content: [{ type: 'text', text: '\\displaystyle \\frac{1}{2}' }] }] },
+    ]);
     assert.ok(inserted.html.includes('&lt;script&gt;'));
     const persisted = await page.evaluate(async html => {
       const { editor, Y, Editor, noteExtensions, flushAll } = window.textQuoteTest;

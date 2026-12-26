@@ -183,6 +183,17 @@ export interface SidebarSectionSnapshot {
   error?: string;
 }
 export type MentionReference = { kind: "heading" | "image" | "question" | "worksheet"; nodeId: string };
+export interface NativeTodoCapture {
+  module_id: string;
+  title: string;
+  source?: {
+    type: "heading" | "question";
+    module_id: string;
+    label: string;
+    heading_id?: string;
+    question_id?: string;
+  };
+}
 export interface NativeEvents {
   viewState: NativeViewState;
   cardsChanged: null;
@@ -198,11 +209,12 @@ export interface NativeEvents {
   slideshow: { open: boolean };
   editDrawing: { moduleId: string; imageId: string; sourceId: string | null };
   pickPdfs: { moduleId: string };
+  captureTodo: NativeTodoCapture;
   openModule: { moduleId: string; reference?: MentionReference };
   pdfViewState: { documentId: string; page: number; zoom: number };
   pdfState: { moduleId: string | null; open: boolean; coveringNote: boolean; focused: boolean };
   worksheetEditorState: { active: boolean; moduleId: string; answerId?: string } & Partial<EditorState>;
-  worksheetState: { title: string | null; answered: number; total: number; status: string; index: number; count: number; finished?: boolean; labels?: string[] };
+  worksheetState: { title: string | null; answered: number; total: number; status: string; index: number; count: number; finished?: boolean; score?: string; labels?: string[] };
   questionBankState: { open: boolean; moduleId: string | null; controls?: { visible: boolean; reordering: boolean; reorderDisabled: boolean; newWorksheetVisible: boolean; worksheetDisabled: boolean } };
   pdfReader: PdfReaderState | null;
   pdfSelectionChanged: PdfSelectionState;
@@ -238,6 +250,7 @@ export interface EditorApi {
   reorderSidebarSection(move: SectionReorder): Promise<void>;
   setSidebarSectionsTracking(enabled: boolean): void;
   navigateSidebar(moduleId: string, target: SidebarTarget): SidebarNavigationResult;
+  readTodoCapture(moduleId: string, moduleName: string): NativeTodoCapture | null;
   navigateMention(moduleId: string, reference: MentionReference): boolean;
   setOutlineTracking(enabled: boolean): void;
   focus(): boolean;

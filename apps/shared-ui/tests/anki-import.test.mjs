@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Editor } from "@tiptap/core";
 import { editorExtensions } from "./support/editor.mjs";
+import { audioLabel, AUDIO_FALLBACK } from "../src/lib/card-audio.ts";
 import { extractCards } from "../src/lib/cards.ts";
 import { htmlToLines, joinLines } from "../src/lib/anki-html.ts";
 import { defaultSelection, deckTree, prepareAnkiImport } from "../src/lib/anki-import.ts";
@@ -40,16 +41,24 @@ test("decks sort naturally and missing parent decks are filled in", () => {
 });
 
 test("HTML flattens to lines, math nodes and links without losing text", () => {
-  const { lines, images } = htmlToLines(
+  const { lines, images, sounds } = htmlToLines(
     '<b>Bold</b> and <i>it</i>&nbsp;\\(x &lt; y\\)<br><ol><li>One</li><li>Two<ul><li>Sub</li></ul></li></ol>' +
     '<pre><code class="language-c">int a;\n  return a;</code></pre><img src="a b.png" alt="pic"> [sound:x.mp3]<a href="https://x.dev">link</a>');
   const plain = lines.map(line => line.map(node => node.type === "inlineMath" ? `$${node.content[0].text}$` : node.text).join("").replace(/ /g, "~"));
   assert.deepEqual(plain, ["Bold and it $x < y$", "1. One", "2. Two", "~~- Sub", "int a;", "  return a;", "link"]);
   assert.deepEqual(images, [{ src: "a b.png", alt: "pic" }]);
+  assert.deepEqual(sounds, ["x.mp3"]);
   assert.deepEqual(lines[0][0].marks, [{ type: "bold" }]);
   assert.deepEqual(lines[4][0].marks, [{ type: "code" }]);
   assert.deepEqual(lines[6][0].marks, [{ type: "link", attrs: { href: "https://x.dev" } }]);
   assert.equal(joinLines([[{ type: "text", text: "a" }], [{ type: "text", text: "b" }]]).map(node => node.type).join(), "text,hardBreak,text");
+});
+
+test("unknown tags with inherited names keep their text without adding marks", () => {
+  for (const tag of ["constructor", "__proto__"]) {
+    const { lines } = htmlToLines(`<${tag}><b>Example</b></${tag}>`);
+    assert.deepEqual(lines, [[{ type: "text", text: "Example", marks: [{ type: "bold" }] }]]);
+  }
 });
 
 function editorFor(document) {
@@ -104,9 +113,10 @@ test("modules convert to documents the real editor accepts, with the cards that 
     assert.equal(text(map.back), "1. Applies f\n2. to each");
     assert.deepEqual(cards.filter(card => card.id.endsWith(":reverse")).length, 1);
     const images = [];
-    c0002.state.doc.descendants(node => { if (node.type.name === "image") images.push(node.attrs.fileId); });
-    assert.deepEqual(images, ["pic.png"], "an image-only answer keeps its picture beside the card");
-    assert.equal(text(cards[1].back), "(image)");
+    c0002.state.doc.descendants(node => { if (node.type.name === "inlineImage") images.push(node.attrs.fileId); });
+    assert.deepEqual(images, ["pic.png"]);
+    assert.equal(text(cards[1].back).trimEnd(), "(image)");
+    assert.deepEqual(cards[1].back.at(-1), { type: "image", fileId: "pic.png", alt: "" });
   } finally { c0002.destroy(); }
 
   const c0003 = editorFor(plan.modules[1].document);
@@ -127,7 +137,6 @@ test("warnings explain what could not come across and unselected decks stay out"
   const plan = prepareAnkiImport(pkg, selection);
   assert.deepEqual(plan.warnings, [
     "1 note of type Lonely can't be imported.",
-    "Images inside cards are placed below the card. (2)",
     "Images in SVG format can't be imported.",
     "An image the notes refer to is missing from the package.",
     "A card with an empty front or back was skipped.",
@@ -176,7 +185,73 @@ test("a cloze blank holding only an image does not shift the other blanks' histo
     { noteId: 1, deckId: 1, notetype: "Cloze", kind: "cloze", text: '{{c1::<img src="pic.png">}} and {{c2::text answer}}', extra: "", cards: [{ ...schedule, ord: 0 }, { ...schedule, ord: 1 }] },
   ] };
   const module = prepareAnkiImport(source, defaultSelection(source.decks)).modules[0];
-  assert.deepEqual(module.histories.map(h => h.anki.ord), [1]);
+  assert.deepEqual(module.histories.map(h => h.anki.ord), [0, 1]);
+  const editor = editorFor(module.document);
+  try {
+    const cards = extractCards(editor.state.doc);
+    assert.deepEqual(cards.map(card => card.id), module.histories.map(history => history.cardId));
+    const answer = cards[0].back.find(segment => segment.type === "cloze");
+    assert.equal(answer.children.find(segment => segment.type === "image").fileId, "pic.png");
+  } finally { editor.destroy(); }
+});
+
+test("TeX clozes keep nested groups and escaped braces, and ambiguous formulas stay intact", () => {
+  const ambiguous = String.raw`{{c3::\frac{x}{y}} + z`;
+  const source = {
+    decks: [{ id: 1, name: "Math", cardCount: 3 }], media: [], warnings: [],
+    items: [{
+      noteId: 1, deckId: 1, notetype: "Cloze", kind: "cloze",
+      text: String.raw`\(x + {{c1::\frac{1}{\sqrt{x}} + y}}\); \(\text{before {{c2::\{x\}::hint}}} + y\); \(${ambiguous}\).`,
+      extra: "",
+      cards: [0, 1, 2].map(ord => ({ kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [], ord })),
+    }],
+  };
+  const plan = prepareAnkiImport(source, defaultSelection(source.decks));
+  assert.equal(plan.cards, 0);
+  assert.equal(plan.skippedCards, 3);
+  assert.match(plan.warnings.join("\n"), /ambiguous cloze in a formula was left out/);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const formulas = [];
+    editor.state.doc.descendants(node => { if (node.type.name === "inlineMath") formulas.push(node.textContent); });
+    assert.deepEqual(formulas, [String.raw`x + \frac{1}{\sqrt{x}} + y`, String.raw`\text{before \{x\}} + y`, ambiguous]);
+    assert.match(editor.state.doc.textContent, /Blank 2 hint: hint/);
+  } finally { editor.destroy(); }
+});
+
+test("whole inline formulas become clozes and partial formulas retain their text", () => {
+  const schedule = { kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [] };
+  const source = {
+    decks: [{ id: 1, name: "Math", cardCount: 3 }], media: [], warnings: [],
+    items: [{
+      noteId: 1, deckId: 1, notetype: "Cloze", kind: "cloze",
+      text: String.raw`Find \( {{c3::\frac{x}{y}}} \); \( {{c4::a}} + b \); and {{c5::explain}}.`,
+      extra: "", cards: [2, 3, 4].map(ord => ({ ...schedule, ord })),
+    }],
+  };
+  const plan = prepareAnkiImport(source, defaultSelection(source.decks));
+  assert.equal(plan.cards, 2);
+  assert.equal(plan.skippedCards, 1);
+  assert.match(plan.warnings.join("\n"), /hid part of a formula was skipped/);
+  const module = plan.modules[0];
+  const editor = editorFor(module.document);
+  try {
+    const cards = extractCards(editor.state.doc);
+    assert.deepEqual(cards.map(card => card.id), module.histories.map(history => history.cardId));
+    assert.deepEqual(module.histories.map(history => history.anki.ord), [2, 4]);
+    assert.ok(cards[0].front.some(segment => segment.type === "blank"));
+    assert.ok(cards[0].front.some(segment => segment.type === "math" && segment.tex === "a + b"));
+    const answer = cards[0].back.find(segment => segment.type === "cloze");
+    assert.deepEqual(answer.children, [{ type: "math", tex: "\\frac{x}{y}" }]);
+  } finally { editor.destroy(); }
+  const partialOnly = prepareAnkiImport({
+    ...source,
+    decks: [{ ...source.decks[0], cardCount: 1 }],
+    items: [{ ...source.items[0], text: "\\( {{c4::a}} + b \\)", cards: [{ ...schedule, ord: 3 }] }],
+  }, defaultSelection(source.decks));
+  assert.equal(partialOnly.cards, 0);
+  assert.equal(partialOnly.skippedCards, 1);
+  assert.equal(partialOnly.modules[0].document.content[0].content[0].content[0].text, "a + b");
 });
 
 test("large modules split at card boundaries and keep their headings and review histories", () => {
@@ -230,12 +305,63 @@ test("images in Notes, Header and Back Extra survive even without accompanying t
   const plan = prepareAnkiImport(source, defaultSelection(source.decks));
   const module = plan.modules[0];
   assert.deepEqual(plan.images, source.media);
-  assert.deepEqual(module.document.content.filter(node => node.type === "image").map(node => node.attrs.fileId), source.media);
+  assert.deepEqual(module.document.content.filter(node => node.type === "image").map(node => node.attrs.fileId), source.media.slice(1));
   const editor = editorFor(module.document);
   try {
     const cards = extractCards(editor.state.doc);
     assert.equal(cards.length, 2);
+    assert.deepEqual(cards[0].back.at(-1), { type: "image", fileId: "notes.png", alt: "" });
     assert.equal(cards[1].id, module.histories[0].cardId);
+  } finally { editor.destroy(); }
+});
+
+test("basic imports keep pictures and sound in order on both faces and warn about missing media", () => {
+  const decks = [{ id: 1, name: "Media", cardCount: 2 }];
+  const front = 'Look at <img src="front%20view.png" alt="Front view"> [sound:front.mp3] and name it.';
+  const back = 'Answer <img src="back.jpg" alt="Back view"><img src="missing.png"> [sound:missing.mp3]';
+  const source = { decks, media: ["front view.png", "back.jpg", "front.mp3"], warnings: [], items: [
+    { noteId: 1, deckId: 1, kind: "basic", front, back, extra: "", reversed: true },
+  ] };
+  const plan = prepareAnkiImport(source, defaultSelection(decks));
+  assert.deepEqual(plan.images, ["front view.png", "front.mp3", "back.jpg"]);
+  assert.deepEqual(plan.warnings, [
+    "An image the notes refer to is missing from the package.",
+    "An audio file the notes refer to is missing from the package.",
+  ]);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const [forward, reverse] = extractCards(editor.state.doc);
+    assert.deepEqual(forward.front, [
+      { type: "text", text: "Look at " },
+      { type: "image", fileId: "front view.png", alt: "Front view" },
+      { type: "text", text: " " },
+      { type: "image", fileId: "front.mp3", alt: "memnoter-audio:mpeg:front.mp3" },
+      { type: "text", text: " and name it." },
+    ]);
+    assert.deepEqual(forward.back.at(-1), { type: "image", fileId: "back.jpg", alt: "Back view" });
+    assert.deepEqual(reverse.front, forward.back);
+    assert.deepEqual(reverse.back, forward.front);
+    assert.deepEqual(plan.modules[0].document.content.map(block => block.type), ["paragraph"]);
+  } finally { editor.destroy(); }
+});
+
+test("the import summary reports image occlusion audio preserved in the note", () => {
+  const decks = [{ id: 1, name: "Listening", cardCount: 1 }];
+  const media = ["scan.jpg", "header.mp3", "extra.ogg"];
+  const plan = prepareAnkiImport({ decks, media, warnings: [], items: [
+    { noteId: 1, deckId: 1, kind: "occlusion", image: "scan.jpg", masks: [mask("a", 0.1)],
+      header: "[sound:header.mp3]", extra: "[sound:extra.ogg]", cards: [{ ord: 0, mask: "a" }] },
+  ] }, defaultSelection(decks));
+  assert.deepEqual(plan.warnings, ["Image occlusion audio from Header or Back Extra stayed in the note."]);
+  assert.deepEqual(plan.images, media);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const audio = [];
+    editor.state.doc.descendants(node => {
+      if (audioLabel(node.attrs.alt)) audio.push(node.attrs.fileId);
+    });
+    assert.deepEqual(audio, media.slice(1));
+    assert.equal(extractCards(editor.state.doc)[0].kind, "occlusion");
   } finally { editor.destroy(); }
 });
 
@@ -268,4 +394,57 @@ test("a selected deck imports only its own directions, blanks and masks with the
       assert.equal(module.document.content.at(-1).attrs.masks.length, target.id);
     } finally { editor.destroy(); }
   }
+});
+
+test("audio-only and cloze Anki fields keep playable media on the right side", () => {
+  const decks = [{ id: 1, name: "Listening", cardCount: 2 }];
+  const plan = prepareAnkiImport({
+    decks, warnings: [], media: ["one.mp3", "two.m4a", "three.ogg", "four.wav", "diagram.png"],
+    items: [
+      { noteId: 1, deckId: 1, kind: "basic", front: "[sound:one.mp3]",
+        back: '<audio><source src="missing.mp3"><source src="two.m4a"></audio>', extra: "", reversed: false },
+      { noteId: 2, deckId: 1, kind: "cloze", text: "[sound:one.mp3] {{c1::[sound:three.ogg]}}",
+        extra: '[sound:four.wav]<img src="diagram.png">' },
+    ],
+  }, defaultSelection(decks));
+  assert.deepEqual(plan.warnings, []);
+  assert.deepEqual(plan.images, ["one.mp3", "two.m4a", "three.ogg", "four.wav", "diagram.png"]);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    const [basicCard, clozeCard] = extractCards(editor.state.doc);
+    const sources = segments => segments.flatMap(segment => segment.type === "image" ? [segment.fileId]
+      : segment.type === "cloze" ? sources(segment.children) : []);
+    assert.deepEqual(sources(basicCard.front), ["one.mp3"]);
+    assert.deepEqual(sources(basicCard.back), ["two.m4a"]);
+    assert.equal(audioLabel(basicCard.back[0].alt).mime, "audio/mp4");
+    assert.equal(basicCard.front.length, 1, "the released fallback never appears on the new face");
+    assert.ok(editor.state.doc.textContent.includes(AUDIO_FALLBACK + " :: " + AUDIO_FALLBACK),
+      "both faces still have text in a released editor");
+    assert.deepEqual(sources(clozeCard.front), ["one.mp3"]);
+    assert.deepEqual(sources(clozeCard.back), ["one.mp3", "three.ogg", "four.wav", "diagram.png"]);
+  } finally { editor.destroy(); }
+});
+
+test("only unimported siblings enter the plan, and extra fields and hints stay readable", () => {
+  const decks = [{ id: 1, name: "Study", cardCount: 4 }];
+  const state = { kind: "new", suspended: false, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, reviews: [] };
+  const items = [
+    { noteId: 1, deckId: 1, kind: "basic", reversed: true, front: "Question", back: "Answer",
+      extra: "Sources: <b>chapter four</b>", cards: [{ ...state, guid: "qa", ord: 0 }, { ...state, guid: "qa", ord: 1 }] },
+    { noteId: 2, deckId: 1, kind: "cloze", text: "The {{c1::P wave::<i>first wave</i>}} precedes {{c2::QRS}}",
+      extra: "Notes: ECG lead II", cards: [{ ...state, guid: "ecg", ord: 0 }, { ...state, guid: "ecg", ord: 1 }] },
+  ];
+  const plan = prepareAnkiImport({ decks, items, media: [], warnings: [] }, {
+    ...defaultSelection(decks), skipSourceKeys: [JSON.stringify(["anki", "qa", 0])],
+  });
+  assert.equal(plan.duplicateCards, 1);
+  assert.equal(plan.cards, 3);
+  const editor = editorFor(plan.modules[0].document);
+  try {
+    assert.match(editor.state.doc.textContent, /Sources: chapter four/);
+    assert.match(editor.state.doc.textContent, /Blank 1 hint: first wave.*Notes: ECG lead II/);
+    const [reverse, cloze] = extractCards(editor.state.doc);
+    assert.equal(reverse.front[0].text, "Answer");
+    assert.equal(cloze.back.find(segment => segment.type === "cloze").children[0].text, "P wave");
+  } finally { editor.destroy(); }
 });

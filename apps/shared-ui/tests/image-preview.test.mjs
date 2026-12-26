@@ -229,8 +229,10 @@ test("a drawing keeps its previous preview and shows progress until the replacem
   let browser;
   try {
     await server.listen(); browser = await webkit.launch();
-    const page = await browser.newPage();
+    const page = await browser.newPage({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
     await page.addInitScript(() => {
+      // Exercise the portable preview without the Mac recoloring path.
+      Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
       window.installTestBridge({ tauri: { invoke: (command, args) => {
         if (command === "resolve_card_image") {
           if (args.fileId === "missing-file") return Promise.reject(new Error("Not downloaded"));

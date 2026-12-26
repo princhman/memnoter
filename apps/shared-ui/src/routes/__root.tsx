@@ -1,14 +1,14 @@
+import { useModuleSectionNavigation, useModuleSectionScope } from "@/components/module-section-menu";
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
 import { UpdateNotice } from "@/components/update-notice";
 import { isShowingModule } from "@/lib/open-module";
 import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
-import { FilesPanelButton, PdfHeaderActions } from "@/components/pdf-header-actions";
+import { PdfHeaderActions } from "@/components/pdf-header-actions";
 import { action, formatKeys } from "@/lib/shortcuts";
-import { CardCounts } from "@/components/card-counts";
-import { reviewActionsStore } from "@/lib/review-actions";
-import { openReview } from "@/components/card-navigation-guard";
+import { inReviewSession, REVIEW_SECTION_EVENT, type ReviewSearch } from "@/lib/review-resume";
+import { useBackToReview, useOpenStatistics, useStatisticsShortcut } from "@/hooks/use-statistics";
 import { BackupEditsDialog, notifyOfBackupEdits } from "@/components/settings/backup-edits-dialog";
 import { useLocalBackup } from "@/lib/local-backup";
 import { bootstrapNotes } from "@/lib/bootstrap";
@@ -17,7 +17,12 @@ import { startSync } from "@/lib/sync/manager";
 import { MODULE_DELETED_REMOTELY_EVENT } from "@/lib/sync/apply-remote";
 import AppSidebar from "@/components/app-sidebar";
 import { isSecondaryWindow, isTauri, listen } from "@/lib/backend";
+import { StudyMore } from "@/components/study-more";
+import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
+import { ModuleStudySettings } from "@/components/settings/module-study-settings";
+import { ExportCards } from "@/components/export-cards";
 import CreateModule from "@/components/create-module";
+import { TodoCapture } from "@/components/todo/capture";
 import {
   SidebarInset,
   SidebarProvider,
@@ -29,24 +34,29 @@ import { useSectionNavigationShortcuts } from "@/hooks/use-section-navigation-sh
 import { FileBreadcrumb } from "@/components/file-breadcrumb";
 import { useAnyWorksheetOpen, WORKSHEET_ACTIONS_SLOT } from "@/lib/pdf-pane";
 import { ModuleReviewButton } from "@/components/module-review-button";
+import { AgentDock } from "@/components/agent/dock";
+import { SidePanelButton } from "@/components/side-panel-tabs";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { UndoRedo } from "@/components/undo-redo";
+import { LectureButton } from "@/components/lecture-button";
+import { useSavedRecordingToasts } from "@/lib/lecture";
 import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ToolButton } from "@/components/ui/tool-button";
-import { ArrowLeft, ArrowRight, Layers, Settings } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChartColumn, Layers, PanelsTopLeft, Play, Settings } from "lucide-react";
 import { useSelector } from "@tanstack/react-store";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import SaveStatus from "@/components/save-status";
+import CloseWhileRecording from "@/components/close-while-recording";
 import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react";
-import { useCommand } from "@/lib/commands";
+import { registerCommand, useCommand } from "@/lib/commands";
 import { NAVIGATE_BACK_EVENT, NAVIGATE_FORWARD_EVENT, OPEN_SETTINGS_EVENT, requestApp, usesNativeMenuShortcuts } from "@/lib/app-events";
 
 const backAction = action("navigation.back");
 const forwardAction = action("navigation.forward");
 
-function NavigationButtons() {
+function NavigationButtons({ backToReview }: { backToReview?: () => void }) {
   const { history } = useRouter();
   const { navigation } = window as Window & {
     navigation?: EventTarget & { canGoBack: boolean; canGoForward: boolean };
@@ -68,8 +78,9 @@ function NavigationButtons() {
   const canGoBack = useSyncExternalStore(subscribe, getCanGoBack);
   const canGoForward = useSyncExternalStore(subscribe, getCanGoForward);
   const goBack = useCallback(() => {
-    if (getCanGoBack()) history.back();
-  }, [history, getCanGoBack]);
+    if (backToReview) backToReview();
+    else if (getCanGoBack()) history.back();
+  }, [history, getCanGoBack, backToReview]);
   const goForward = useCallback(() => {
     if (getCanGoForward()) history.forward();
   }, [history, getCanGoForward]);
@@ -136,7 +147,7 @@ function NavigationButtons() {
 
   return (
     <div className="flex shrink-0 items-center" role="group" aria-label="Page navigation">
-      <ToolButton label={backAction.title} hint={formatKeys(backAction.keys)} side="bottom" disabled={!canGoBack} onClick={goBack}>
+      <ToolButton label={backAction.title} hint={formatKeys(backAction.keys)} side="bottom" disabled={!canGoBack && !backToReview} onClick={goBack}>
         <ArrowLeft />
       </ToolButton>
       <ToolButton label={forwardAction.title} hint={formatKeys(forwardAction.keys)} side="bottom" disabled={!canGoForward} onClick={goForward}>
@@ -161,31 +172,58 @@ function SectionShortcuts() {
   return null;
 }
 
-function ReviewActions() {
-  const reviewCounts = useSelector(reviewActionsStore, (state) => state?.counts);
-  // A worksheet owns the header actions; card review does not belong there.
+function ModuleReviewAction() {
+  const pathname = useRouterState({ select: state => (state.matches[state.matches.length - 1] ?? state.location).pathname });
   const worksheetOpen = useAnyWorksheetOpen() !== null;
-  const reviewCurrent = useSelector(reviewActionsStore, (state) => state?.current);
-  return reviewCounts ? <CardCounts className="text-sm" counts={reviewCounts} current={reviewCurrent} /> : !worksheetOpen && <ModuleReviewButton />;
+  if (pathname === "/cards" || pathname === "/statistics" || pathname === "/review") return null;
+  return !worksheetOpen && <ModuleReviewButton />;
 }
 
 const NormalRootLayout = () => {
   useLocalBackup(notifyOfBackupEdits);
   const isFullscreen = useIsFullscreen();
   const showTrafficLights = isTauri() && IS_MAC && !isFullscreen;
-  const layout = useRouterState({ select: state => {
-    const path = state.location.pathname;
-    if (/^\/files\/[^/]+/.test(path)) return "pdf";
-    return ["/", "/review", "/settings"].includes(path) ? "page" : "pane";
-  } });
-  const isPdfReader = layout === "pdf";
+  const returnTo = useRouterState({ select: state => state.location.state.returnTo });
+  // Keep the visible page's geometry until the next route resolves.
+  const { pathname: visiblePath, search } = useRouterState({ select: state => state.matches[state.matches.length - 1] ?? state.location });
+  const sessionPage = visiblePath === "/review" && inReviewSession(search as ReviewSearch);
+  const reviewSubview = sessionPage || visiblePath === "/cards" || visiblePath === "/statistics";
+  const reviewFromNote = useRouterState({ select: state => state.location.state.reviewFromNote }) && sessionPage;
+  const matchedNote = useRouterState({ select: state => state.matches[state.matches.length - 1]?.routeId === "/$moduleId/" });
+  const isPdfReader = /^\/files\/[^/]+/.test(visiblePath);
+  const ownScroll = !["/", "/review", "/settings", "/statistics", "/todo"].includes(visiblePath);
+  const backToReview = useBackToReview();
+  const openStatistics = useOpenStatistics();
+  useStatisticsShortcut(openStatistics);
   const compactPdfHeader = IS_IPAD && isPdfReader;
-  const ownScroll = layout !== "page";
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();
-  useCommand({ id: "review.all", icon: Layers, title: "Review all cards", keywords: ["flashcards"],
-    run: () => openReview(() => navigate({ to: "/review", search: {} })),
+  useSavedRecordingToasts(navigate);
+  const sectionScope = useModuleSectionScope();
+  const navigateSection = useModuleSectionNavigation();
+  useCommand({ ...action("navigation.review"), icon: Layers, keywords: ["flashcards"],
+    run: () => navigateSection("review", sectionScope),
+  });
+  useEffect(() => {
+    if (!isTauri()) return;
+    return registerCommand({ id: "review.studyMore", title: studyMoreLabel, icon: Play, keywords: ["custom study", "practice", "cram"],
+      run: () => requestStudyMore(sectionScope),
+    });
+  }, [sectionScope]);
+  useEffect(() => {
+    const reviewSection = (event: Event) => {
+      const search = (event as CustomEvent<ReviewSearch>).detail;
+      void navigate({ to: "/review", search, state: { reviewFromNote: true } });
+    };
+    window.addEventListener(REVIEW_SECTION_EVENT, reviewSection);
+    return () => window.removeEventListener(REVIEW_SECTION_EVENT, reviewSection);
+  }, [navigate]);
+  useCommand({ ...action("navigation.cards"), icon: PanelsTopLeft, keywords: ["browse", "flashcards", "anki"],
+    run: () => navigateSection("cards", sectionScope),
+  });
+  useCommand({ ...action("navigation.statistics"), icon: ChartColumn, keywords: ["stats", "retention", "reviews", "activity"],
+    run: openStatistics,
   });
   useCommand({
     ...action("settings.open"), icon: Settings,
@@ -262,6 +300,7 @@ const NormalRootLayout = () => {
           <SectionShortcuts />
           <AppSidebar />
           <CreateModule />
+          {isTauri() && <><ExportCards /><ModuleStudySettings /><StudyMore /></>}
           <AddPdf />
 
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
@@ -272,22 +311,27 @@ const NormalRootLayout = () => {
                 <FileBreadcrumb />
               </div>
               <div className={`ml-auto flex items-center gap-2 pr-3 ${compactPdfHeader ? "min-w-0" : "min-h-8 max-w-full shrink-0 overflow-x-auto [scrollbar-width:none]"}`}>
-                <div id="home-actions-slot" className="contents" />
+                <div id="page-actions-slot" className="contents" />
                 <div id={WORKSHEET_ACTIONS_SLOT} className="contents" />
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
-                <ReviewActions />
-                {isTauri() && IS_MAC && <UndoRedo />}
-                <FilesPanelButton />
+                <ModuleReviewAction />
+                <LectureButton notePage={matchedNote} />
+                {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
+                <SidePanelButton />
               </div>
             </header>
 
             <UpdateNotice />
             <div className="relative h-0 shrink-0"><FindBar /></div>
 
-            <main className={ownScroll ? "min-h-0 flex-1 overflow-hidden" : "app-scroll-container min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8"}>
-              <Outlet />
-            </main>
+            {/* The panel sits under the header, so the header stays put when its tabs change. */}
+            <div className="flex min-h-0 flex-1">
+              <main className={ownScroll ? "min-h-0 min-w-0 flex-1 overflow-hidden" : "app-scroll-container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pt-8"}>
+                <Outlet />
+              </main>
+              <AgentDock />
+            </div>
           </SidebarInset>
           <div data-tauri-drag-region="deep" className="absolute left-0 top-0 z-50 flex h-8 items-center">
             {/* Traffic lights cover this corner only in the Mac app window. */}
@@ -296,16 +340,22 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC && <NavigationButtons />}
-              <div id="history-actions">{!(isTauri() && IS_MAC) && <UndoRedo />}</div>
+              {isTauri() && IS_MAC ? <NavigationButtons backToReview={reviewSubview && !reviewFromNote ? backToReview : undefined} /> : reviewSubview
+                ? <ToolButton label={reviewFromNote ? backAction.title : "Back to Review"} side="bottom"
+                    onClick={reviewFromNote ? () => router.history.back() : backToReview}><ArrowLeft /></ToolButton>
+                : returnTo === "cards" &&
+                <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}
+              <div id="history-actions">{(!(isTauri() && IS_MAC) || sessionPage) && <UndoRedo />}</div>
             </div>
           </div>
-          <CommandPalette />
+          <CommandPalette cardScope={sectionScope} />
+          <TodoCapture />
           <BackupEditsDialog />
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>
 
       <SaveStatus />
+      <CloseWhileRecording />
 
     </>
   );

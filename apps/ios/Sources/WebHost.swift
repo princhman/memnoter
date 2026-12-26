@@ -151,9 +151,22 @@ private struct PdfViewStateRecord: Codable {
         }
     }
     var pdfSelectionAction: ((PdfSelectionAction, String?) -> Void)?
+    var noteTodoAction: (() -> Void)?
+    var noteSelectionActive = false {
+        didSet { if oldValue != noteSelectionActive { UIMenuSystem.context.setNeedsRebuild() } }
+    }
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard builder.system == UIMenuSystem.context, pdfSelection.active else { return }
+        guard builder.system == UIMenuSystem.context else { return }
+        if !pdfSelection.active {
+            if noteSelectionActive {
+                let action = UIAction(title: "Add to Todo", image: UIImage(systemName: "checklist")) { [weak self] _ in
+                    self?.noteTodoAction?()
+                }
+                builder.insertSibling(UIMenu(options: .displayInline, children: [action]), afterMenu: .standardEdit)
+            }
+            return
+        }
         let selection = pdfSelection
         func action(_ title: String, _ kind: PdfSelectionAction, enabled: Bool, color: String? = nil) -> UIAction {
             UIAction(title: title, attributes: enabled ? [] : [.disabled]) { [weak self] _ in
@@ -264,6 +277,8 @@ private struct PdfViewStateRecord: Codable {
     var pdfReader: PdfReaderState?
     var libraryPreviewId: String?
     var requestedPdfImport: String?
+    var requestedTodoCapture: TodoCapture?
+    var noteTodoAction: (() -> Void)?
     var requestedModule: String?
     var requestedModuleReference: NoteMentionReference?
     var ready = false
@@ -292,10 +307,25 @@ private struct PdfViewStateRecord: Codable {
                                           parameters: ["id", "target"]) as? String
         return result.flatMap(SidebarNavigationResult.init(rawValue:)) ?? .unavailable
     }
+    func readTodoCapture(_ module: NoteModule) async throws -> TodoCapture? {
+        guard let value = try await callEditor(.readTodoCapture, ["id": module.id, "name": module.name],
+                                               parameters: ["id", "name"]) else { return nil }
+        return try JSONDecoder().decode(TodoCapture.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
     func navigateMention(_ id: String, to reference: NoteMentionReference) async throws -> Bool {
         guard ready, moduleId == id else { return false }
         return try await callEditor(.navigateMention, ["id": id, "reference": reference.arguments],
                                     parameters: ["id", "reference"]) as? Bool == true
+    }
+
+    func waitForNoteFrame() async {
+        guard web.window != nil, !web.bounds.isEmpty else { return }
+        // Wait for WebKit's screen update without copying the full note view.
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        configuration.afterScreenUpdates = true
+        _ = try? await web.takeSnapshot(configuration: configuration)
     }
     var headings: [Heading] = []
     var allHeadings: [Heading] = []
@@ -362,6 +392,7 @@ private struct PdfViewStateRecord: Codable {
         config.setURLSchemeHandler(ResourceHandler(root: Bundle.main.resourceURL!.appendingPathComponent("Web"), images: false), forURLScheme: BridgeProtocol.appScheme)
         let editorWeb = EditorWebView(frame: .zero, configuration: config)
         web = editorWeb
+        editorWeb.noteTodoAction = { [weak self] in self?.noteTodoAction?() }
         editorWeb.pdfSelectionAction = { [weak self] action, color in
             guard let self, self.ready else { return }
             Task {
@@ -593,6 +624,7 @@ private struct PdfViewStateRecord: Codable {
         } else {
             try await serialized(.openQuestions, ["scope": scope as Any? ?? NSNull()], parameters: ["scope"])
         }
+        (web as? EditorWebView)?.noteSelectionActive = false
         questionsRequested = true
         questionsScope = scope
         questionsModuleId = scope
@@ -615,6 +647,7 @@ private struct PdfViewStateRecord: Codable {
         try await closeQuestions()
         if moduleId != id {
             moduleId = id
+            (web as? EditorWebView)?.noteSelectionActive = false
             sidebarSections = nil
             state = EditorState(); headings = []; allHeadings = []; currentHeadingId = nil
             filesOpen = false; pdfCoveringNote = false; pdfFocused = false; pdfReader = nil
@@ -961,6 +994,10 @@ private struct PdfViewStateRecord: Codable {
                 case .editDrawing:
                     guard payload["moduleId"] as? String == moduleId else { return }
                     drawingToEdit = try JSONDecoder().decode(DrawingOpenEvent.self, from: JSONSerialization.data(withJSONObject: payload))
+                case .captureTodo:
+                    guard ready, questionsOpen, let id = payload["module_id"] as? String,
+                          questionsModuleId == nil || questionsModuleId == id else { return }
+                    requestedTodoCapture = try JSONDecoder().decode(TodoCapture.self, from: JSONSerialization.data(withJSONObject: payload))
                 case .pickPdfs:
                     guard ready, let destination = payload["moduleId"] as? String, destination == moduleId else { return }
                     requestedPdfImport = destination
@@ -1009,6 +1046,7 @@ private struct PdfViewStateRecord: Codable {
                     }
                     let data = try JSONSerialization.data(withJSONObject: payload)
                     state = try JSONDecoder().decode(EditorState.self, from: data)
+                    (web as? EditorWebView)?.noteSelectionActive = state.hasSelection && !questionsOpen
                 case .error: error = payload["message"] as? String
                 case .saveStatus: saveStatus = payload["failing"] as? Bool == true ? "Save failed" : (payload["pending"] as? Int ?? 0) > 0 ? "Saving…" : ""
                 default: break
@@ -1124,6 +1162,8 @@ struct WorksheetChrome: Decodable, Equatable {
     let status: String
     let index, count: Int
     var finished: Bool?
+    /// A finished worksheet's marks, such as 31/40, or how many parts are left to mark.
+    var score: String?
     /// The bank's question names (A1, B4…); older web bundles send none.
     var labels: [String]?
     func label(_ index: Int) -> String { labels?.indices.contains(index) == true ? labels![index] : "\(index + 1)" }

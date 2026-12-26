@@ -29,14 +29,14 @@ type Note = (i64, i64, Vec<&'static str>, Vec<(i64, i64)>);
 
 fn write_cards(conn: &Connection, notes: &[Note]) {
     conn.execute_batch(
-        "create table notes (id integer primary key, mid integer, flds text, tags text);
-         create table cards (id integer primary key, nid integer, did integer, ord integer, odid integer default 0, odue integer default 0, type integer default 0, queue integer default 0, due integer default 0, ivl integer default 0, factor integer default 2500, reps integer default 0, lapses integer default 0); create table revlog(id integer, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);",
+        "create table notes (id integer primary key, mid integer, flds text, tags text, guid text);
+         create table cards (id integer primary key, nid integer, did integer, ord integer, odid integer default 0, odue integer default 0, type integer default 0, queue integer default 0, due integer default 0, ivl integer default 0, factor integer default 2500, reps integer default 0, lapses integer default 0, flags integer default 0); create table revlog(id integer, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);",
     )
     .unwrap();
     let mut card = 1000;
     for (id, mid, fields, cards) in notes {
         conn.execute(
-            "insert into notes (id, mid, flds, tags) values (?1, ?2, ?3, '')",
+            "insert into notes (id, mid, flds, tags, guid) values (?1, ?2, ?3, ' topic::child leech ', 'guid-' || ?1)",
             rusqlite::params![id, mid, fields.join(&SEP.to_string())],
         )
         .unwrap();
@@ -125,7 +125,8 @@ fn assert_package(package: &AnkiPackage) {
             front: "What is 1+1?".into(),
             back: "2".into(),
             extra: String::new(),
-            reversed: false
+            reversed: false,
+            type_in: false,
         }
     );
     assert!(matches!(
@@ -264,7 +265,7 @@ fn reads_a_legacy_package() {
             ("collection.anki21", std::fs::read(&db).unwrap()),
             (
                 "media",
-                br#"{"0":"pic one.png","1":"set1-ao-O.svg"}"#.to_vec(),
+                br#"{"0":"pic one.png","1":"set1-ao-O.svg","2":"missing.png"}"#.to_vec(),
             ),
             ("0", b"PNG".to_vec()),
             ("1", ENHANCED_SVG.as_bytes().to_vec()),
@@ -273,6 +274,7 @@ fn reads_a_legacy_package() {
     let archive = AnkiArchive::open(&path).unwrap();
     assert_package(&read_package(&archive).unwrap());
     assert_eq!(archive.read_media("pic one.png").unwrap(), b"PNG");
+    assert!(!archive.has_media("missing.png"));
     assert!(archive.read_media("missing.png").is_err());
 }
 
@@ -286,7 +288,8 @@ fn reads_a_latest_package() {
     let db = dir.0.join("latest.db");
     let conn = Connection::open(&db).unwrap();
     // Only the writer here knows the collation; the reader has to bring its own.
-    conn.create_collation("unicase", |a, b| a.to_lowercase().cmp(&b.to_lowercase())).unwrap();
+    conn.create_collation("unicase", |a, b| a.to_lowercase().cmp(&b.to_lowercase()))
+        .unwrap();
     conn.execute_batch(
         "create table col (decks text, models text, crt integer default 1000);
          insert into col (decks, models) values ('', '');
@@ -298,7 +301,7 @@ fn reads_a_latest_package() {
          create table fields (ntid integer not null, ord integer not null, name text not null collate unicase, config blob,
                               primary key (ntid, ord)) without rowid;
          create unique index idx_fields_name_ntid on fields (name, ntid);
-         create table templates (ntid integer, ord integer);",
+         create table templates (ntid integer, ord integer, name text, config blob);",
     )
     .unwrap();
     conn.execute_batch(
@@ -358,7 +361,7 @@ fn reads_a_latest_package() {
         }
         for ord in 0..templates {
             conn.execute(
-                "insert into templates values (?1, ?2)",
+                "insert into templates values (?1, ?2, '', X'')",
                 rusqlite::params![id, ord],
             )
             .unwrap();
@@ -417,6 +420,55 @@ fn rejects_things_that_are_not_packages() {
 }
 
 #[test]
+fn filtered_cards_use_their_original_due_units_in_both_package_formats() {
+    let dir = temp();
+    let db = dir.0.join("collection.db");
+    legacy_db(
+        &db,
+        &[
+            (1, 100, vec!["Review", "A"], vec![(0, 12)]),
+            (2, 100, vec!["Learning", "A"], vec![(0, 12)]),
+            (3, 100, vec!["Relearning", "A"], vec![(0, 12)]),
+            (4, 100, vec!["New", "A"], vec![(0, 12)]),
+        ],
+    );
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "update cards set odid=11, due=1700000080;
+         update cards set type=2, queue=4, odue=0 where id=1001;
+         update cards set type=1, queue=4, odue=1700000000 where id=1002;
+         update cards set type=3, queue=1, odue=7 where id=1003;
+         update cards set type=0, queue=4, odue=23 where id=1004;",
+        )
+        .unwrap();
+    let bytes = std::fs::read(&db).unwrap();
+    for (entry, collection) in [
+        ("collection.anki2", bytes.clone()),
+        ("collection.anki21b", zstd(&bytes)),
+    ] {
+        let path = dir.0.join("filtered.apkg");
+        zip_of(&path, &[(entry, collection)]);
+        let package = read_package(&AnkiArchive::open(&path).unwrap()).unwrap();
+        let cards: Vec<_> = package
+            .items
+            .iter()
+            .map(|item| (item.cards[0].deck_id, item.cards[0].due))
+            .collect();
+        assert_eq!(
+            cards,
+            [
+                (11, Some(1_000_000)),
+                (11, Some(1_700_000_000_000)),
+                (11, Some((1000 + 7 * 86400) * 1000)),
+                (11, None)
+            ],
+            "{entry}"
+        );
+    }
+}
+
+#[test]
 fn schedules_and_mask_owners_survive_package_reading() {
     let dir = temp();
     let db = dir.0.join("collection.anki2");
@@ -424,10 +476,10 @@ fn schedules_and_mask_owners_survive_package_reading() {
     let conn = Connection::open(&db).unwrap();
     conn.execute_batch("update cards set type=2, queue=2, due=5, ivl=100, factor=1300, reps=12, lapses=2 where id=1001;
       update cards set type=1, queue=1, due=1700000000, ivl=-60 where id=1002;
-      update cards set type=2, queue=-1, due=6 where id=1003;
+      update cards set type=2, queue=-1, due=6, flags=19 where id=1003;
       update cards set type=2, queue=2, due=999, odid=11, odue=7 where id=1004;
       insert into revlog values (100,1001,0,3,1,1,2500,1000,1), (200,1001,0,1,1,1,2500,1000,2),
-      (300,1001,0,3,1,1,2500,1000,3), (400,1001,0,4,1,1,2500,1000,4), (500,1001,0,0,1,1,2500,1000,1),
+      (300,1001,0,3,1,60,2500,1000,3), (350,1001,0,1,-60,-60,0,1000,3), (400,1001,0,4,1,1,2500,1000,4), (500,1001,0,0,1,1,2500,1000,1),
       (600,1001,0,4,1,1,2500,1000,5);").unwrap();
     drop(conn);
     let path = dir.0.join("schedule.apkg");
@@ -455,11 +507,16 @@ fn schedules_and_mask_owners_survive_package_reading() {
             .iter()
             .map(|r| (r.time, r.rating))
             .collect::<Vec<_>>(),
-        [(100, 3), (200, 1)]
+        [(100, 3), (200, 1), (300, 3)]
     );
     assert_eq!(package.items[1].cards[0].due, Some(1700000000000));
     assert_eq!(package.items[1].cards[0].interval_days, 60.0 / 86400.0);
-    assert!(package.items[1].cards[1].suspended);
+    let suspended = &package.items[1].cards[1];
+    assert!(suspended.suspended);
+    assert_eq!(suspended.flag, 3);
+    assert_eq!(suspended.tags, ["topic::child", "leech"]);
+    assert_eq!(suspended.guid, "guid-2");
+    assert_eq!(package.omitted_reviews, 4);
     assert_eq!(
         package.items[2].cards[0].due,
         Some((1000 + 7 * 86400) * 1000)
@@ -529,4 +586,53 @@ fn literal_anki_shape_values_and_svg_labels() {
             baseline: "alphabetic".into()
         }
     );
+}
+
+#[test]
+fn named_templates_can_reverse_out_of_order_and_plain_collections_explain_the_placeholder() {
+    let dir = temp();
+    let db = dir.0.join("collection.anki2");
+    legacy_db(
+        &db,
+        &[(
+            1,
+            101,
+            vec!["Front", "Back", "<b>Reference</b>"],
+            vec![(0, 11), (1, 11)],
+        )],
+    );
+    let conn = Connection::open(&db).unwrap();
+    let models = serde_json::json!({
+        "101": {"name":"Custom","type":0,"flds":[
+            {"name":"Front","ord":0},{"name":"Back","ord":1},{"name":"Source & pages","ord":2}],
+            "tmpls":[{"ord":0,"name":"Reverse","qfmt":"{{text:Back}}"},{"ord":1,"name":"Forward","qfmt":"{{type:Back}}"}]}
+    });
+    conn.execute("update col set models=?", [models.to_string()])
+        .unwrap();
+    let path = dir.0.join("notes.colpkg");
+    zip_of(
+        &path,
+        &[
+            ("collection.anki2", std::fs::read(&db).unwrap()),
+            ("media", b"{}".to_vec()),
+        ],
+    );
+    let package = read_package(&AnkiArchive::open(&path).unwrap()).unwrap();
+    let card = &package.items[0];
+    assert_eq!(
+        card.cards
+            .iter()
+            .map(|card| (card.original_ord, card.ord))
+            .collect::<Vec<_>>(),
+        [(0, 1), (1, 0)]
+    );
+    assert!(
+        matches!(&card.content, AnkiContent::Basic { extra, reversed: true, type_in: true, .. }
+        if extra.contains("Source &amp; pages") && extra.contains("<b>Reference</b>"))
+    );
+    conn.execute("update notes set flds=?", ["Please update to the latest Anki version, then import the .colpkg/.apkg file again.\x1f"]).unwrap();
+    let path = dir.0.join("placeholder.colpkg");
+    zip_of(&path, &[("collection.anki2", std::fs::read(&db).unwrap())]);
+    let error = read_package(&AnkiArchive::open(&path).unwrap()).unwrap_err();
+    assert!(error.contains("export it again"));
 }

@@ -1,0 +1,31 @@
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { startOfDay, subscribeDay } from "@/lib/day-clock";
+import { useTodos } from "@/lib/todos";
+import { todoActions } from "./actions";
+import { TodoComposer } from "./composer";
+import { TodoList } from "./list";
+
+export function useDay() {
+  return useSyncExternalStore(subscribeDay, () => startOfDay(Date.now()));
+}
+
+export function TodoPage({ moduleId }: { moduleId?: string }) {
+  const { todos, isPending, error } = useTodos();
+  const day = useDay();
+  const today = useMemo(() => new Date(day), [day]);
+  const composer = useRef<HTMLInputElement>(null);
+  useEffect(() => composer.current?.focus({ preventScroll: true }), []);
+
+  return (
+    <div className="mx-auto max-w-3xl px-3 pb-10">
+      {/* Section shortcuts still work from this always-focused field. */}
+      <div data-section-shortcuts>
+        <TodoComposer today={today} inputRef={composer} moduleId={moduleId} chooseModule={!moduleId}
+          onSubmit={todoActions.add}
+          onArrowDown={() => document.querySelector<HTMLElement>("[data-todo-row]")?.focus()} />
+      </div>
+      {error && <p role="alert" className="px-2 py-2 text-sm text-destructive [overflow-wrap:anywhere]">{error.message}</p>}
+      {!isPending && !error && <TodoList todos={todos} moduleId={moduleId} day={day} composer={composer} />}
+    </div>
+  );
+}

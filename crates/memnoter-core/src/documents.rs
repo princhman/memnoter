@@ -15,6 +15,8 @@ pub struct DocumentRecord {
     pub page_count: Option<i64>,
     pub created_at: i64,
     pub available: bool,
+    /// A recording whose audio here still holds a part deleted elsewhere.
+    pub updating: bool,
     pub kind: String,
     pub content_id: String,
 }
@@ -80,30 +82,53 @@ fn validate_size(size: u64) -> CommandResult<()> {
     Ok(())
 }
 
+fn read_bounded(file: std::fs::File) -> CommandResult<Vec<u8>> {
+    validate_size(file.metadata().map_err(db_err)?.len())?;
+    // Bound the read too, in case the source grows after the metadata check.
+    let mut bytes = Vec::new();
+    file.take(max_file_bytes() + 1)
+        .read_to_end(&mut bytes)
+        .map_err(db_err)?;
+    Ok(bytes)
+}
+
 pub fn add_document(
     data_dir: &Path,
     db: &Db,
     module_id: Option<String>,
     path: String,
 ) -> CommandResult<DocumentRecord> {
+    add_document_with_name(data_dir, db, module_id, path, None)
+}
+
+pub(crate) fn add_document_with_name(
+    data_dir: &Path,
+    db: &Db,
+    module_id: Option<String>,
+    path: String,
+    name: Option<String>,
+) -> CommandResult<DocumentRecord> {
     let path = Path::new(&path);
     if path.is_dir() {
-        let name = format!("{}.tex", path.file_name().and_then(|name|name.to_str()).ok_or("Invalid project name")?);
-        return add_document_bytes(data_dir, db, module_id, name, crate::latex_archive::import_folder(path)?);
+        let name = format!(
+            "{}.tex",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("Invalid project name")?
+        );
+        return add_document_bytes(
+            data_dir,
+            db,
+            module_id,
+            name,
+            crate::latex_archive::import_folder(path)?,
+        );
     }
     let file = std::fs::File::open(path).map_err(db_err)?;
-    validate_size(file.metadata().map_err(db_err)?.len())?;
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("Invalid document name")?
-        .to_owned();
-    // Bound the read too, in case the source grows after the metadata check.
-    let mut bytes = Vec::new();
-    file.take(max_file_bytes() + 1)
-        .read_to_end(&mut bytes)
-        .map_err(db_err)?;
-    add_document_bytes(data_dir, db, module_id, name, bytes)
+    let source_name = path.file_name().and_then(|s| s.to_str())
+        .ok_or("Invalid document name")?;
+    let bytes = read_bounded(file)?;
+    add_document_bytes_named(data_dir, db, module_id, source_name, name, bytes)
 }
 
 pub fn add_document_bytes(
@@ -113,12 +138,37 @@ pub fn add_document_bytes(
     name: String,
     bytes: Vec<u8>,
 ) -> CommandResult<DocumentRecord> {
+    add_document_bytes_named(data_dir, db, module_id, &name, None, bytes)
+}
+
+fn add_document_bytes_named(
+    data_dir: &Path,
+    db: &Db,
+    module_id: Option<String>,
+    source_name: &str,
+    name: Option<String>,
+    bytes: Vec<u8>,
+) -> CommandResult<DocumentRecord> {
     validate_size(bytes.len() as u64)?;
-    let bytes = crate::latex_archive::import(&name, bytes)?;
+    let bytes = crate::latex_archive::import(source_name, bytes)?;
     validate_size(bytes.len() as u64)?;
-    let kind = detect_kind(&bytes, &name, None)?;
-    let file_type = mime(kind);
+    let kind = detect_kind(&bytes, source_name, None)?;
+    let name = name.as_deref().unwrap_or(source_name);
     let id = Uuid::new_v4().to_string();
+    insert_document(data_dir, db, id, kind, module_id, name, bytes)
+}
+
+pub(crate) fn insert_document(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    kind: &str,
+    module_id: Option<String>,
+    name: &str,
+    bytes: Vec<u8>,
+) -> CommandResult<DocumentRecord> {
+    validate_size(bytes.len() as u64)?;
+    let file_type = mime(kind);
     let conn = db.lock()?;
     if let Some(module_id) = &module_id {
         conn.query_row("select id from modules where id = ?1", [module_id], |_| {
@@ -196,13 +246,16 @@ fn from_row(row: &rusqlite::Row<'_>) -> Result<DocumentRecord> {
         page_count: row.get(5)?,
         created_at: row.get(6)?,
         available: false,
+        updating: false,
         kind: row.get(7)?,
         content_id: row.get(8)?,
     })
 }
 
-fn with_availability(data_dir: &Path, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
-    record.available = files::assets::path(data_dir, &record.content_id)?.is_file();
+fn with_availability(data_dir: &Path, conn: &Connection, mut record: DocumentRecord) -> CommandResult<DocumentRecord> {
+    let here = files::assets::path(data_dir, &record.content_id)?.is_file();
+    record.updating = here && record.kind == "recording" && crate::recordings::outdated(conn, &record.id, &record.content_id)?;
+    record.available = here && !record.updating;
     Ok(record)
 }
 
@@ -218,7 +271,7 @@ fn records(
     .map_err(db_err)?
     .query_map([module_id], from_row)
     .map_err(db_err)?
-    .map(|row| with_availability(data_dir, row.map_err(db_err)?))
+    .map(|row| with_availability(data_dir, conn, row.map_err(db_err)?))
     .collect()
 }
 
@@ -228,7 +281,7 @@ fn document_record(data_dir: &Path, conn: &Connection, id: &str) -> CommandResul
         .optional()
         .map_err(db_err)?
         .ok_or("Document not found")?;
-    with_availability(data_dir, record)
+    with_availability(data_dir, conn, record)
 }
 
 pub fn list_documents(
@@ -387,12 +440,14 @@ pub(crate) fn ownership_moves_enabled(db: &Db, conn: &Connection) -> CommandResu
         #[cfg(debug_assertions)]
         {
             let marker = db.data_dir.join(sync::OFFLINE_PREVIEW_MARKER);
-            return Ok(std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file())
-                && std::fs::read_to_string(&marker).is_ok_and(|path| {
-                    db.data_dir
-                        .canonicalize()
-                        .is_ok_and(|dir| dir == Path::new(path.trim_end_matches(['\r', '\n'])))
-                }));
+            return Ok(
+                std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file())
+                    && std::fs::read_to_string(&marker).is_ok_and(|path| {
+                        db.data_dir
+                            .canonicalize()
+                            .is_ok_and(|dir| dir == Path::new(path.trim_end_matches(['\r', '\n'])))
+                    }),
+            );
         }
         #[cfg(not(debug_assertions))]
         return Ok(false);
@@ -606,8 +661,51 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
     remove_bytes(&path)
 }
 
+/// Points a recording at trimmed audio. The document keeps its id, so players
+/// in notes go on working.
+pub(crate) fn replace_recording_content(
+    conn: &Connection,
+    id: &str,
+    asset: &str,
+    path: &Path,
+    size: usize,
+) -> CommandResult<()> {
+    validate_size(size as u64)?;
+    let (previous, history): (String, String) = conn
+        .query_row("select content_id,history from documents where id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db_err)?;
+    let mut history: Vec<String> = serde_json::from_str(&history).map_err(db_err)?;
+    history.insert(0, previous.clone());
+    history.truncate(20);
+    conn.execute(
+        "insert into files(id,module_id,path,file_type) select ?2,coalesce(module_id,''),?3,?4 from documents where id=?1",
+        params![id, asset, path.to_string_lossy(), mime("recording")],
+    )
+    .map_err(db_err)?;
+    track_asset(conn, id, asset)?;
+    conn.execute(
+        "update documents set content_id=?2,published_id=?2,size=?3,published_size=?3,published_local=1,dirty=0,fallback_id=null,history=?4 where id=?1",
+        params![id, asset, size as i64, serde_json::to_string(&history).map_err(db_err)?],
+    )
+    .map_err(db_err)?;
+    conn.execute("update document_assets set published=1 where content_id=?1", [asset])
+        .map_err(db_err)?;
+    sync::record_document(conn, id, false)?;
+    if sync::is_enabled(conn)? {
+        conn.execute("insert or ignore into sync_file_uploads(file_id) values (?1)", [asset])
+            .map_err(db_err)?;
+        // The server's copy goes once the new one has arrived there.
+        sync::retire_word_asset(conn, &previous, asset)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn remove_rows(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<bool> {
     crate::pdf_annotations::retire(conn, id)?;
+    for table in ["recording_transcripts", "recording_views", "recording_cuts", "recording_audio"] {
+        conn.execute(&format!("delete from {table} where document_id=?1"), [id])
+            .map_err(db_err)?;
+    }
     conn.execute("delete from files where id in (select content_id from document_assets where document_id=?1) and not exists(select 1 from document_assets a where a.content_id=files.id and a.document_id<>?1)",[id]).map_err(db_err)?;
     conn.execute("delete from sync_file_uploads where file_id in (select content_id from document_assets where document_id=?1)",[id]).map_err(db_err)?;
     let removed = conn
@@ -718,6 +816,22 @@ pub static EDITABLE_KINDS: &[EditableKind] = &[
         vault_map: "markdownDocuments",
         zip_entry: None,
     },
+    // Audio only changes when the user deletes part of it, and the transcript
+    // arrives later (see recordings.rs). Its own vault map keeps released builds from seeing it.
+    EditableKind {
+        kind: "recording",
+        mime: "audio/x-memnoter-recording+mp4",
+        extension: "m4a",
+        vault_map: "recordingDocuments",
+        zip_entry: None,
+    },
+    EditableKind {
+        kind: "handwriting",
+        mime: "application/vnd.memnoter.handwriting",
+        extension: "memink",
+        vault_map: "handwritingDocuments",
+        zip_entry: None,
+    },
 ];
 
 pub fn editable_kind(kind: &str) -> Option<&'static EditableKind> {
@@ -789,7 +903,63 @@ pub(crate) fn migrate_word_recovery(conn: &Connection) -> CommandResult<()> {
         alter table word_document_recoveries rename to word_document_conflicts;").map_err(db_err)
 }
 
+const HANDWRITING_MAGIC: &[u8; 8] = b"MNINK001";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandwritingManifest {
+    version: u32,
+    layout: String,
+    paper: String,
+    origin_x: f64,
+    origin_y: f64,
+}
+
+// The ink bytes are a native PencilKit payload. Validate the container here,
+// and let PencilKit validate that payload before the editor enables input.
+pub(crate) fn validate_handwriting(bytes: &[u8]) -> CommandResult<()> {
+    let invalid = || "Invalid handwriting document".to_owned();
+    validate_size(bytes.len() as u64)?;
+    if !bytes.starts_with(HANDWRITING_MAGIC) {
+        return Err(invalid());
+    }
+    let size_at = |offset| {
+        bytes.get(offset..offset + 4)
+            .map(|size| u32::from_le_bytes(size.try_into().unwrap()) as usize)
+            .ok_or_else(invalid)
+    };
+    let manifest_size = size_at(8)?;
+    let preview_size = size_at(12)?;
+    if !(1..=4096).contains(&manifest_size) || preview_size > 256 * 1024 {
+        return Err(invalid());
+    }
+    let manifest_end = 16 + manifest_size;
+    let preview_end = manifest_end + preview_size;
+    if preview_end >= bytes.len() {
+        return Err(invalid());
+    }
+    let manifest: HandwritingManifest =
+        serde_json::from_slice(&bytes[16..manifest_end]).map_err(|_| invalid())?;
+    // Keep future payloads available for download. Only the native decoder
+    // can decide whether it understands a particular payload version.
+    if manifest.version == 0
+        || !matches!(manifest.layout.as_str(), "continuous" | "whiteboard")
+        || !matches!(manifest.paper.as_str(), "blank" | "lined" | "grid")
+        || !manifest.origin_x.is_finite()
+        || !manifest.origin_y.is_finite()
+        || (manifest.layout == "continuous" && (manifest.origin_x != 0.0 || manifest.origin_y != 0.0))
+        || (preview_size > 0 && !bytes[manifest_end..preview_end].starts_with(b"\x89PNG\r\n\x1a\n"))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn detect_kind(bytes: &[u8], name: &str, stored_kind: Option<&str>) -> CommandResult<&'static str> {
+    if bytes.starts_with(HANDWRITING_MAGIC) {
+        validate_handwriting(bytes)?;
+        return Ok("handwriting");
+    }
     if bytes.starts_with(b"%PDF-") {
         return Ok("pdf");
     }
@@ -818,7 +988,7 @@ fn detect_kind(bytes: &[u8], name: &str, stored_kind: Option<&str>) -> CommandRe
         std::str::from_utf8(bytes).map_err(|_| "Markdown files must be valid UTF-8")?;
         return Ok("markdown");
     }
-    Err("This file is not a supported PDF, DOCX, PPTX, LaTeX or Markdown file".into())
+    Err("This file is not a supported PDF, DOCX, PPTX, LaTeX, Markdown or handwriting file".into())
 }
 
 pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandResult<()> {
@@ -835,6 +1005,32 @@ pub(crate) fn track_asset(conn: &Connection, id: &str, asset: &str) -> CommandRe
 pub struct DocumentContent {
     pub content_id: String,
     pub base64: String,
+    pub dirty: bool,
+}
+
+// The published fallback stands in while a synced revision is downloading.
+fn current_content(
+    data_dir: &Path,
+    conn: &Connection,
+    id: &str,
+) -> CommandResult<(String, PathBuf, bool)> {
+    let record = document_record(data_dir, conn, id)?;
+    let asset = if record.available {
+        record.content_id
+    } else {
+        conn.query_row(
+            "select fallback_id from documents where id=?1",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .map_err(db_err)?
+        .ok_or("Document is unavailable")?
+    };
+    let dirty = conn
+        .query_row("select dirty from documents where id=?1", [id], |row| row.get(0))
+        .map_err(db_err)?;
+    let path = files::assets::path(data_dir, &asset)?;
+    Ok((asset, path, dirty))
 }
 
 pub fn read_document_content(
@@ -844,23 +1040,52 @@ pub fn read_document_content(
 ) -> CommandResult<DocumentContent> {
     use base64::Engine;
     let conn = db.lock()?;
-    let record = document_record(data_dir, &conn, &id)?;
-    let asset = if record.available {
-        record.content_id
-    } else {
-        conn.query_row(
-            "select fallback_id from documents where id=?1",
-            [&id],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .map_err(db_err)?
-        .ok_or("Document is unavailable")?
-    };
-    let bytes = std::fs::read(files::assets::path(data_dir, &asset)?).map_err(db_err)?;
+    let (content_id, path, dirty) = current_content(data_dir, &conn, &id)?;
+    let bytes = std::fs::read(path).map_err(db_err)?;
     Ok(DocumentContent {
-        content_id: asset,
+        content_id,
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        dirty,
     })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentContentFile {
+    pub content_id: String,
+    pub path: String,
+    pub dirty: bool,
+}
+
+/// Lets a native editor map a large document instead of receiving it as text.
+/// Content files are never rewritten, so an open mapping stays valid.
+pub fn document_content_file(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+) -> CommandResult<DocumentContentFile> {
+    let conn = db.lock()?;
+    let (content_id, path, dirty) = current_content(data_dir, &conn, &id)?;
+    let path = std::fs::canonicalize(path)
+        .map_err(db_err)?
+        .to_str()
+        .map(str::to_owned)
+        .ok_or("File path is not valid UTF-8")?;
+    Ok(DocumentContentFile { content_id, path, dirty })
+}
+
+/// `save_document_content`, or `resolve_document_conflict` when asked, for
+/// bytes the caller has already written to a file.
+pub fn save_document_file(
+    data_dir: &Path,
+    db: &Db,
+    id: String,
+    path: String,
+    expected_content_id: String,
+    resolve_conflict: bool,
+) -> CommandResult<DocumentRecord> {
+    let bytes = read_bounded(std::fs::File::open(path).map_err(db_err)?)?;
+    save_content(data_dir, db, id, bytes, expected_content_id, resolve_conflict)
 }
 
 pub fn save_document_content(
@@ -870,7 +1095,7 @@ pub fn save_document_content(
     bytes_base64: String,
     expected_content_id: String,
 ) -> CommandResult<DocumentRecord> {
-    save_content(data_dir, db, id, bytes_base64, expected_content_id, false)
+    save_content(data_dir, db, id, decode_content(bytes_base64)?, expected_content_id, false)
 }
 
 pub fn resolve_document_conflict(
@@ -880,24 +1105,27 @@ pub fn resolve_document_conflict(
     bytes_base64: String,
     expected_content_id: String,
 ) -> CommandResult<DocumentRecord> {
-    save_content(data_dir, db, id, bytes_base64, expected_content_id, true)
+    save_content(data_dir, db, id, decode_content(bytes_base64)?, expected_content_id, true)
+}
+
+fn decode_content(bytes_base64: String) -> CommandResult<Vec<u8>> {
+    use base64::Engine;
+    if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
+        return Err("Document exceeds the 50 MB limit".into());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(bytes_base64)
+        .map_err(db_err)
 }
 
 fn save_content(
     data_dir: &Path,
     db: &Db,
     mut id: String,
-    bytes_base64: String,
+    bytes: Vec<u8>,
     expected_content_id: String,
     resolve_conflict: bool,
 ) -> CommandResult<DocumentRecord> {
-    use base64::Engine;
-    if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
-        return Err("Document exceeds the 50 MB limit".into());
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(bytes_base64)
-        .map_err(db_err)?;
     validate_size(bytes.len() as u64)?;
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
@@ -1089,9 +1317,20 @@ pub fn publish_document(
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     if let Some(expected) = expected_content_id {
-        let current = document_record(data_dir, &tx, &id)?;
-        if !owns_content(&tx, &id, &expected, &current.content_id)? {
-            return Err(STALE_DOCUMENT_CONTENT.into());
+        let current: Option<String> = tx.query_row(
+            "select content_id from documents where id=?1",
+            [&id], |row| row.get(0),
+        ).optional().map_err(db_err)?;
+        if let Some(current) = current {
+            if !owns_content(&tx, &id, &expected, &current)? {
+                return Err(STALE_DOCUMENT_CONTENT.into());
+            }
+        } else {
+            let preserved: bool = tx.query_row(
+                "select exists(select 1 from word_document_conflicts where original_id=?1 and base_id=?2)",
+                params![id, expected], |row| row.get(0),
+            ).map_err(db_err)?;
+            return Err(if preserved { STALE_DOCUMENT_CONTENT } else { "Document not found" }.into());
         }
     }
     publish(&tx, &id)?;
@@ -1107,7 +1346,16 @@ pub fn publish_document(
 pub fn publish_dirty_documents(db: &Db) -> CommandResult<()> {
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
-    for id in document_ids(&tx)? {
+    // Handwriting checkpoints belong to the native editing session. A
+    // generic viewer's startup must not publish in-progress PencilKit edits.
+    let pending = tx
+        .prepare("select id from documents where dirty=1 and kind<>'handwriting' order by created_at,id")
+        .map_err(db_err)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    for id in pending {
         publish(&tx, &id)?;
     }
     tx.commit().map_err(db_err)?;

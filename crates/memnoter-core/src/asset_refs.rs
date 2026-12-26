@@ -145,8 +145,11 @@ pub fn retain_module(
         ),
     }
     for id in &current_assets {
-        conn.execute("update worksheet_asset_leases set pending=0 where module_id=?1 and file_id=?2",
-            params![module_id,id]).map_err(db_err)?;
+        conn.execute(
+            "update worksheet_asset_leases set pending=0 where module_id=?1 and file_id=?2",
+            params![module_id, id],
+        )
+        .map_err(db_err)?;
         // Own note images are protected by the current-tree check. Only
         // worksheet/future roots need durable session leases for same-owner IDs.
         if doc
@@ -178,6 +181,18 @@ pub fn retain_all(conn: &Connection, excluded_module: Option<&str>) -> CommandRe
 
 // PDFs can be source provenance for worksheets or unknown future roots.
 pub(crate) fn is_leased(conn: &Connection, id: &str) -> CommandResult<bool> {
+    // A recording pasted into a note only points at it; deleting it in Files
+    // wins, and the player left behind says it is unavailable.
+    let recording: bool = conn
+        .query_row(
+            "select exists(select 1 from documents where id=?1 and kind='recording')",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if recording {
+        return Ok(false);
+    }
     retain_all(conn, None)?;
     let modules = conn
         .prepare("select module_id from shared_image_refs where file_id=?1")
@@ -204,7 +219,8 @@ pub(crate) fn is_leased(conn: &Connection, id: &str) -> CommandResult<bool> {
 /// startup, when there is no live undo manager. Historical pinned crops and
 /// canvas copies are still current document references and remain protected.
 pub(crate) fn migrate_worksheet_leases(conn: &Connection) -> CommandResult<()> {
-    conn.execute_batch("create table if not exists worksheet_asset_leases (
+    conn.execute_batch(
+        "create table if not exists worksheet_asset_leases (
         module_id TEXT NOT NULL REFERENCES modules(id) ON DELETE CASCADE,
         file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
         pending INTEGER NOT NULL,
@@ -212,44 +228,72 @@ pub(crate) fn migrate_worksheet_leases(conn: &Connection) -> CommandResult<()> {
     );
     insert or ignore into worksheet_asset_leases
         select r.module_id,r.file_id,0 from shared_image_refs r join files f
-        on f.id=r.file_id and f.module_id=r.module_id;") .map_err(db_err)
+        on f.id=r.file_id and f.module_id=r.module_id;",
+    )
+    .map_err(db_err)
 }
 
-pub(crate) fn retain_worksheet_asset(conn: &Connection, module: &str, file: &str, pending: bool) -> CommandResult<()> {
-    conn.execute("insert or ignore into shared_image_refs(module_id,file_id)
-        select ?1,id from files where id=?2", params![module,file]).map_err(db_err)?;
-    conn.execute("insert into worksheet_asset_leases(module_id,file_id,pending)
+pub(crate) fn retain_worksheet_asset(
+    conn: &Connection,
+    module: &str,
+    file: &str,
+    pending: bool,
+) -> CommandResult<()> {
+    conn.execute(
+        "insert or ignore into shared_image_refs(module_id,file_id)
+        select ?1,id from files where id=?2",
+        params![module, file],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "insert into worksheet_asset_leases(module_id,file_id,pending)
         select ?1,id,?3 from files where id=?2 and module_id=?1
         on conflict(module_id,file_id) do update set pending=min(pending,excluded.pending)",
-        params![module,file,pending]).map_err(db_err)?;
+        params![module, file, pending],
+    )
+    .map_err(db_err)?;
     Ok(())
 }
 
 pub(crate) fn refresh_worksheet_leases(conn: &Connection) -> CommandResult<()> {
     let tx = conn.unchecked_transaction().map_err(db_err)?;
-    tx.execute("delete from shared_image_refs where exists (
+    tx.execute(
+        "delete from shared_image_refs where exists (
         select 1 from worksheet_asset_leases w where w.module_id=shared_image_refs.module_id
-        and w.file_id=shared_image_refs.file_id and w.pending=0)", []).map_err(db_err)?;
-    tx.execute("delete from worksheet_asset_leases where pending=0", []).map_err(db_err)?;
-    let modules = tx.prepare("select module_id from contents").map_err(db_err)?
-        .query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?
-        .collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+        and w.file_id=shared_image_refs.file_id and w.pending=0)",
+        [],
+    )
+    .map_err(db_err)?;
+    tx.execute("delete from worksheet_asset_leases where pending=0", [])
+        .map_err(db_err)?;
+    let modules = tx
+        .prepare("select module_id from contents")
+        .map_err(db_err)?
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
     for module in modules {
-        let assets = match crate::worksheets::load(&tx, &module)
-            .and_then(|doc| {
-                let mut assets = crate::worksheets::document_assets(&doc)?;
-                let txn = doc.transact();
-                if let Some(root) = txn.get_xml_fragment("default") {
-                    assets.extend(crate::files::assets::note_images(&root, &txn));
-                }
-                Ok(assets)
-            }) {
+        let assets = match crate::worksheets::load(&tx, &module).and_then(|doc| {
+            let mut assets = crate::worksheets::document_assets(&doc)?;
+            let txn = doc.transact();
+            if let Some(root) = txn.get_xml_fragment("default") {
+                assets.extend(crate::files::assets::note_images(&root, &txn));
+            }
+            Ok(assets)
+        }) {
             Ok(assets) => assets,
-            Err(_) => tx.prepare("select id from files").map_err(db_err)?
-                .query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?
-                .collect::<rusqlite::Result<_>>().map_err(db_err)?,
+            Err(_) => tx
+                .prepare("select id from files")
+                .map_err(db_err)?
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(db_err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(db_err)?,
         };
-        for file in assets { retain_worksheet_asset(&tx, &module, &file, false)?; }
+        for file in assets {
+            retain_worksheet_asset(&tx, &module, &file, false)?;
+        }
     }
     tx.commit().map_err(db_err)
 }
@@ -257,12 +301,18 @@ pub(crate) fn refresh_worksheet_leases(conn: &Connection) -> CommandResult<()> {
 // Publication may arrive before or after file bytes. Promote only references in
 // a complete, understood durable document; unknown/incomplete updates stay leased.
 pub(crate) fn publish_current(conn: &Connection, module: &str) -> CommandResult<()> {
-    let Ok(doc) = crate::worksheets::load(conn, module) else { return Ok(()); };
-    let Ok(mut assets) = crate::worksheets::document_assets(&doc) else { return Ok(()); };
+    let Ok(doc) = crate::worksheets::load(conn, module) else {
+        return Ok(());
+    };
+    let Ok(mut assets) = crate::worksheets::document_assets(&doc) else {
+        return Ok(());
+    };
     let txn = doc.transact();
     if let Some(root) = txn.get_xml_fragment("default") {
         assets.extend(crate::files::assets::note_images(&root, &txn));
     }
-    for file in assets { retain_worksheet_asset(conn, module, &file, false)?; }
+    for file in assets {
+        retain_worksheet_asset(conn, module, &file, false)?;
+    }
     Ok(())
 }

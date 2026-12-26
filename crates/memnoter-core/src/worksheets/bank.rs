@@ -47,7 +47,11 @@ pub fn index(core: &Core, module: String) -> CommandResult<Option<BankIndex>> {
         return Ok(None);
     }
     let root = txn.get_map(ROOT).ok_or_else(invalid)?;
-    if root.get(&txn, "schemaVersion").and_then(|value| u32::try_from(value).ok()) != Some(1) {
+    if root
+        .get(&txn, "schemaVersion")
+        .and_then(|value| u32::try_from(value).ok())
+        != Some(1)
+    {
         return Err(invalid());
     }
     let labels = |key| -> CommandResult<Vec<_>> {
@@ -66,7 +70,13 @@ pub fn index(core: &Core, module: String) -> CommandResult<Option<BankIndex>> {
             }
             let title = String::try_from(record.get(&txn, "title").ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
-            labels.push((IndexLabel { id: id.to_string(), title }, record));
+            labels.push((
+                IndexLabel {
+                    id: id.to_string(),
+                    title,
+                },
+                record,
+            ));
         }
         Ok(labels)
     };
@@ -91,9 +101,15 @@ pub fn index(core: &Core, module: String) -> CommandResult<Option<BankIndex>> {
             })
         })
         .collect::<CommandResult<Vec<_>>>()?;
-    let mut worksheets: Vec<_> = labels("attempts")?.into_iter().map(|(label, _)| label).collect();
+    let mut worksheets: Vec<_> = labels("attempts")?
+        .into_iter()
+        .map(|(label, _)| label)
+        .collect();
     worksheets.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(Some(BankIndex { questions, worksheets }))
+    Ok(Some(BankIndex {
+        questions,
+        worksheets,
+    }))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -160,8 +176,12 @@ fn input(value: serde_json::Value) -> In {
 /// Persist the labels the reader saw before this edit changes the live outline.
 /// Reads stay pure; these records join the edit's existing Yjs transaction.
 fn freeze_question_labels(bank: &mut Bank) -> Vec<String> {
-    let mut live: Vec<_> = bank.questions.iter().filter(|(_, q)| !q.deleted)
-        .map(|(id, q)| (q.order, id.clone())).collect();
+    let mut live: Vec<_> = bank
+        .questions
+        .iter()
+        .filter(|(_, q)| !q.deleted)
+        .map(|(id, q)| (q.order, id.clone()))
+        .collect();
     live.sort();
     let mut touched = Vec::new();
     for (index, (_, id)) in live.iter().enumerate() {
@@ -209,12 +229,17 @@ fn numeric_question_label(title: &str) -> Option<&str> {
 /// Decimal strings avoid overflow for manually entered numeric names.
 /// Include tombstones so deleting the last question in a file does not reuse its number.
 fn next_question_label(bank: &Bank, source: Option<&str>) -> String {
-    let maximum = bank.questions.values().filter_map(|question| {
-        if question_source(&bank.revisions[&question.revision_id]) != source {
-            return None;
-        }
-        numeric_question_label(&question.title)
-    }).max_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b))).unwrap_or("0");
+    let maximum = bank
+        .questions
+        .values()
+        .filter_map(|question| {
+            if question_source(&bank.revisions[&question.revision_id]) != source {
+                return None;
+            }
+            numeric_question_label(&question.title)
+        })
+        .max_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+        .unwrap_or("0");
     let mut digits = maximum.as_bytes().to_vec();
     for digit in digits.iter_mut().rev() {
         if *digit < b'9' {
@@ -448,8 +473,13 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
             let mut pending = vec![pid.clone()];
             while let Some(id) = pending.pop() {
                 if subtree.insert(id.clone()) {
-                    pending.extend(revision.parts.iter().filter(|(_, part)| part.parent_id.as_ref() == Some(&id))
-                        .map(|(child, _)| child.clone()));
+                    pending.extend(
+                        revision
+                            .parts
+                            .iter()
+                            .filter(|(_, part)| part.parent_id.as_ref() == Some(&id))
+                            .map(|(child, _)| child.clone()),
+                    );
                 }
             }
             if edit.kind == "reparentPart" {
@@ -457,9 +487,14 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                 if !revision.parts.contains_key(parent) || subtree.contains(parent) {
                     return Err("A part cannot be moved inside itself or its descendants".into());
                 }
-                let mut siblings: Vec<_> = revision.parts.iter()
-                    .filter(|(id, part)| id.as_str() != pid && part.parent_id.as_deref() == Some(parent))
-                    .map(|(id, part)| (part.order, id.clone())).collect();
+                let mut siblings: Vec<_> = revision
+                    .parts
+                    .iter()
+                    .filter(|(id, part)| {
+                        id.as_str() != pid && part.parent_id.as_deref() == Some(parent)
+                    })
+                    .map(|(id, part)| (part.order, id.clone()))
+                    .collect();
                 siblings.sort();
                 let position = edit.index.ok_or_else(invalid)?.min(siblings.len());
                 revision.parts.get_mut(&pid).unwrap().parent_id = Some(parent.to_owned());
@@ -469,43 +504,79 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                 }
             } else {
                 let promote = edit.kind == "promotePart";
-                let target_qid = if promote { uuid::Uuid::new_v4().to_string() }
-                    else { required(&edit.target_question_id)?.to_owned() };
-                if target_qid == qid { return Err(invalid().into()); }
-                let mut target = if promote {
-                    Revision { question_id: target_qid.clone(), root_part_id: String::new(), parts: BTreeMap::new(), crops: BTreeMap::new() }
+                let target_qid = if promote {
+                    uuid::Uuid::new_v4().to_string()
                 } else {
-                    let question = bank.questions.get(&target_qid).filter(|q| !q.deleted).ok_or_else(invalid)?;
-                    if Some(question.revision_id.as_str()) != edit.expected_target_revision_id.as_deref() {
+                    required(&edit.target_question_id)?.to_owned()
+                };
+                if target_qid == qid {
+                    return Err(invalid().into());
+                }
+                let mut target = if promote {
+                    Revision {
+                        question_id: target_qid.clone(),
+                        root_part_id: String::new(),
+                        parts: BTreeMap::new(),
+                        crops: BTreeMap::new(),
+                    }
+                } else {
+                    let question = bank
+                        .questions
+                        .get(&target_qid)
+                        .filter(|q| !q.deleted)
+                        .ok_or_else(invalid)?;
+                    if Some(question.revision_id.as_str())
+                        != edit.expected_target_revision_id.as_deref()
+                    {
                         return Err("The destination question changed. Refresh the bank and try the move again.".into());
                     }
-                    bank.revisions.get(&question.revision_id).ok_or_else(invalid)?.clone()
+                    bank.revisions
+                        .get(&question.revision_id)
+                        .ok_or_else(invalid)?
+                        .clone()
                 };
-                let parent = if promote { None } else {
+                let parent = if promote {
+                    None
+                } else {
                     let parent = required(&edit.target_parent_id)?.to_owned();
-                    if !target.parts.contains_key(&parent) { return Err(invalid().into()); }
+                    if !target.parts.contains_key(&parent) {
+                        return Err(invalid().into());
+                    }
                     Some(parent)
                 };
                 // The source's saved name stays attached when it becomes a part.
                 // Legacy empty names have already been frozen from the old order.
                 let nested_label = if nest_question {
                     let title = bank.questions.get(&qid).ok_or_else(invalid)?.title.trim();
-                    let label = if title.is_empty() { required(&edit.label)?.trim() } else { title };
+                    let label = if title.is_empty() {
+                        required(&edit.label)?.trim()
+                    } else {
+                        title
+                    };
                     if label.is_empty() || label.chars().count() > 120 {
                         return Err("Enter a short part label".into());
                     }
                     Some(label.to_owned())
-                } else { None };
+                } else {
+                    None
+                };
                 // IDs have a permanent question owner across all historical revisions.
                 // Copy the full subtree with fresh identities, retaining immutable assets.
-                let ids: BTreeMap<_, _> = subtree.iter().map(|id| (id.clone(), uuid::Uuid::new_v4().to_string())).collect();
+                let ids: BTreeMap<_, _> = subtree
+                    .iter()
+                    .map(|id| (id.clone(), uuid::Uuid::new_v4().to_string()))
+                    .collect();
                 let new_pid = ids[&pid].clone();
                 for id in &subtree {
                     let mut part = revision.parts[id].clone();
                     if id == &pid {
-                        if let Some(label) = &nested_label { part.label = label.clone(); }
+                        if let Some(label) = &nested_label {
+                            part.label = label.clone();
+                        }
                     }
-                    part.parent_id = if id == &pid { parent.clone() } else {
+                    part.parent_id = if id == &pid {
+                        parent.clone()
+                    } else {
                         Some(ids[part.parent_id.as_ref().ok_or_else(invalid)?].clone())
                     };
                     let mut crops = Vec::new();
@@ -523,9 +594,12 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                     target.root_part_id = new_pid.clone();
                     target.parts.get_mut(&new_pid).unwrap().order = 0;
                 } else {
-                    let mut siblings: Vec<_> = target.parts.iter()
+                    let mut siblings: Vec<_> = target
+                        .parts
+                        .iter()
                         .filter(|(id, part)| *id != &new_pid && part.parent_id == parent)
-                        .map(|(id, part)| (part.order, id.clone())).collect();
+                        .map(|(id, part)| (part.order, id.clone()))
+                        .collect();
                     siblings.sort();
                     let position = edit.index.ok_or_else(invalid)?.min(siblings.len());
                     siblings.insert(position, (0, new_pid.clone()));
@@ -535,7 +609,9 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                 }
                 if !nest_question {
                     revision.parts.retain(|id, _| !subtree.contains(id));
-                    revision.crops.retain(|_, crop| !subtree.contains(&crop.part_id));
+                    revision
+                        .crops
+                        .retain(|_, crop| !subtree.contains(&crop.part_id));
                 }
                 receipt_target = Some((target_qid.clone(), new_pid));
                 destination = Some((target_qid, target));
@@ -556,13 +632,20 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                 if !removed.insert(id.clone()) {
                     continue;
                 }
-                pending.extend(revision.parts.iter().filter(|(_, part)| part.parent_id.as_ref() == Some(&id))
-                    .map(|(child_id, _)| child_id.clone()));
+                pending.extend(
+                    revision
+                        .parts
+                        .iter()
+                        .filter(|(_, part)| part.parent_id.as_ref() == Some(&id))
+                        .map(|(child_id, _)| child_id.clone()),
+                );
             }
             // Only the new revision loses this subtree; existing attempts
             // continue to reference their original parts and crop assets.
             revision.parts.retain(|id, _| !removed.contains(id));
-            revision.crops.retain(|_, crop| !removed.contains(&crop.part_id));
+            revision
+                .crops
+                .retain(|_, crop| !removed.contains(&crop.part_id));
             pid = parent;
         }
         "removePart" => {
@@ -582,7 +665,9 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
         edit.kind.as_str(),
         "deleteQuestion" | "renameQuestion" | "moveQuestion"
     );
-    if !touched.contains(&qid) { touched.push(qid.clone()); }
+    if !touched.contains(&qid) {
+        touched.push(qid.clone());
+    }
     let result = (|| -> CommandResult<Receipt> {
         if let Some(crop) = &edit.crop {
             if !matches!(
@@ -673,14 +758,21 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
                 bank.questions.get_mut(id).unwrap().order = order as _;
                 if !touched.contains(id)
                     && old.as_ref().and_then(|o| o.questions.get(id)) != bank.questions.get(id)
-                { touched.push(id.clone()); }
+                {
+                    touched.push(id.clone());
+                }
             }
         } else {
             let rid = uuid::Uuid::new_v4().to_string();
             if let Some(question) = bank.questions.get_mut(&qid) {
                 question.revision_id = rid.clone();
             } else {
-                let order = bank.questions.values().map(|q| q.order).max().map_or(0, |n| n + 1);
+                let order = bank
+                    .questions
+                    .values()
+                    .map(|q| q.order)
+                    .max()
+                    .map_or(0, |n| n + 1);
                 let title = edit
                     .title
                     .as_deref()
@@ -702,25 +794,46 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
         if let Some((target_qid, target_revision)) = destination {
             let rid = uuid::Uuid::new_v4().to_string();
             if edit.kind == "promotePart" {
-                let mut live: Vec<_> = bank.questions.iter().filter(|(_, q)| !q.deleted)
-                    .map(|(id, q)| (q.order, id.clone())).collect();
+                let mut live: Vec<_> = bank
+                    .questions
+                    .iter()
+                    .filter(|(_, q)| !q.deleted)
+                    .map(|(id, q)| (q.order, id.clone()))
+                    .collect();
                 live.sort();
                 let position = edit.index.ok_or_else(invalid)?.min(live.len());
                 live.insert(position, (0, target_qid.clone()));
-                let title = target_revision.parts[&target_revision.root_part_id].label.trim();
+                let title = target_revision.parts[&target_revision.root_part_id]
+                    .label
+                    .trim();
                 let title = if title.is_empty() {
                     next_question_label(&bank, question_source(&target_revision))
                 } else {
                     title.to_owned()
                 };
-                bank.questions.insert(target_qid.clone(), Question { title, order: 0, revision_id: rid.clone(), deleted: false });
+                bank.questions.insert(
+                    target_qid.clone(),
+                    Question {
+                        title,
+                        order: 0,
+                        revision_id: rid.clone(),
+                        deleted: false,
+                    },
+                );
                 for (order, (_, id)) in live.iter().enumerate() {
                     bank.questions.get_mut(id).unwrap().order = order as _;
-                    if !touched.contains(id) { touched.push(id.clone()); }
+                    if !touched.contains(id) {
+                        touched.push(id.clone());
+                    }
                 }
             } else {
-                bank.questions.get_mut(&target_qid).ok_or_else(invalid)?.revision_id = rid.clone();
-                if !touched.contains(&target_qid) { touched.push(target_qid); }
+                bank.questions
+                    .get_mut(&target_qid)
+                    .ok_or_else(invalid)?
+                    .revision_id = rid.clone();
+                if !touched.contains(&target_qid) {
+                    touched.push(target_qid);
+                }
             }
             bank.revisions.insert(rid, target_revision);
         }
@@ -744,7 +857,9 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
             }
             let update = txn.encode_update_v1();
             drop(txn);
-            doc.transact_mut().apply_update(Update::decode_v1(&update).map_err(db_err)?).map_err(db_err)?;
+            doc.transact_mut()
+                .apply_update(Update::decode_v1(&update).map_err(db_err)?)
+                .map_err(db_err)?;
         }
         let root = doc.get_or_insert_map(ROOT);
         let mut txn = doc.transact_mut();
@@ -764,8 +879,17 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
             };
             for id in &touched {
                 let rid = &bank.questions[id].revision_id;
-                if old.as_ref().is_some_and(|previous| previous.revisions.contains_key(rid)) { continue; }
-                revisions.insert(&mut txn, rid.as_str(), input(serde_json::to_value(&bank.revisions[rid]).map_err(db_err)?));
+                if old
+                    .as_ref()
+                    .is_some_and(|previous| previous.revisions.contains_key(rid))
+                {
+                    continue;
+                }
+                revisions.insert(
+                    &mut txn,
+                    rid.as_str(),
+                    input(serde_json::to_value(&bank.revisions[rid]).map_err(db_err)?),
+                );
             }
         }
         let update = txn.encode_diff_v1(&before);
@@ -779,7 +903,11 @@ pub fn edit(core: &Core, module: String, edit: Edit) -> Result<Receipt, CoreErro
         crate::sync::record_update(&tx, &module, &update)?;
         tx.commit().map_err(db_err)?;
         let (question_id, part_id) = receipt_target.unwrap_or((qid, pid));
-        Ok(Receipt { bank, question_id, part_id })
+        Ok(Receipt {
+            bank,
+            question_id,
+            part_id,
+        })
     })();
     if result.is_err() {
         if let Some(path) = written {
@@ -870,7 +998,13 @@ mod tests {
         let first_a = add_question(&first_pdf, 0);
         let first_b = add_question(&second_pdf, 0);
         let second_a = add_question(&first_pdf, 1);
-        apply(&core, &module, Some(&first_b), json!({"kind":"deleteQuestion"})).unwrap();
+        apply(
+            &core,
+            &module,
+            Some(&first_b),
+            json!({"kind":"deleteQuestion"}),
+        )
+        .unwrap();
         let second_b = add_question(&second_pdf, 1);
 
         let saved = get(&core, module.clone()).unwrap().unwrap();

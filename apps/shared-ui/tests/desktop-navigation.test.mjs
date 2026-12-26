@@ -72,6 +72,40 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
   }
 });
 
+test("Settings search opens card export and lets the user choose a module", async () => {
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  await server.listen();
+  const browser = await webkit.launch();
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => {
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Algebra" }];
+        if (command === "export_cards") {
+          window.exportOptions = args.options;
+          return { cards: 2 };
+        }
+        return [];
+      } } });
+    });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/settings`);
+    await page.getByRole("searchbox", { name: "Search settings" }).fill("export cards");
+    await page.getByRole("button", { name: "Export cards", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Export cards" });
+    await dialog.getByRole("button", { name: "Scope All modules" }).click();
+    await page.getByRole("menuitem", { name: "Algebra", exact: true }).click();
+    await dialog.getByRole("button", { name: "Export", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(await page.evaluate(() => window.exportOptions), {
+      scope: { type: "module", id: "m1" }, format: "anki", includeScheduling: true,
+    });
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});
+
 
 test("long breadcrumbs remain within the desktop header", async () => {
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
@@ -169,7 +203,7 @@ test("the desktop header shows flashcard Review in Notes and hides it in Questio
     await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
     const header = page.locator("header");
     const review = header.locator('a[href^="/review"]');
-    const resume = page.getByRole("button", { name: /Algebra practice/ });
+    const resume = page.getByRole("button", { name: /^Resume Algebra practice/ });
     await resume.waitFor();
     await review.waitFor({ state: "hidden" });
     await resume.click();
@@ -299,7 +333,14 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
     const trigger = page.getByRole("button", { name: "Select module section" });
     const menu = page.getByRole("menu");
     const menuRows = menu.locator('[role="menuitem"], [role="menuitemradio"], [role="separator"]');
-    const sectionLabels = ["Notes", "Files", "Questions", "Review"];
+    const sectionLabels = ["Notes", "Review", "Questions", "Files", "Todo"];
+    const sidebar = page.locator('[data-sidebar="sidebar"]');
+    await sidebar.getByRole("button", { name: /^Todo/ }).waitFor();
+    const sectionButtons = sidebar.getByRole("button", { name: /^(Review|Questions|Files|Todo)(?: |$)/ });
+    assert.deepEqual((await sectionButtons.allTextContents()).map(text => text.match(/^[A-Za-z]+/)?.[0]), sectionLabels.slice(1));
+    assert.equal(await sidebar.getByRole("button", { name: "Cards", exact: true }).count(), 0);
+    assert.equal(await sidebar.getByRole("button", { name: "Statistics", exact: true }).count(), 0);
+    assert.equal(await sidebar.getByText("Home", { exact: true }).count(), 0);
     const sectionCrumb = label => page.getByRole("navigation", { name: "breadcrumb" })
       .getByRole("button", { name: label, exact: true });
     const headings = page.locator(".tiptap > h1:visible");
@@ -324,6 +365,7 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
       if (keyboard) {
         for (const label of sectionLabels) {
           const item = menu.getByRole("menuitemradio", { name: label, exact: true });
+          await page.waitForFunction(label => document.activeElement?.textContent === label, label);
           assert.equal(await item.evaluate(node => node === document.activeElement), true, `focuses ${label}`);
           await page.keyboard.press("ArrowDown");
         }
@@ -455,16 +497,16 @@ test("section shortcuts preserve module scope and global sidebar routes expose h
     assert.equal(await menu.locator("kbd").count(), 0, "hints do not occupy menu rows");
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
-    for (const [key, label, path] of [["f", "Files", "/files?module=m1"], ["q", "Questions", "/m1"], ["r", "Review", "/review?module=m1"]]) {
+    for (const [key, label, path] of [["f", "Files", "/files?module=m1"], ["q", "Questions", "/m1"], ["r", "Review", "/review?module=m1"], ["t", "Todo", "/todo?module=m1"]]) {
       await page.keyboard.press(`Alt+${key}`);
       await page.waitForURL(origin + path);
       await sectionCrumb(label).waitFor();
       assert.notEqual(await selectedModule.getAttribute("data-active"), null);
-      assert.equal(await sidebarSection(label).getAttribute("data-active"), null);
+      assert.equal(await sidebarSection(label).getAttribute("data-active") !== null, label === "Review");
       await page.keyboard.press("Alt+n");
       await sectionCrumb("Notes").waitFor();
     }
-    for (const [key, label, path] of [["f", "Files", "/files"], ["q", "Questions", "/questions"], ["r", "Review", "/review"]]) {
+    for (const [key, label, path] of [["f", "Files", "/files"], ["q", "Questions", "/questions"], ["r", "Review", "/review"], ["t", "Todo", "/todo"]]) {
       await page.keyboard.press(`Alt+Shift+${key}`);
       await page.waitForURL(origin + path);
       await sectionCrumb(label).waitFor();
@@ -480,7 +522,7 @@ test("section shortcuts preserve module scope and global sidebar routes expose h
       await tooltip.waitFor({ state: "hidden" });
     }
     await page.keyboard.press("g"); await page.keyboard.press("n");
-    assert.equal(page.url(), origin + "/review", "old G sequences never navigate");
+    assert.equal(page.url(), origin + "/todo", "old G sequences never navigate");
   } finally { await browser?.close(); await server.close(); }
 });
 

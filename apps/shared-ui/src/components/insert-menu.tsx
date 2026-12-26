@@ -1,24 +1,30 @@
 import { Kbd } from "@/components/ui/kbd";
+import { audioPickerAccept } from "@/lib/card-audio";
 import { IMAGE_TYPES } from "@/lib/editor-schema/images";
 import { menuItemClass, surfaceClass } from "./ui/surface";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { forwardRef, Fragment, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import {
   ListChecks, ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
-  BetweenVerticalStart, BookMinus, BookPlus, Code, Columns3, CornerDownRight, CornerLeftUp,
+  BetweenVerticalStart, BookMinus, BookPlus, Braces, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
-  ListOrdered, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Sigma,
-  Table2, Trash2, Type, type LucideIcon,
+  ListOrdered, ListTodo, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
+  Table2, Trash2, Type, Volume2, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
-import { capabilities } from "@/lib/backend";
+import { capabilities, isNativeHost } from "@/lib/backend";
+import { cardGroupsOf, groupOpener, isCardBlock } from "@/lib/cards";
+import { requestOcclusion } from "@/lib/occlusion-request";
+import { openTodoCapture } from "./todo/open-capture";
 import { cn } from "@/lib/utils";
 import { useActiveDescendant } from "@/hooks/use-active-descendant";
 
 export type InsertCommandOptions = {
   // Saves picked images and inserts them at a position, as pasting does.
   insertImages: (editor: Editor, files: File[], position: number) => void;
+  insertAudio?: InsertCommandOptions["insertImages"];
   insertDrawing?: (editor: Editor) => void;
+  reviewSection?: (section: string[], heading?: string) => void;
   // Only answer editors opt into the embedded iOS worksheet bridge.
   nativeDrawing?: boolean;
   allowedActions?: readonly string[];
@@ -47,17 +53,18 @@ export type InsertItem = {
 };
 
 
-function pickImages(onPick: (files: File[]) => void) {
+function pickMedia(accept: string, onPick: (files: File[]) => void, audio = false) {
   const input = document.createElement("input");
   input.type = "file";
-  input.accept = IMAGE_TYPES.join(",");
+  input.accept = accept;
   input.multiple = true;
   input.hidden = true;
-  input.dataset.imagePicker = "";
+  if (audio) input.dataset.audioPicker = "";
+  else input.dataset.imagePicker = "";
   input.addEventListener("change", () => {
     input.remove();
     const files = Array.from(input.files ?? []).filter((file) =>
-      IMAGE_TYPES.includes(file.type),
+      audio || IMAGE_TYPES.includes(file.type),
     );
     if (files.length) onPick(files);
   });
@@ -65,6 +72,22 @@ function pickImages(onPick: (files: File[]) => void) {
   document.body.append(input);
   input.click();
 }
+
+// A cloze can start at the caret in a line of its own. Inside a list or block
+// card the group is the card, so braces there make none.
+function canStartCloze(editor: Editor) {
+  const { selection, doc } = editor.state;
+  const { $from } = selection;
+  return "makeCloze" in editor.commands && selection.empty && isCardBlock($from.parent) && !groupOpener($from.parent) &&
+    !$from.parent.type.spec.code && !cardGroupsOf(doc).some(group => $from.pos >= group.from && $from.pos < group.to);
+}
+
+// Offered for selected text or a formula, beside the group card actions.
+export const clozeSelectionActions: InsertItem[] = [
+  { group: "Flashcards", title: "Cloze", notesShortcut: "card.cloze", icon: Braces, keywords: [], hint: "Hide the selection", retainSelection: true,
+    when: editor => "makeCloze" in editor.commands && editor.can().makeCloze(),
+    run: editor => { editor.chain().focus().makeCloze().run(); } },
+];
 
 // Listed in display order; a group label shows above its first item.
 export const groupCardActions: InsertItem[] = (["list", "block"] as const).flatMap(kind => ([
@@ -82,6 +105,31 @@ const ITEMS: InsertItem[] = [
     when: editor => editor.can().insertGroupCard(kind),
     run: (editor, range) => { editor.chain().focus().deleteRange(range).insertGroupCard(kind).run(); },
   })),
+  {
+    group: "Flashcards", title: "Cloze", icon: Braces,
+    keywords: ["cloze", "blank", "hide", "fill in", "{{"],
+    hint: "Hide a word",
+    when: (editor, options) => options?.flashcards !== false && canStartCloze(editor),
+    run: (editor, range) => { editor.chain().focus().deleteRange(range).insertContent("{{}}").setTextSelection(range.from + 2).run(); },
+  },
+  {
+    // Adds to the Todo list and leaves nothing in the note. No group: a label
+    // would only repeat the name.
+    group: "", title: "Add to Todo", icon: ListTodo, keywords: ["todo", "task", "remind"],
+    hint: formatKeys(action("todo.add").keys), retainSelection: true,
+    // Quick capture belongs to note editors, and the iOS host has none.
+    when: (_editor, options) => !!options?.notesShortcuts && !isNativeHost(),
+    run: (editor, range) => {
+      // Untracked, so undo never brings the command back. On a line made for it, one
+      // press of undo then only removes the empty text node: removing that here
+      // would erase what another device had typed into it.
+      editor.chain().deleteRange(range).setMeta("addToHistory", false).run();
+      // Capture reads the caret and selection from the focused note, and returns
+      // to them. Focusing through the view leaves the scroll where it is.
+      editor.view.focus();
+      openTodoCapture();
+    },
+  },
   {
     group: "Sections",
     title: "Parent section", notesShortcut: "section.parent",
@@ -227,9 +275,33 @@ const ITEMS: InsertItem[] = [
     hint: "",
     run: (editor, range, options) => {
       editor.chain().focus().deleteRange(range).run();
-      pickImages((files) =>
+      pickMedia(IMAGE_TYPES.join(","), (files) =>
         options.insertImages(editor, files, editor.state.selection.from),
       );
+    },
+  },
+  {
+    group: "Blocks", title: "Audio", icon: Volume2, keywords: ["sound", "mp3", "recording"], hint: "",
+    when: (_editor, options) => !!options?.insertAudio,
+    run: (editor, range, options) => {
+      editor.chain().focus().deleteRange(range).run();
+      pickMedia(audioPickerAccept, files => options.insertAudio?.(editor, files, editor.state.selection.from), true);
+    },
+  },
+  {
+    group: "Blocks",
+    title: "Image occlusion",
+    icon: Scan,
+    keywords: ["occlusion", "mask", "image occlusion"],
+    hint: "Hide parts of a picture",
+    // Only notes open the mask editor on the picture they were just given.
+    when: (editor, options) => !!options?.notesShortcuts && options.flashcards !== false && "makeCloze" in editor.commands && !isNativeHost(),
+    run: (editor, range, options) => {
+      editor.chain().focus().deleteRange(range).run();
+      pickMedia(IMAGE_TYPES.join(","), (files) => {
+        requestOcclusion(editor);
+        options.insertImages(editor, files.slice(0, 1), editor.state.selection.from);
+      });
     },
   },
   {
@@ -390,13 +462,13 @@ export const InsertMenu = forwardRef<InsertMenuHandle, InsertMenuProps>(
             {empty && <div role="status" className="px-2 py-1 text-sm text-muted-foreground">{empty}</div>}
             {items.map((item, index) => (
               <Fragment key={item.id ?? item.title}>
-                {item.group && item.group !== items[index - 1]?.group && (
+                {item.group !== items[index - 1]?.group && (item.group || index > 0) && (
                   // Each option's name says what it is; the label is visual only.
                   <div
                     aria-hidden="true"
                   >
                     {!wide && index > 0 && <div className="my-1 h-px bg-border" />}
-                    <div className="px-1.5 py-0.5 text-xs text-muted-foreground">{item.group}</div>
+                    {item.group && <div className="px-1.5 py-0.5 text-xs text-muted-foreground">{item.group}</div>}
                   </div>
                 )}
                 <button

@@ -1,5 +1,5 @@
 import { useBankGate } from "@/lib/question-bank";
-import { SectionTooltip, useModuleSectionNavigation, useModuleSectionScope, type ModuleSection } from "./module-section-menu";
+import { SectionTooltip, useModuleSectionNavigation, useModuleSectionScope } from "./module-section-menu";
 import { MiddleTruncate } from "./middle-truncate";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { prepareNoteContent } from "@/lib/content";
@@ -20,7 +20,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, Upload, FileText, House, Files, CircleHelp, Layers, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Files, CircleHelp, Layers, ListTodo, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -56,6 +56,8 @@ import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { memo, useCallback, useEffect, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
+import { requestStudySettings, studySettingsLabel } from "./settings/module-study-settings";
+import { useTodoCount } from "@/lib/todos";
 import { CardCounts } from "@/components/card-counts";
 
 const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: string; children: ReactNode }) => {
@@ -75,6 +77,7 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
         openSidebarSection(moduleId, { kind: "add" }, router);
       }}><Plus />Add section</Item>}
       {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
+      {isTauri() && <Item onClick={() => requestStudySettings(moduleId)}><SlidersHorizontal />{studySettingsLabel}</Item>}
       <Item onClick={() => setRenameOpen(true)}>
         <Pencil />
         Rename
@@ -217,16 +220,18 @@ const AppSidebar = () => {
   const { isPending, error, data } = useModules();
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
+  const todoCount = useTodoCount();
   const { activeEditor } = useActiveEditor();
   const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
   const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
   const bankEnabled = useBankGate();
   const moduleId = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
-  const sections: { id: ModuleSection; label: string; icon: typeof FileText; active: boolean }[] = [
-    { id: "files", label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
+  const sections = [
+    { id: "review" as const, label: "Review", icon: Layers, active: !!(matchRoute({ to: "/review" }) || matchRoute({ to: "/cards" }) || matchRoute({ to: "/statistics" })) },
     ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
-    { id: "review", label: "Review", icon: Layers, active: !moduleId && !!matchRoute({ to: "/review" }) },
+    { id: "files" as const, label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
+    { id: "todo" as const, label: "Todo", icon: ListTodo, active: !moduleId && !!matchRoute({ to: "/todo" }) },
   ];
 
   const router = useRouter();
@@ -255,19 +260,11 @@ const AppSidebar = () => {
       <SidebarContent>
         <SidebarGroup>
           <SidebarMenu className="gap-0.5">
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                isActive={!!matchRoute({ to: "/" })}
-                render={<Link to="/" />}
-              >
-                <House />
-                <span>Home</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
             {sections.map(section => <SidebarMenuItem key={section.id}>
               <SectionTooltip section={section.id} allModules><SidebarMenuButton isActive={section.active} onClick={() => void navigateSection(section.id, undefined, { sharedQuestions: true })}>
                 <section.icon /><span>{section.label}</span>
                 {section.id === "review" && <CardCounts className="ml-auto" counts={total} />}
+                {section.id === "todo" && todoCount > 0 && <span className="ml-auto tabular-nums text-muted-foreground" aria-label={`${todoCount} due`}>{todoCount}</span>}
               </SidebarMenuButton></SectionTooltip>
             </SidebarMenuItem>)}
           </SidebarMenu>

@@ -31,6 +31,6 @@ function CardBackfill() {
 // Native waits on the bridge installed by this mount, before it can open a note.
 flushSync(() => ReactDOM.createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={queryClient}>
-    <ActiveEditorProvider><CardBackfill /><Toaster offset={{ bottom: "calc(var(--native-bottom-inset, 0px) + 16px)" }} /><RouterProvider router={editorRouter} /></ActiveEditorProvider>
+    <ActiveEditorProvider><CardBackfill /><Toaster /><RouterProvider router={editorRouter} /></ActiveEditorProvider>
   </QueryClientProvider>,
 ));

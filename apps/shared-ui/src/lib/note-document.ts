@@ -1,3 +1,5 @@
+import { audioInline, audioMime, isAudioFile, MAX_AUDIO_BYTES, storedAudioMime } from "./card-audio";
+import { toast } from "sonner";
 import { sectionBlockAt } from "./section-order";
 import { appStore } from "./store";
 import { isStaticRaster } from "./image-correction";
@@ -73,7 +75,7 @@ export function useNoteDocument(moduleId: string) {
 
   const uploadFileMutation = useMutation({
     mutationKey: [MUTATIONS.uploadFile],
-    mutationFn: async ({ file, permit }: { file: File; permit?: WritePermit }) => {
+    mutationFn: async ({ file, permit, mimeType = file.type }: { file: File; permit?: WritePermit; mimeType?: string }) => {
       assertWritable(permit);
       const buffer = await file.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
@@ -82,7 +84,7 @@ export function useNoteDocument(moduleId: string) {
       return invoke<FileType>("save_file", {
         moduleId,
         bytes,
-        mimeType: file.type,
+        mimeType,
       });
     },
     onSuccess: (update) => {
@@ -132,8 +134,18 @@ export function useNoteDocument(moduleId: string) {
     files: File[],
     position: number,
     transfer?: ImageTransfer,
+    audioOnly = false,
   ) {
     if (currentEditor.isDestroyed || !currentEditor.isEditable) return;
+    files = files.filter(file => {
+      if (!audioOnly && !isAudioFile(file)) return true;
+      if (!audioMime(file.name, file.type)) toast.error(`“${file.name}” uses an unsupported audio format.`);
+      else if (!file.size || file.size > MAX_AUDIO_BYTES) toast.error(`“${file.name}” must be between 1 byte and 10 MB.`);
+      else return true;
+      return false;
+    });
+    if (!files.length) return;
+    const hasAudio = files.some(isAudioFile);
     const { state } = currentEditor;
     const binding: unknown = ySyncPluginKey.getState(state)?.binding;
     if (!(binding instanceof ProsemirrorBinding) || binding.doc !== yDoc) return;
@@ -162,7 +174,7 @@ export function useNoteDocument(moduleId: string) {
       const { state } = currentEditor;
       const range = getFocusedSectionRange(state);
       const position = relativePositionToAbsolutePosition(yDoc, binding.type, destination, binding.mapping);
-      if (position === null) throw new Error("The image destination was removed.");
+      if (position === null) throw new Error("The attachment destination was removed.");
       const end = replacement && insertedCount === 0
         ? relativePositionToAbsolutePosition(yDoc, binding.type, replacement.end, binding.mapping)
         : null;
@@ -172,17 +184,23 @@ export function useNoteDocument(moduleId: string) {
       if ((section && (!range || !(heading instanceof Y.XmlElement) ||
             binding.mapping.get(heading) !== state.doc.nodeAt(range.from))) ||
           (range && !sectionContainsRange(range, { from: position, to }))) {
-        throw new Error("The image destination is outside the focused section.");
+        throw new Error("The attachment destination is outside the focused section.");
       }
       const tr = state.tr;
+      const audio = audioMime(file.name, file.type);
+      const parent = state.doc.resolve(position).parent;
+      if (audio && parent.isTextblock && !parent.type.contentMatch.matchType(state.schema.nodes.inlineImage)) {
+        throw new Error("Place audio in a note paragraph or card.");
+      }
+      const content = audio ? audioInline(fileId, file.name, audio)
+        : { type: "image", attrs: { fileId, alt: file.name, adaptive } };
       const inserted = new CommandManager({ editor: currentEditor }).createChain(tr)
-        .insertContentAt({ from: position, to }, { type: "image", attrs: { fileId, alt: file.name, adaptive } })
-        .run();
-      if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded image.");
+        .insertContentAt({ from: position, to }, content).run();
+      if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded attachment.");
       const nextPosition = tr.mapping.map(to);
-      if (transfer === "paste" && insertedCount === files.length - 1) addLineAfterPastedImage(tr, range?.to);
+      if (!audio && transfer === "paste" && insertedCount === files.length - 1) addLineAfterPastedImage(tr, range?.to);
       if (range && changesOutsideSection(tr, range)) {
-        throw new Error("The image destination is outside the focused section.");
+        throw new Error("The attachment destination is outside the focused section.");
       }
       return { tr, nextPosition };
     };
@@ -190,27 +208,31 @@ export function useNoteDocument(moduleId: string) {
     const checkTarget = (permit: WritePermit) => {
       assertWritable(permit);
       if (persistenceTarget.current !== yDoc || currentEditor.isDestroyed) {
-        throw new Error("The original note is closed. Reopen it and add the remaining images, then discard this failed operation.");
+        throw new Error("The original note is closed. Reopen it and add the remaining attachments, then discard this failed operation.");
       }
     };
     return imageFilesOperation(files, {
       checkTarget,
       upload: async (file, permit) => {
-        const adaptive = adapt && await isStaticRaster(file).catch(() => false);
+        const audio = audioMime(file.name, file.type);
+        const adaptive = !audio && adapt && await isStaticRaster(file).catch(() => false);
         checkTarget(permit);
         prepareInsertion(file);
-        const saved = await uploadFileMutation.mutateAsync({ file, permit });
+        const saved = await uploadFileMutation.mutateAsync({ file, permit, mimeType: audio ? storedAudioMime(audio) : file.type });
         return { id: saved.id, adaptive };
       },
       insert: (saved, file) => {
         const { tr, nextPosition } = prepareInsertion(file, saved.id, saved.adaptive);
         currentEditor.view.dispatch(tr);
-        if (currentEditor.state.doc === tr.before) throw new Error("Could not insert the uploaded image.");
+        if (currentEditor.state.doc === tr.before) throw new Error("Could not insert the uploaded attachment.");
         insertedCount++;
         destination = absolutePositionToRelativePosition(nextPosition, binding.type, binding.mapping);
       },
     })
-      .catch(error => console.error("Failed to insert image:", error));
+      .catch(error => {
+        if (hasAudio) toast.error(error instanceof Error ? error.message : "Could not insert audio.");
+        else console.error("Failed to insert image:", error);
+      });
   }
 
   const insertQuote = useCallback((currentEditor: Editor, draft: Extract<QuoteDraft, { kind: "image" }>,
@@ -286,8 +308,11 @@ export function useNoteDocument(moduleId: string) {
       return {
         type: "pdfTextQuote",
         attrs: { quoteId: crypto.randomUUID(), pdfSource: source },
-        content: part.text.split(/\r?\n/).map(text => ({
-          type: "paragraph", content: text ? [{ type: "text", text }] : [],
+        content: (part.content ?? part.text.split(/\r?\n/).map(text => text ? [text] : [])).map(segments => ({
+          type: "paragraph", content: segments.map(segment => typeof segment === "string" ? { type: "text", text: segment } : {
+            // Quotes hold paragraphs only, so a displayed formula is an inline one in display style.
+            type: "inlineMath", content: [{ type: "text", text: segment.display ? `\\displaystyle ${segment.tex}` : segment.tex }],
+          }),
         })),
       };
     });

@@ -1,3 +1,6 @@
+import { AudioControl } from "./audio-control";
+import { NoteRecording } from "./recording-block";
+import { audioLabel, backMediaAlt, isBackMedia, mediaAlt, recordingId } from "@/lib/card-audio";
 import { MENU_PANEL_OVERLAP } from "./ui/surface";
 import { TAP_DURATION_MS, TAP_MOVEMENT_PX, DOUBLE_TAP_MS, DOUBLE_TAP_DISTANCE_PX } from "@/lib/pointer-gestures";
 import { useEditorHost } from "@/lib/editor-host-context";
@@ -11,7 +14,8 @@ import { isStaticRaster } from "@/lib/image-correction";
 import { writeOperation, isWriteAdmitted, type WritePermit } from "@/lib/write-lifecycle";
 import { OcclusionEditor } from "@/components/occlusion-editor";
 import { maskCards, validMasks } from "@/lib/occlusion";
-import { cardInfo, cardSchedulesOf } from "@/lib/flashcards";
+import { claimOcclusion } from "@/lib/occlusion-request";
+import { cardInfo, cardSchedulesOf, hasDueCard } from "@/lib/flashcards";
 import { CropDialog, type Crop as ImageCrop } from "./image-crop-dialog";
 import { copyImageAttrs } from "@/lib/editor-schema/images";
 import { figureNumbers } from "@/lib/figure-numbering";
@@ -20,7 +24,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { NodeViewWrapper, useEditorState, type NodeViewProps } from "@tiptap/react";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { NodeSelection } from "@tiptap/pm/state";
-import { call as invoke, fileUrl as convertFileSrc, isTauri, postNativeEvent } from "../lib/backend.ts";
+import { call as invoke, fileUrl as convertFileSrc, isNativeHost, isTauri, postNativeEvent } from "../lib/backend.ts";
 import { AlignLeft, AlignCenter, AlignRight, BetweenHorizontalStart, Captions, Subtitles, Scan, Scaling, Contrast, Crop, Maximize2, LoaderCircle, Pencil, TextCursorInput, Trash2, WrapText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
@@ -242,10 +246,13 @@ export function SavedImageView(props: NodeViewProps) {
       answer: members.length > 1 ? `Card ${index + 1} (${members.length} masks)` : `Card ${index + 1}`,
       schedule: schedules.byId.get(occlusionCardId(imageId, owner.id)),
     }));
-    const due = entries.some(({ schedule }) => schedule && schedule.dueAt <= schedules.now);
-    element.replaceChildren(cardInfo(entries, due, schedules.now,
-      canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null));
+    element.replaceChildren(cardInfo(entries, hasDueCard(entries, schedules.now), schedules.now,
+      canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null, schedules.edit));
   }, [schedules, node.attrs.imageId, node.attrs.fileId, node.attrs.masks, isInline, canEditMasks, flashcards]);
+
+  useEffect(() => {
+    if (canEditMasks && typeof node.attrs.imageId === "string" && claimOcclusion(editor, node.attrs.imageId)) setOcclusionOpen(true);
+  }, [canEditMasks, node.attrs.imageId, editor]);
 
   const hasSrc = !!src;
   // Preview revisions must not detach editor DOM while a text caret is active.
@@ -304,13 +311,17 @@ export function SavedImageView(props: NodeViewProps) {
       setDisplayedImage({ source: src, url: img.style.opacity === "0" ? "" : img.src });
     }
     img.onerror = () => setFailedSource(src);
-    img.onload = () => {
+    const loaded = () => {
       setFailedSource(null);
       const showsCurrent = currentSrc && (img.src === new URL(currentSrc, location.href).href || img.src === cachedAdaptedUrl(drawingPreviewId ?? currentSrc, dark));
       if (showsCurrent && img.style.opacity !== "0") {
         rememberPicture(currentSrc, img.naturalWidth, img.naturalHeight);
       }
     };
+    img.onload = loaded;
+    // A new drawing revision can reuse the currently displayed image URL.
+    // An already decoded image won't emit another load event for that revision.
+    if (img.complete && img.naturalWidth) loaded();
     return () => { img.onload = null; img.onerror = null; };
   }, [src, currentSrc, drawingPreviewId, dark, adaptive, macDrawing]);
 
@@ -325,7 +336,7 @@ export function SavedImageView(props: NodeViewProps) {
 
   useLayoutEffect(() => {
     if (!image.current) return;
-    image.current.alt = node.attrs.alt ?? "";
+    image.current.alt = mediaAlt(node.attrs.alt ?? "");
     image.current.title = node.attrs.title ?? "";
     const previewWidth = width || (macDrawing && picture?.naturalWidth);
     const previewHeight = height || (macDrawing && picture?.naturalHeight);
@@ -655,7 +666,10 @@ export function SavedImageView(props: NodeViewProps) {
           </ImageActionsMenu>
           {describing && (
             <ImageDescriptionPanel anchor={controlsAnchor ?? host.current?.parentElement ?? null}>
-              <label>Alt text<input key={`alt-${node.attrs.alt}`} defaultValue={node.attrs.alt ?? ""} placeholder="Describe the image" onBlur={(event) => { if (event.target.value !== (node.attrs.alt ?? "")) updateAttributes({ alt: event.target.value }); }} /></label>
+              <label>Alt text<input key={`alt-${node.attrs.alt}`} defaultValue={mediaAlt(node.attrs.alt ?? "")} placeholder="Describe the image" onBlur={event => {
+                const alt = node.attrs.alt ?? "";
+                if (event.target.value !== mediaAlt(alt)) updateAttributes({ alt: isBackMedia(alt) ? backMediaAlt(event.target.value) : event.target.value });
+              }} /></label>
               <label>Title<input key={`title-${node.attrs.title}`} defaultValue={node.attrs.title ?? ""} placeholder="Image title" onBlur={(event) => { if (event.target.value !== (node.attrs.title ?? "")) updateAttributes({ title: event.target.value }); }} /></label>
             </ImageDescriptionPanel>
           )}
@@ -673,7 +687,7 @@ export function SavedImageView(props: NodeViewProps) {
           // Keep the node outline without requesting text input on return.
           finalFocus={environment.isNative ? false : () => editor.isDestroyed ? null : editor.view.dom}
           src={displayedImage && (drawing || displayedImage.source === src) && displayedImage.url ? displayedImage.url : undefined}
-          alt={node.attrs.alt || node.attrs.title || "Image"}
+          alt={mediaAlt(node.attrs.alt ?? "") || node.attrs.title || "Image"}
         />
       )}
     </NodeViewWrapper>
@@ -786,6 +800,17 @@ export function imageStopEvent({ event }: { event: Event }) {
 export const SavedImage = ImageSchema.extend({
   addNodeView() { return ReactNodeViewRenderer(SavedImageView, { stopEvent: imageStopEvent }); },
 });
+function InlineMediaView(props: NodeViewProps) {
+  const { fileId, alt } = props.node.attrs;
+  const audio = audioLabel(alt);
+  const recording = recordingId(props.node.attrs.src);
+  if (!audio || !(fileId || recording)) return <SavedImageView {...props} />;
+  return <NodeViewWrapper as="span" contentEditable={false}>
+    {recording ? (isTauri() || isNativeHost() ? <NoteRecording documentId={recording} name={audio.name} /> : audio.name)
+      : <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />}
+  </NodeViewWrapper>;
+}
+
 export const InlineImage = InlineImageSchema.extend({
-  addNodeView() { return ReactNodeViewRenderer(SavedImageView, { stopEvent: imageStopEvent }); },
+  addNodeView() { return ReactNodeViewRenderer(InlineMediaView, { stopEvent: imageStopEvent }); },
 });

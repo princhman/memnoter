@@ -1,3 +1,6 @@
+import { useSelector } from "@tanstack/react-store";
+import { inReviewSession } from "@/lib/review-resume";
+import { reviewActionsStore } from "@/lib/review-actions";
 import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
 import { RenameDocumentDialog } from "./document-actions";
 import { MiddleTruncate } from "./middle-truncate";
@@ -13,14 +16,16 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { cardStudyTitle } from "@/lib/card-study-selection";
 import { cn } from "@/lib/utils";
-import { useMatchRoute, useNavigate, useSearch } from "@tanstack/react-router";
+import { useMatchRoute, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { isTauri } from "@/lib/backend";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { useState } from "react";
+import { useBackToReview } from "@/hooks/use-statistics";
 import type { DocumentRecord } from "@/lib/documents";
 import { ModuleScopeMenu, ReviewScopeMenu } from "./review-scope-menu";
-import { ModuleSectionMenu, useModuleSectionNavigation, type ModuleSection } from "./module-section-menu";
+import { ModuleSectionMenu, useModuleSectionNavigation } from "./module-section-menu";
 
 function DocumentTitle({ doc }: { doc: DocumentRecord }) {
   const [open, setOpen] = useState(false);
@@ -38,21 +43,36 @@ export function FileBreadcrumb() {
   const isSettings = !!matchRoute({ to: "/settings" });
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
+  const session = isReview && inReviewSession(search);
+  const home = useRouterState({ select: state => state.location.state.reviewHome });
+  const liveSection = useSelector(reviewActionsStore, state => state?.sectionTitle);
+  const isCards = !!matchRoute({ to: "/cards" });
+  const isStatistics = !!matchRoute({ to: "/statistics" });
+
   const isFiles = !!matchRoute({ to: "/files", fuzzy: true });
+  const isTodo = !!matchRoute({ to: "/todo" });
   const reader = matchRoute({ to: "/files/$documentId" });
   const { data: documents = [] } = useDocuments();
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
-  const moduleId = match && !isSettings && !isReview && !isFiles && !isQuestions ? match.moduleId : null;
+  const sharedSection = isFiles || isQuestions || isReview || isCards || isStatistics || isTodo;
+  const moduleId = match && !isSettings && !sharedSection ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
+  const studyTitle = session ? (
+    search.cardStudy ? cardStudyTitle(search.cardStudy) ?? "Selected cards" :
+    search.section ? liveSection ?? search.section[search.section.length - 1]
+      : search.part ? modules?.find(module => module.id === search.module)?.name || "Untitled module" : "Today"
+  ) : undefined;
+  const reviewSubview = isCards ? "Cards" : isStatistics ? "Statistics" : studyTitle;
   const bankEnabled = useBankGate();
-  const page: ModuleSection = isQuestions ? "questions" : isFiles ? "files" : isReview ? "review" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
-  const scopedModuleId = moduleId ?? pdf?.moduleId ?? ((isFiles || isReview || isQuestions) ? search.module : undefined);
+  const page = isQuestions ? "questions" : isFiles ? "files" : isReview || reviewSubview ? "review" : isTodo ? "todo" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
+  const scopedModuleId = moduleId ?? pdf?.moduleId ?? (session && home ? home.module : sharedSection ? search.module : undefined);
   const { activeEditor } = useActiveEditor();
   const desktop = isTauri();
   const worksheet = useAnyWorksheetOpen() !== null && page === "questions";
   const navigateSection = useModuleSectionNavigation();
+  const backToReview = useBackToReview();
   const editor =
     moduleId && page === "notes" && activeEditor?.moduleId === moduleId ? activeEditor.editor : null;
 
@@ -71,8 +91,9 @@ export function FileBreadcrumb() {
           void navigateSection("questions", scopedModuleId, { sharedQuestions: true });
         }
         break;
+      case "todo":
       case "review":
-        // The review page is also its section root. Keep the current session.
+        if (reviewSubview) { backToReview(); break; }
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
     }
@@ -84,10 +105,13 @@ export function FileBreadcrumb() {
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
           <FileBreadcrumbList>
-            {moduleId || isFiles || isReview || isQuestions ? (
+            {moduleId || sharedSection ? (
               <>
                 <BreadcrumbItem className="overflow-visible!">
-                  <ReviewScopeMenu page={page} current={scopedModuleId} />
+                  {isStatistics
+                    ? <ModuleScopeMenu page="statistics" selected={scopedModuleId}
+                        onSelect={module => void navigate({ to: "/statistics", search: previous => ({ ...previous, module }), state: true, replace: true, resetScroll: false })} />
+                    : <ReviewScopeMenu page={isCards ? "cards" : page} current={scopedModuleId} />}
                 </BreadcrumbItem>
                 <BreadcrumbSeparator>/</BreadcrumbSeparator>
                 {/* Keep the section controls padded without adding to either separator gap. */}
@@ -96,9 +120,16 @@ export function FileBreadcrumb() {
                     page={page}
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
-                    onSectionRoot={desktop ? onSectionRoot : undefined}
+                    onReview={reviewSubview ? backToReview : undefined}
+                    onSectionRoot={desktop || reviewSubview ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
+                {reviewSubview && <>
+                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbPage className="min-w-0" data-tauri-drag-region="deep"><MiddleTruncate text={reviewSubview} /></BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>}
                 {pdf && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0">
@@ -108,19 +139,10 @@ export function FileBreadcrumb() {
                   </BreadcrumbItem>
                 </>}
               </>
-            ) : (
-              <>
-                {!isSettings && <>
-                  <BreadcrumbItem className="min-w-0 overflow-visible!">
-                    <ModuleScopeMenu page="home" selected={search.module}
-                      onSelect={module => void navigate({ to: "/", search: { module }, replace: true, resetScroll: false })} />
-                  </BreadcrumbItem>
-                  <BreadcrumbSeparator>/</BreadcrumbSeparator>
-                </>}
-                <BreadcrumbItem className="shrink-0">
-                  <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "Home"}</BreadcrumbPage>
-                </BreadcrumbItem>
-              </>
+            ) : isSettings && (
+              <BreadcrumbItem className="shrink-0">
+                <BreadcrumbPage data-tauri-drag-region="deep">Settings</BreadcrumbPage>
+              </BreadcrumbItem>
             )}
             <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} moduleName={modules?.find(item => item.id === moduleId)?.name} windowDragRegion />
             {desktop && <>

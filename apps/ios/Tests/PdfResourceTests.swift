@@ -30,7 +30,8 @@ final class PdfResourceTests: XCTestCase {
 
     func testLibraryUsesStoredDocumentKindWhenOpeningAndRenaming() {
         for (kind, suffix, label) in [("docx", "docx", "Document"), ("pptx", "pptx", "Presentation"),
-                                      ("latex", "tex", "LaTeX"), ("latex", "zip", "LaTeX"), ("pdf", "pdf", "PDF")] {
+                                      ("latex", "tex", "LaTeX"), ("latex", "zip", "LaTeX"), ("pdf", "pdf", "PDF"),
+                                      ("handwriting", "memink", "Handwriting")] {
             let document = LibraryDocument(id: "id", moduleId: "", moduleName: "", name: "Original.\(suffix)",
                                            kind: kind, size: 1, pageCount: nil, createdAt: 0, available: true)
             XCTAssertEqual(document.displayName, "Original")

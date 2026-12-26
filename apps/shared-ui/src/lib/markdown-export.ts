@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import { AUDIO_FALLBACK, audioLabel, mediaAlt, recordingId } from "./card-audio.ts";
 import { exportTable, imageLayout, layoutComment } from "./markdown-layout";
 import type { DocumentRecord } from "./documents";
 
@@ -6,7 +7,8 @@ export const documentBoundary = "<!-- memnoter:documents -->";
 
 export function backupDocument(doc: Pick<DocumentRecord, "id" | "kind" | "name" | "contentId">) {
   // The path stays stable as revisions change. LaTeX projects are ZIP archives.
-  const filename = `${doc.id}.${doc.kind === "latex" ? "zip" : doc.kind === "markdown" ? "md" : doc.kind}`;
+  const extension = doc.kind === "latex" ? "zip" : doc.kind === "handwriting" ? "memink" : doc.kind === "markdown" ? "md" : doc.kind === "recording" ? "m4a" : doc.kind;
+  const filename = `${doc.id}.${extension}`;
   return { name: doc.name, filename, asset_id: doc.contentId };
 }
 
@@ -82,7 +84,7 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
   function render(node: JSONContent): string {
     switch (node.type) {
       case "text": {
-        const raw = node.text ?? "";
+        const raw = file ? node.text ?? "" : (node.text ?? "").split(AUDIO_FALLBACK).join("");
         let value = escapeText(raw);
         if (file) return value.replace(/&/g, "&amp;").replace(/==/g, "\\=\\=");
         for (const mark of node.marks ?? []) {
@@ -136,10 +138,16 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
         const id: unknown = node.attrs?.fileId;
         const src: unknown = node.attrs?.src;
         const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : "";
-        const path = typeof id === "string" && id ? imagePath(id) : typeof src === "string" ? src : "";
-        const image = path || file ? `![${markdownLabel(alt)}](${target(path)}${file ? title(node.attrs?.title) : ""})` : markdownLabel(alt);
-        const presentation = file ? imageLayout(node.attrs) : {};
-        return Object.keys(presentation).length ? image + layoutComment("image", presentation) : image;
+        const asset = typeof id === "string" && id ? id : file ? null : recordingId(src);
+        const path = asset ? imagePath(asset) : typeof src === "string" ? src : "";
+        if (file) {
+          const presentation = imageLayout(node.attrs);
+          const image = `![${markdownLabel(alt)}](${target(path)}${title(node.attrs?.title)})`;
+          return Object.keys(presentation).length ? image + layoutComment("image", presentation) : image;
+        }
+        const audio = audioLabel(alt);
+        const label = markdownLabel(audio?.name ?? mediaAlt(alt));
+        return path ? `${audio ? "" : "!"}[${label}](${destination(path)})` : label;
       }
       case "orderedList":
       case "bulletList":
