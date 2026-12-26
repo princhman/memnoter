@@ -1,6 +1,6 @@
 import { NoteWithPdfs } from "@/components/note-with-pdfs";
 import { updatePdfPane, useAnyWorksheetOpen } from "@/lib/pdf-pane";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { QuestionBank } from "@/components/question-bank";
 import { useBankGate } from "@/lib/question-bank";
 import { useModules } from "@/lib/modules";
@@ -35,7 +35,13 @@ function Questions() {
     {!isPending && !error && !scopedModules.length && <p className="text-sm text-muted-foreground">{moduleId ? "Module not found." : "Create a module to start collecting questions."}</p>}
     {!isPending && !error && scopedModules.length > 0 && !moduleId && !worksheetModule && <p className="questions-all-empty text-sm text-muted-foreground">Open a PDF and choose <span className="text-foreground">Crop question</span> to add questions.</p>}
     {scopedModules.map(module => <section key={module.id} className="questions-module" aria-label={module.name || "Untitled module"}>
-      {!moduleId && !worksheetModule && <h2 className="mb-4 text-sm font-medium text-muted-foreground">{module.name || "Untitled module"}</h2>}
+      {/* As in Files, a module's heading opens Questions for that module alone. */}
+      {!moduleId && !worksheetModule && <h2 className="mb-3 text-sm font-medium text-muted-foreground">
+        <Link to="/questions" search={{ module: module.id }} title={module.name || "Untitled module"}
+          className="-mx-2 block truncate rounded-md px-2 py-1.5 outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:inset-ring-2 focus-visible:inset-ring-ring">
+          {module.name || "Untitled module"}
+        </Link>
+      </h2>}
       <QuestionBank moduleId={module.id} hideWhenEmpty={!moduleId} onOpenSource={documentId => { void navigate({ to: "/questions", search: { module: module.id } }); updatePdfPane(module.id, { open: true, active: documentId }); }} />
     </section>)}
   </div></div>;
