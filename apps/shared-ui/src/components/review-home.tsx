@@ -57,7 +57,7 @@ export async function prepareReviewHome(moduleId?: string) {
   ]);
 }
 
-const rowClass = "flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left text-sm hover:bg-muted disabled:hover:bg-transparent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+const rowClass = "flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left text-sm hover:bg-muted disabled:hover:bg-transparent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 const totalDue = (counts: Pick<Counts, "learning" | "review" | "new">) => counts.learning + counts.review + counts.new;
 const dueToday = (counts: Counts) => totalDue(counts) + (counts.laterToday ? totalDue(counts.laterToday) : 0);
 
