@@ -4,7 +4,7 @@ import { beginOnboardingModule, isOnboardingModule } from "@/lib/onboarding";
 
 type Point = { x: number; y: number };
 
-export function tourClock(signal: AbortSignal, paused: () => boolean) {
+export function tourClock(signal: AbortSignal, playback: () => { paused: boolean; speed: number }) {
   return (duration: number, draw?: (fraction: number) => void) => new Promise<void>((resolve, reject) => {
     let elapsed = 0;
     let frame = 0;
@@ -14,8 +14,9 @@ export function tourClock(signal: AbortSignal, paused: () => boolean) {
       reject(signal.reason);
     };
     const tick = (now: number) => {
-      if (!paused()) {
-        elapsed += Math.max(0, now - previous);
+      const { paused, speed } = playback();
+      if (!paused) {
+        elapsed += Math.max(0, now - previous) * speed;
         draw?.(Math.min(1, elapsed / duration));
         if (elapsed >= duration) {
           signal.removeEventListener("abort", abort);
@@ -51,8 +52,10 @@ const hiddenWord = "photosynthesis";
 type Walkthrough = {
   wait: ReturnType<typeof tourClock>;
   step: (progress: number, caption: string) => void;
+  signal: AbortSignal;
   cursor: HTMLElement;
   ripple: HTMLElement;
+  caption: HTMLElement;
   returnHref: string;
   sidebarOpen: boolean;
   reduced: boolean;
@@ -60,11 +63,45 @@ type Walkthrough = {
   navigate: (where: "review" | "settings", id?: string) => Promise<void>;
 };
 
-export async function runWalkthrough({ wait, step, cursor, ripple, returnHref, sidebarOpen, reduced, editor, navigate }: Walkthrough) {
+export async function runWalkthrough({ wait, signal, step, cursor, ripple, caption, returnHref, sidebarOpen, reduced, editor, navigate }: Walkthrough) {
   let point = { x: window.innerWidth * 0.64, y: window.innerHeight * 0.44 };
-  function place({ x, y }: Point) {
-    cursor.style.transform = `translate(${x - 4}px, ${y - 3}px)`;
+  let pointer = point;
+  let destination: DOMRect | undefined;
+  let captionSize = { width: 0, height: 0 };
+  function placeCaption({ x, y }: Point) {
+    const { width, height } = captionSize;
+    const inset = 8;
+    const gap = 26;
+    const maxX = window.innerWidth - width - inset;
+    const maxY = window.innerHeight - height - inset;
+    const beside = Math.max(inset, Math.min(y - height / 2, maxY));
+    const centered = Math.max(inset, Math.min(x - width / 2, maxX));
+    const right = { x: x + gap, y: beside };
+    const left = { x: x - gap - width, y: beside };
+    const candidates = [
+      ...(cursor.dataset.beam === "true" ? [left, right] : [right, left]),
+      { x: centered, y: y + gap },
+      { x: centered, y: y - gap - height },
+    ];
+    const position = candidates.find(({ x, y }) =>
+      x >= inset && x <= maxX && y >= inset && y <= maxY &&
+      (!destination || x + width <= destination.left || x >= destination.right ||
+        y + height <= destination.top || y >= destination.bottom));
+    caption.toggleAttribute("data-positioned", !!position);
+    if (position) caption.style.transform = `translate(${position.x}px, ${position.y}px)`;
   }
+  function place({ x, y }: Point) {
+    pointer = { x, y };
+    cursor.style.transform = `translate(${x - 4}px, ${y - 3}px)`;
+    placeCaption({ x, y });
+  }
+  const captionObserver = new ResizeObserver(() => {
+    captionSize = { width: caption.offsetWidth, height: caption.offsetHeight };
+    placeCaption(pointer);
+  });
+  captionObserver.observe(caption);
+  window.addEventListener("resize", () => placeCaption(pointer), { signal });
+  signal.addEventListener("abort", () => captionObserver.disconnect(), { once: true });
   async function until<T>(read: () => T | undefined | false, missing: string): Promise<T> {
     for (let tries = 0; tries < 125; tries++) {
       const result = read();
@@ -75,6 +112,7 @@ export async function runWalkthrough({ wait, step, cursor, ripple, returnHref, s
   }
   async function move(target: HTMLElement | Point, beam = false, xFraction = 0.5) {
     const rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
+    destination = rect;
     const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : target as Point;
     const start = point;
     const dx = end.x - start.x;
@@ -158,11 +196,20 @@ export async function runWalkthrough({ wait, step, cursor, ripple, returnHref, s
   step(2, "Write notes the way you always do.");
   await move(firstLine, true, 0.01);
   await click(() => activeNote().commands.focus("start"));
+  async function addHeading(title: string) {
+    activeNote().commands.setHeading({ level: 1 });
+    await type(title, text => activeNote().commands.insertContent(text));
+    activeNote().commands.enter();
+    const caret = note.view.coordsAtPos(note.state.selection.to);
+    await move({ x: caret.left, y: (caret.top + caret.bottom) / 2 }, true);
+  }
+  await addHeading("Cell structure");
   await type(noteLine, text => activeNote().commands.insertContent(text), 38);
   await wait(650);
 
   step(3, "Type :: between a question and its answer. That line becomes a card.");
   activeNote().commands.enter();
+  await addHeading("Recall practice");
   await type(cardLine, text => activeNote().commands.insertContent(text), 54);
   await wait(1700);
 

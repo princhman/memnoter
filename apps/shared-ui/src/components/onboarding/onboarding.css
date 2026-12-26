@@ -278,58 +278,36 @@ body:has(.tour-controls) [aria-label="Add module"] { opacity: 1; }
 .tour-controls progress::-webkit-progress-value { background: var(--foreground); }
 .tour-controls progress::-moz-progress-bar { background: var(--foreground); }
 
-.tour-ask {
-  position: relative;
-  width: min(270px, 47vw);
-}
-
-.tour-ask > svg {
-  position: absolute;
-  top: 8px;
-  left: 9px;
-  pointer-events: none;
-  color: var(--muted-foreground);
-}
-
-.tour-ask input { padding-left: 30px; }
 .tour-bar { pointer-events: none; }
-.tour-controls, .tour-answer { pointer-events: auto; }
+.tour-controls { pointer-events: auto; }
 
-.tour-caption-slot {
-  position: absolute;
-  bottom: calc(100% + 12px);
-  left: 50%;
-  width: max-content;
-  max-width: min(560px, calc(100vw - 24px));
-  translate: -50% 0;
-  text-align: center;
+.tour-pointer-layer {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  overflow: clip;
+  background: transparent;
+  pointer-events: none;
 }
 
 .tour-caption {
-  padding: 9px 15px;
-  border-radius: 12px;
-  background: var(--foreground);
-  color: var(--background);
-  font-size: 14px;
-  animation: tour-enter 240ms var(--tour-ease) both;
-}
-
-.tour-answer {
   position: absolute;
-  bottom: calc(100% + 64px);
-  left: 50%;
-  width: min(390px, calc(100vw - 24px));
-  max-height: min(330px, 55dvh);
-  overflow: auto;
-  overflow-wrap: anywhere;
-  translate: -50% 0;
-  padding: 16px;
-  font-size: 14px;
-  line-height: 1.55;
-  animation: tour-enter 200ms var(--tour-ease) both;
+  top: 0;
+  left: 0;
+  width: max-content;
+  max-width: min(260px, calc(100vw - 24px));
+  padding: 6px 10px;
+  font-size: 13px;
+  visibility: hidden;
 }
 
-.tour-answer button { display: flex; margin: 12px 0 0 auto; }
+.tour-caption[data-positioned]:not(:empty) { visibility: visible; }
 
 .tour-end {
   display: grid;
