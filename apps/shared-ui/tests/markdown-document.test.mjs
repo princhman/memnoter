@@ -124,6 +124,22 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
     await afterDelete;
     assert.ok(saved.includes('title="B"') && !saved.includes('title="A"'), saved);
 
+    // Cutting and pasting a whole block keeps its source too.
+    await editor.evaluate(element => {
+      const { editor } = element;
+      let pos;
+      editor.state.doc.forEach((node, offset) => { if (node.type.name === "codeBlock") pos = offset; });
+      editor.commands.setNodeSelection(pos);
+      const data = new DataTransfer();
+      element.dispatchEvent(new ClipboardEvent("cut", { clipboardData: data, bubbles: true, cancelable: true }));
+      editor.commands.focus("end");
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    const afterMove = revealed();
+    await reveal.click();
+    await afterMove;
+    assert.equal(saved.split('```js title="B"').length, 2, saved);
+
     await page.getByRole("button", { name: "Rename file" }).click();
     await page.getByRole("textbox", { name: "Name" }).fill("Updated.markdown");
     await page.getByRole("button", { name: "Rename", exact: true }).click();

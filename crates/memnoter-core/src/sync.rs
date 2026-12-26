@@ -5961,9 +5961,13 @@ mod tests {
         };
         let wrong_bytes = if kind == "pptx" {
             super::tests::word_bytes("wrong kind")
+        } else if kind == "markdown" {
+            // Any text is valid Markdown, including a PDF signature.
+            vec![0xff]
         } else {
             b"%PDF-1.7".to_vec()
         };
+        let rejection = if kind == "markdown" { "valid UTF-8" } else { "match the document kind" };
         assert!(save_document_content(
             &a_dir,
             &a.db,
@@ -5972,7 +5976,7 @@ mod tests {
             doc.content_id.clone()
         )
         .unwrap_err()
-        .contains("match the document kind"));
+        .contains(rejection));
         let one = save(&a, &doc.id, &doc.content_id, "one");
         let offline = save(&a, &doc.id, &one.content_id, "two");
         assert_eq!(

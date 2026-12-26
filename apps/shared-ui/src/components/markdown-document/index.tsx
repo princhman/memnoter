@@ -54,16 +54,19 @@ function openMarkdown(bytes: Uint8Array, revision: number, session: Session) {
   const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
   const lineEnding = source.includes("\r\n") ? "\r\n" : "\n";
   const ending = source.match(/(?:\r?\n)+$/)?.[0] ?? "";
-  // Reuse a block's own text while it still says the same thing. The index is on
+  // Reuse a block's own text while it still says the same thing. The id is on
   // the node, so equal-looking blocks can't swap text when one is deleted.
-  const originalBlocks: { key: string; source: string }[] = [];
+  // The prefix keeps a block pasted from another file from matching here.
+  const prefix = crypto.randomUUID();
+  const originalBlocks = new Map<string, { key: string; source: string }>();
   const json = markdownToJSON(source.slice(bom.length), undefined, {
     ...format,
     onSourceBlock(node, original) {
       const normalized = schema.nodeFromJSON(node).toJSON();
       const key = jsonToMarkdown({ type: "doc", content: [normalized] }, noAssetPath, format);
-      node.attrs = { ...node.attrs, sourceBlock: originalBlocks.length };
-      originalBlocks.push({ key, source: original });
+      const id = `${prefix}:${originalBlocks.size}`;
+      node.attrs = { ...node.attrs, sourceBlock: id };
+      originalBlocks.set(id, { key, source: original });
     },
   });
   const initial = schema.nodeFromJSON(json);
@@ -110,7 +113,7 @@ function openMarkdown(bytes: Uint8Array, revision: number, session: Session) {
     const result = jsonToMarkdown(snapshot, noAssetPath, {
       ...format,
       sourceForBlock(node, markdown) {
-        const block = originalBlocks[node.attrs?.sourceBlock ?? -1];
+        const block = originalBlocks.get(String(node.attrs?.sourceBlock));
         return block?.key === markdown ? block.source : undefined;
       },
     });

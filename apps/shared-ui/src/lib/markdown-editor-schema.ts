@@ -106,7 +106,11 @@ export const MarkdownClipboardImages = Extension.create({
       // Ties a top-level block to its text in the opened file (see openMarkdown).
       types: ["paragraph", "heading", "bulletList", "orderedList", "blockquote", "codeBlock", "table",
         "image", "details", "mathBlock", "horizontalRule", "markdownSource"],
-      attributes: { sourceBlock: { default: null, rendered: false } },
+      attributes: { sourceBlock: {
+        default: null,
+        parseHTML: element => element.getAttribute("data-source-block"),
+        renderHTML: attrs => attrs.sourceBlock ? { "data-source-block": attrs.sourceBlock } : {},
+      } },
     }, {
       types: ["image", "inlineImage"],
       attributes: { clipboardImage: { default: false, rendered: false } },

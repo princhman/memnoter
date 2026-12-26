@@ -2,6 +2,7 @@ import MarkdownIt, { type Token } from "markdown-it";
 import type { JSONContent } from "@tiptap/core";
 import { imageLayout, readLayout, restoreTableLayout } from "./markdown-layout";
 
+type References = NonNullable<Parameters<typeof md.block.parse>[2]>["references"];
 type Mark = NonNullable<JSONContent["marks"]>[number];
 const text = (value: string, marks: Mark[] = []): JSONContent => ({ type: "text", text: value, ...(marks.length ? { marks: [...new Map(marks.map(mark => [mark.type, mark])).values()] } : {}) });
 const paragraph = (content: JSONContent[] = []): JSONContent => ({ type: "paragraph", content });
@@ -248,7 +249,7 @@ function inlines(tokens: Token[], inherited: Mark[] = [], resolveImage?: ImageRe
 }
 
 /** Schema-independent TipTap JSON; never fetches files or generates identities. */
-export type MarkdownImportOptions = { file?: boolean; onSourceBlock?: (node: JSONContent, source: string) => void; preserveMetadata?: boolean; removeNoteLinks?: boolean; removeUnsupportedEmbeds?: boolean; keepFrontMatter?: boolean; resolveRemoteImages?: boolean };
+export type MarkdownImportOptions = { file?: boolean; references?: References; onSourceBlock?: (node: JSONContent, source: string) => void; preserveMetadata?: boolean; removeNoteLinks?: boolean; removeUnsupportedEmbeds?: boolean; keepFrontMatter?: boolean; resolveRemoteImages?: boolean };
 export function markdownToJSON(source: string, resolveImage?: ImageResolver, options: MarkdownImportOptions = {}): JSONContent {
   // Retain YAML as literal data, rather than interpreting its delimiters as headings.
   const file = options.file ?? false;
@@ -268,7 +269,7 @@ export function markdownToJSON(source: string, resolveImage?: ImageResolver, opt
   }
   // Clipboard prose can look like Obsidian metadata (e.g. "x ^2").
   // Only importers know that the source really follows those conventions.
-  const env = { file, keepWikiLinks: options.removeNoteLinks === false, preserveMetadata: file || options.preserveMetadata };
+  const env: { references?: References; [key: string]: unknown } = { file, ...(options.references ? { references: { ...options.references } } : {}), keepWikiLinks: options.removeNoteLinks === false, preserveMetadata: file || options.preserveMetadata };
   const tokens = parser.parse(env.preserveMetadata ? source : stripMetadata(source), env);
   function clean(tokens: Token[]): Token[] {
     return tokens.filter(token => !(options.removeUnsupportedEmbeds && (
@@ -340,7 +341,7 @@ export function markdownToJSON(source: string, resolveImage?: ImageResolver, opt
       add({ type: "codeBlock", attrs: { language: token.info.trim().split(/\s/)[0] || null }, content: code ? [text(code)] : [] }, token.map);
     } else if (token.type === "obsidian_math_block") add({ type: "mathBlock", content: token.content ? [text(token.content)] : [] }, token.map);
     else if (file && token.type === "markdown_details") {
-      const content = markdownToJSON(token.content, undefined, { file }).content!;
+      const content = markdownToJSON(token.content, undefined, { file, references: env.references }).content!;
       const summary = inlines(parser.parseInline(String(token.meta?.summary ?? ""), env)[0].children ?? [], [], undefined, true, true);
       // A summary holds only inline content. Anything else stays as source.
       if (summary.some(node => node.type === "mathBlock")) add(rawBlock(String(token.meta?.source ?? "")), token.map);

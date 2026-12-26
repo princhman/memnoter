@@ -210,6 +210,8 @@ test("Markdown files keep link definitions inside lists and block math in a summ
   const parsed = markdownToJSON(details, undefined, options);
   assert.equal(parsed.content[0].type, "markdownSource");
   assert.equal(jsonToMarkdown(parsed, () => "", options), details);
+  const linked = markdownToJSON("<details>\n<summary>More</summary>\n\n[see][ref]\n\n</details>\n\n[ref]: /target", undefined, options);
+  assert.match(jsonToMarkdown(linked, () => "", options), /\[see\]\(\/target\)/);
 });
 
 test("Markdown table spans and image presentation survive editing without duplicating cell content", () => {
