@@ -178,7 +178,7 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
   return <ModuleMenu moduleId={module.id} name={module.name}>
     {/* Two halves like the module menu in the breadcrumb, mirrored: the row lightens
         on hover and the half under the pointer takes the full highlight. */}
-    <div className="peer/module-row group/module-row relative flex rounded-md transition-colors hover:bg-sidebar-accent/50 has-data-active:bg-sidebar-accent">
+    <div className="peer/module-row group/module-row relative flex rounded-md hover:bg-sidebar-accent/50 has-data-active:bg-sidebar-accent">
     <button type="button" aria-label={`${expanded ? "Collapse" : "Expand"} sections of ${module.name || "Untitled module"}`}
       aria-expanded={expanded} aria-controls={expanded ? sectionsId : undefined}
       className="flex h-8 w-6 shrink-0 items-center justify-center rounded-l-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground group-has-data-active/module-row:hover:bg-sidebar-foreground/10 focus-visible:outline-2 focus-visible:outline-ring"
