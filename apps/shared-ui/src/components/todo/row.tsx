@@ -1,4 +1,5 @@
 import { BookOpen, Calendar, CircleHelp, Ellipsis, FileText, NotebookText, Pencil, Trash2, Unlink } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -126,6 +127,14 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
     actions.edit(todo.id, range && event.currentTarget.contains(range.startContainer) ? range.startOffset : undefined);
   };
 
+  // Anywhere on the row but its buttons and links edits the title. Clicks in the
+  // row's menus and pickers bubble here through their portals, so those are skipped.
+  const editFromRow = (event: MouseEvent<HTMLElement>) => {
+    const target = event.target as Element;
+    if (editing || event.button !== 0 || !event.currentTarget.contains(target) || target.closest("button, a, input, textarea, [data-todo-title]")) return;
+    actions.edit(todo.id);
+  };
+
   const SourceIcon = sourceIcon && sourceIcons[sourceIcon];
   const moduleName = showModule && !SourceIcon && module ? module.name || "Untitled module" : undefined;
   const meta = !!SourceIcon || !!moduleName;
@@ -134,7 +143,7 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
     <ContextMenu onOpenChangeComplete={menuClosed}>
       <ContextMenuTrigger render={
         <div data-todo-row={todo.id} role="group" aria-label={todo.title} tabIndex={current ? 0 : -1}
-          onKeyDown={onKeyDown} onFocus={() => actions.select(todo.id)}
+          onKeyDown={onKeyDown} onFocus={() => actions.select(todo.id)} onClick={editFromRow}
           className="group/todo flex items-start gap-2.5 rounded-lg px-2 py-2 text-sm outline-none group-data-long/list:[contain-intrinsic-block-size:auto_20px] group-data-long/list:[content-visibility:auto] hover:bg-(--ghost-hover) focus-visible:bg-muted has-[[data-popup-open]]:bg-(--ghost-hover) data-popup-open:bg-(--ghost-hover)" />
       }>
         <button type="button" role="checkbox" aria-checked={checked} aria-label={`Complete ${todo.title}`} tabIndex={-1}
@@ -159,7 +168,10 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
                       <SourceIcon className="size-3 shrink-0" aria-hidden="true" />
                       <span className="truncate">{sourceLabel}</span>
                     </button>
-                  : <span className="truncate">{moduleName}</span>}
+                  : <Link to="/$moduleId" params={{ moduleId: module!.id }} tabIndex={-1}
+                      className="min-w-0 truncate rounded-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                      {moduleName}
+                    </Link>}
               </div>
             )}
             <div className={cn("col-start-2 row-start-1 -my-0.5 flex w-20 justify-end", meta && "@lg:col-start-3")}>
