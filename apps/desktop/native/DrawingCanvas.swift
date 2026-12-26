@@ -64,6 +64,8 @@ extension DrawingPaperStyle {
 }
 
 final class PaperView: NSView {
+    /// A whiteboard's paper, in ink coordinates; its view pans and zooms over it.
+    static let board = CGRect(x: -50_000, y: -50_000, width: 100_000, height: 100_000)
     let model: DrawingSession
     var drawing = PKDrawing()
     var points: [PKStrokePoint] = []
@@ -101,11 +103,16 @@ final class PaperView: NSView {
         translation.concat()
         model.paperStyle.draw(in: dirtyRect)
         NSGraphicsContext.restoreGraphicsState()
+        for picture in model.pictures where picture.frame.intersects(dirtyRect) {
+            picture.image.draw(in: picture.frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
         let visible = dirtyRect.intersection(visibleRect).intersection(bounds)
+        // Render at the screen's resolution, whatever the page fit or zoom.
+        let scale = (window?.backingScaleFactor ?? 2) * convert(CGSize(width: 1, height: 1), to: nil).width
         let displayed = liveStroke.map { drawing.appending(PKDrawing(strokes: [$0])) } ?? drawing
         if !displayed.strokes.isEmpty, !visible.isEmpty {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                displayed.image(from: visible, scale: window?.backingScaleFactor ?? 2)
+                displayed.image(from: visible, scale: min(8, max(0.1, scale)))
                     .draw(in: visible, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
         }
@@ -239,7 +246,11 @@ final class PaperView: NSView {
                 lassoPoints.append(p)
             }
         } else {
-            guard p.x >= 0, p.x <= model.paperWidth, p.y >= 0, p.y < 1_000_000 else { return }
+            if model.handwriting?.board == true {
+                guard Self.board.contains(p) else { return }
+            } else {
+                guard p.x >= 0, p.x <= model.paperWidth, p.y >= 0, p.y < 1_000_000 else { return }
+            }
             if model.tool == .eraser {
                 erase(from: eraserPoint ?? p, to: p)
                 eraserPoint = p
@@ -250,7 +261,7 @@ final class PaperView: NSView {
                                             force: event.pressure > 0 ? CGFloat(event.pressure) : 1, azimuth: 0, altitude: .pi / 2))
             }
         }
-        if p.y > model.paperHeight - 500 { model.paperHeight = min(1_000_000, p.y + 1440); enclosingScrollView?.needsLayout = true }
+        if model.handwriting?.board != true, p.y > model.paperHeight - 500 { model.paperHeight = min(1_000_000, p.y + 1440); enclosingScrollView?.needsLayout = true }
         needsDisplay = true
     }
 
@@ -339,12 +350,25 @@ final class PaperScroll: NSScrollView {
         paper = PaperView(model); super.init(frame: .zero)
         documentView = paper; hasVerticalScroller = true; hasHorizontalScroller = false
         drawsBackground = true; backgroundColor = .textBackgroundColor
+        if board {
+            // Two-finger scrolling pans and pinching zooms, as on the iPad.
+            hasHorizontalScroller = true; allowsMagnification = true
+            minMagnification = 0.1; maxMagnification = 4
+        }
+        model.currentView = { [weak self] in self?.view }
         contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: contentView)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     deinit { NotificationCenter.default.removeObserver(self) }
+    private var board: Bool { paper.model.handwriting?.board == true }
+    private var view: HandwritingView {
+        guard board else { return HandwritingView(x: 0, y: paper.model.scrollTop, zoom: 1) }
+        let visible = contentView.bounds
+        return HandwritingView(x: visible.midX + PaperView.board.minX, y: visible.midY + PaperView.board.minY, zoom: magnification)
+    }
     override func layout() {
+        if board { layoutBoard(); return }
         let top = restored ? paper.visibleRect.minY : paper.model.scrollTop
         super.layout()
         guard contentSize.width > 0, paper.model.loaded else { return }
@@ -356,8 +380,22 @@ final class PaperScroll: NSScrollView {
         }
         if !restored { contentView.scroll(to: CGPoint(x: 0, y: top * fit)); reflectScrolledClipView(contentView); restored = true }
     }
+    private func layoutBoard() {
+        super.layout()
+        guard contentSize.width > 0, paper.model.loaded else { return }
+        if paper.frame.size != PaperView.board.size {
+            paper.setFrameSize(PaperView.board.size); paper.bounds = PaperView.board
+        }
+        guard !restored else { return }
+        restored = true
+        let saved = paper.model.handwriting?.viewport
+        magnification = min(4, max(0.1, saved?.zoom ?? 1))
+        let centre = CGPoint(x: (saved?.x ?? 0) - PaperView.board.minX, y: (saved?.y ?? 0) - PaperView.board.minY)
+        let size = contentView.bounds.size
+        contentView.scroll(to: CGPoint(x: centre.x - size.width / 2, y: centre.y - size.height / 2)); reflectScrolledClipView(contentView)
+    }
     @objc private func scrolled() {
-        guard restored else { return }
+        guard restored, !board else { return }
         paper.model.scrollTop = max(0, paper.visibleRect.minY)
         paper.model.preferences.set(paper.model.scrollTop, forKey: paper.model.viewKey)
         if paper.visibleRect.maxY > paper.model.paperHeight - 400 {

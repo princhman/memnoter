@@ -141,20 +141,7 @@ pub async fn edit_drawing(
         fs::write(&request_path, json!({"moduleId":module_id,"imageId":image_id,"sourceId":source_id,"sourcePath":source_path,
             "draftPath":draft,"resultPath":result_path,"maximumBytes":maximum,
             "preferencesScope":core.data_dir().file_name().unwrap_or_default().to_string_lossy()}).to_string()).map_err(|error| error.to_string())?;
-        let request = CString::new(request_path.to_string_lossy().as_bytes()).map_err(|error| error.to_string())?;
-        let (sender, receiver) = mpsc::channel::<i32>();
-        let context = Box::into_raw(Box::new(sender)) as u64;
-        if let Err(error) = native_app.run_on_main_thread(move || {
-            match drawing_window.ns_window() {
-                Ok(pointer) => unsafe { memnoter_present_drawing(pointer, request.as_ptr(), context, drawing_finished) },
-                Err(_) => drawing_finished(context, 1),
-            }
-        }) {
-            // Dispatch failed, so no native callback can own the context.
-            unsafe { drop(Box::from_raw(context as *mut mpsc::Sender<i32>)); }
-            return Err(error.to_string());
-        }
-        match receiver.recv().map_err(|error| error.to_string())? {
+        match present(&native_app, &drawing_window, &request_path)? {
             0 => {},
             2 => return Ok(json!({"status":"active","asCopy":false,"hasChanges":false})),
             _ => return Err("Could not open the canvas in this window. Your local draft is retained.".into()),
@@ -187,6 +174,91 @@ pub async fn edit_drawing(
         let _ = window.set_focus();
     }
     result
+}
+
+/// Shows the native canvas over `window` and waits until it closes.
+/// 0: finished, 2: another canvas is open, 3: PencilKit is unavailable.
+fn present(native_app: &tauri::AppHandle, drawing_window: &tauri::WebviewWindow, request_path: &Path) -> Result<i32, String> {
+    let drawing_window = drawing_window.clone();
+    let request = CString::new(request_path.to_string_lossy().as_bytes()).map_err(|error| error.to_string())?;
+    let (sender, receiver) = mpsc::channel::<i32>();
+    let context = Box::into_raw(Box::new(sender)) as u64;
+    if let Err(error) = native_app.run_on_main_thread(move || {
+        match drawing_window.ns_window() {
+            Ok(pointer) => unsafe { memnoter_present_drawing(pointer, request.as_ptr(), context, drawing_finished) },
+            Err(_) => drawing_finished(context, 1),
+        }
+    }) {
+        // Dispatch failed, so no native callback can own the context.
+        unsafe { drop(Box::from_raw(context as *mut mpsc::Sender<i32>)); }
+        return Err(error.to_string());
+    }
+    receiver.recv().map_err(|error| error.to_string())
+}
+
+fn handwriting_draft(core: &Core, file_id: &str) -> Result<PathBuf, String> {
+    uuid::Uuid::parse_str(file_id).map_err(|_| "Invalid handwriting identity".to_owned())?;
+    Ok(core.data_dir().join("handwriting-drafts-mac").join(format!("{file_id}.json")))
+}
+
+/// Edits a `.memink` document's ink on the native canvas. The web view decodes
+/// and saves the file; this returns the new PencilKit data and portable copy.
+#[tauri::command]
+pub async fn edit_handwriting(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<Core>>,
+    gate: tauri::State<'_, DrawingGate>,
+    file_id: String,
+    revision: String,
+    handwriting: Value,
+) -> Result<Value, String> {
+    let app = window.app_handle().clone();
+    {
+        let mut owner = gate.0.lock().unwrap();
+        if owner.is_some() {
+            app.run_on_main_thread(|| unsafe { memnoter_focus_drawing() })
+                .map_err(|error| error.to_string())?;
+            return Ok(json!({"status":"active"}));
+        }
+        *owner = Some(window.label().into());
+    }
+    let editing = Editing(gate.0.clone());
+    let core = state.inner().clone();
+    let drawing_window = window.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _editing = editing;
+        let draft = handwriting_draft(&core, &file_id)?;
+        let temporary = Temporary(std::env::temp_dir().join(format!("memnoter-handwriting-{}", uuid::Uuid::new_v4())));
+        fs::DirBuilder::new().mode(0o700).create(&temporary.0).map_err(|error| error.to_string())?;
+        let result_path = temporary.0.join("result.json");
+        let request_path = temporary.0.join("request.json");
+        fs::write(&request_path, json!({"moduleId":file_id,"imageId":"handwriting","sourceId":revision,"draftPath":draft,
+            "resultPath":result_path,"maximumBytes":memnoter_core::sync::session::contract()["MAX_FILE_BYTES"].as_u64().unwrap(),
+            "preferencesScope":core.data_dir().file_name().unwrap_or_default().to_string_lossy(),"handwriting":handwriting}).to_string())
+            .map_err(|error| error.to_string())?;
+        match present(&app, &drawing_window, &request_path)? {
+            0 => {},
+            2 => return Ok(json!({"status":"active"})),
+            3 => return Ok(json!({"status":"unsupported"})),
+            _ => return Err("Could not open the canvas in this window. Your local draft is retained.".into()),
+        }
+        let bytes = fs::read(&result_path).map_err(|_| "The drawing editor closed without finishing. Reopen the document to continue.".to_owned())?;
+        serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())?;
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.set_focus();
+    }
+    result
+}
+
+/// The web view saved the document, so its native draft can go.
+#[tauri::command]
+pub fn handwriting_committed(state: tauri::State<'_, Arc<Core>>, file_id: String) -> Result<(), String> {
+    match fs::remove_file(handwriting_draft(&state, &file_id)?) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]

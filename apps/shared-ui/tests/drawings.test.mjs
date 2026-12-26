@@ -541,6 +541,8 @@ test('desktop Files creates, draws in and reopens handwriting and whiteboards, a
         }
         result = file.record;
       }
+      // An unbundled Mac build can't run PencilKit, so the web canvas takes over.
+      if (command === 'edit_handwriting') { await route.fulfill({ json: { status: 'unsupported' } }); return; }
       if (command === 'convert_ink') { await route.fulfill({ status: 500, json: { message: 'PencilKit is unavailable in this browser' } }); return; }
       if (command.startsWith('plugin:')) result = 0;
       await route.fulfill({ json: result });

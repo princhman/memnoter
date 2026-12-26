@@ -1,5 +1,6 @@
-// Edits `.memink` handwriting documents and whiteboards on desktop with the
-// portable ink tools that note drawings use. See lib/handwriting-archive.ts
+// Edits `.memink` handwriting documents and whiteboards on desktop: on the Mac
+// in the native PencilKit canvas that note drawings use, elsewhere with the
+// portable ink tools. See lib/handwriting-archive.ts
 // for the file format and how it stays readable on released iPad builds.
 import { ArrowLeft, Ellipsis } from "lucide-react";
 import { Menu } from "@base-ui/react/menu";
@@ -15,6 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { call, capabilities, isTauri } from "@/lib/backend";
 import { fromBase64, toBase64 } from "@/lib/base64";
 import { documentDisplayName } from "@/lib/document-kinds";
+import { addDocumentBytes } from "@/lib/documents";
 import { decodeHandwriting, encodeHandwriting, MAX_PREVIEW_BYTES, type HandwritingFile, type HandwritingViewport } from "@/lib/handwriting-archive";
 import { inkBounds, paintInk, type InkCrop, type InkDocument, type InkPosition, type PaperStyle, type PortableInk } from "@/lib/portable-ink";
 import { IS_MAC } from "@/lib/platform";
@@ -33,13 +35,15 @@ type Editable = {
   /** The board's images, in paper (PencilKit) coordinates. */
   pictures: Picture[];
   /** What the canvas shows now; it saves through `save`. */
-  live: { ink: InkDocument; viewport: () => HandwritingViewport | null };
+  live: { ink: InkDocument; viewport: () => HandwritingViewport | null; native?: { data: Uint8Array; portable: PortableInk | null } };
   save: () => Promise<ArrayBuffer>;
 };
 type Model = Editable | { revision: number; readOnly: string; preview: string | null } | { revision: number; error: string };
 
 // PencilKit converts on the Mac, so its saves stay readable by released iPads.
 const nativeConversion = () => IS_MAC && isTauri();
+// Unbundled dev builds can't run PencilKit, so they edit in the web view.
+let nativeCanvas = IS_MAC && isTauri();
 
 async function openModel(bytes: Uint8Array, revision: number): Promise<Model> {
   const file = await decodeHandwriting(bytes);
@@ -60,7 +64,7 @@ async function openModel(bytes: Uint8Array, revision: number): Promise<Model> {
   }))).filter(picture => picture !== null);
   const ink: InkDocument = { version: 2, nativeData: toBase64(file.native), width: PAGE_WIDTH, height: 1440, paperStyle: file.paper, portable: { version: 2, strokes: portable.strokes } };
   const live: Editable["live"] = { ink, viewport: () => null };
-  const save = async () => (await serialize(file, live.ink, pictures, live.viewport())).buffer as ArrayBuffer;
+  const save = async () => (await serialize(file, live.ink, pictures, live.viewport(), live.native)).buffer as ArrayBuffer;
   return { revision, file, ink, pictures, live, save };
 }
 
@@ -97,10 +101,13 @@ async function previewPng(ink: InkDocument, pictures: Picture[]) {
   return bytes.length <= MAX_PREVIEW_BYTES ? bytes : new Uint8Array();
 }
 
-async function serialize(file: HandwritingFile, ink: InkDocument, pictures: Picture[], viewport: HandwritingViewport | null) {
+async function serialize(file: HandwritingFile, ink: InkDocument, pictures: Picture[], viewport: HandwritingViewport | null,
+  native?: { data: Uint8Array; portable: PortableInk | null }) {
   const portable: PortableInk = { version: 2, strokes: ink.portable.strokes };
   const preview = await previewPng(ink, pictures);
   const base = { ...file, paper: ink.paperStyle, viewport: viewport ?? file.viewport, preview };
+  // The Mac canvas edited PencilKit ink directly.
+  if (native) return await encodeHandwriting({ ...base, native: native.data, portable: native.portable }, "native");
   if (nativeConversion()) {
     try {
       // The portable strokes refer to the basis this file was opened with.
@@ -171,6 +178,7 @@ export function HandwritingDocument({ doc, leading, trailing, fullscreen = false
     return () => { document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", flush); };
   }, [session]);
   const name = documentDisplayName(doc.name);
+  const [nativeMac, setNativeMac] = useState(nativeCanvas);
   const [options, setOptions] = useState<HTMLDivElement | null>(null);
   const controls = <><div ref={setOptions} className="contents" />{trailing}</>;
   const problem = snapshot.error ?? (active && "error" in active ? active.error : null);
@@ -191,8 +199,73 @@ export function HandwritingDocument({ doc, leading, trailing, fullscreen = false
       {active.preview && <img src={active.preview} alt="" className="max-h-44 rounded-md bg-white shadow-sm" />}
       {active.readOnly}
     </div>}
-    {editable && <HandwritingCanvas key={editable.revision} model={editable} session={session} docId={doc.id}
+    {editable && nativeMac && <NativeHandwriting model={editable} session={session} doc={doc} owner={owner === editable && !snapshot.downloading}
+      onUnavailable={() => { nativeCanvas = false; setNativeMac(false); }} />}
+    {editable && !nativeMac && <HandwritingCanvas key={editable.revision} model={editable} session={session} docId={doc.id}
       editable={!snapshot.downloading} owner={owner === editable} options={options} />}
+  </div>;
+}
+
+/** Opens the document in the Mac's native canvas, and saves what it returns. */
+function NativeHandwriting({ model, session, doc, owner, onUnavailable }: {
+  model: Editable; session: Session; doc: ComponentProps<typeof PdfViewer>["doc"]; owner: boolean; onUnavailable: () => void;
+}) {
+  const { file } = model;
+  const board = file.layout === "whiteboard";
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!file.preview.length) return;
+    const url = URL.createObjectURL(new Blob([file.preview as BlobPart], { type: "image/png" }));
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  const edit = async () => {
+    setBusy(true);
+    try {
+      // The canvas works in ink coordinates; the file stores the board's in the world.
+      const saved = storedViewport(doc.id) ?? file.viewport;
+      const viewport = saved && (board ? { x: saved.x - file.origin.x, y: saved.y - file.origin.y, zoom: saved.zoom } : { x: 0, y: Math.max(0, saved.y), zoom: 1 });
+      const result = await call<{ status: string; asCopy?: boolean; nativeData?: string; portable?: PortableInk | null; paperStyle?: PaperStyle;
+        viewport?: HandwritingViewport | null }>("edit_handwriting", { fileId: doc.id, revision: doc.contentId, handwriting: {
+          nativeData: toBase64(file.native), layout: file.layout, paper: model.live.ink.paperStyle, viewport,
+          pictures: file.images.map(image => ({ data: toBase64(image.bytes), x: image.frame.x - file.origin.x, y: image.frame.y - file.origin.y,
+            width: image.frame.width, height: image.frame.height })) } });
+      if (result.status === "unsupported") { onUnavailable(); return; }
+      if (result.viewport) {
+        const view = board ? { x: result.viewport.x + file.origin.x, y: result.viewport.y + file.origin.y, zoom: result.viewport.zoom } : result.viewport;
+        model.live.viewport = () => view;
+        try { localStorage.setItem(viewportKey(doc.id), JSON.stringify(view)); } catch { /* Full storage only loses the view. */ }
+      }
+      if (result.status !== "save" || result.nativeData === undefined) return;
+      const portable = result.portable ? { version: 2 as const, strokes: result.portable.strokes } : null;
+      const ink: InkDocument = { ...model.live.ink, nativeData: result.nativeData, paperStyle: result.paperStyle ?? model.live.ink.paperStyle,
+        portable: portable ?? { version: 2, strokes: [] } };
+      const native = { data: fromBase64(result.nativeData), portable };
+      if (result.asCopy) {
+        // The document changed elsewhere since this Mac's draft: keep both.
+        const bytes = await serialize(file, ink, model.pictures, model.live.viewport(), native);
+        await addDocumentBytes({ moduleId: doc.moduleId, name: `${documentDisplayName(doc.name)} (Mac copy).memink`, bytes: Array.from(bytes) });
+      } else {
+        model.live.ink = ink; model.live.native = native;
+        session.change(model.save);
+        await session.flush(true);
+        if (session.getSnapshot().error) return;
+      }
+      await call("handwriting_committed", { fileId: doc.id });
+    } catch (error) {
+      console.error("The Mac canvas could not edit this handwriting", error);
+    } finally { setBusy(false); }
+  };
+  useEffect(() => {
+    if (!owner || opened.current) return;
+    opened.current = true;
+    void edit();
+  });
+  return <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-sm text-muted-foreground">
+    {preview && <img src={preview} alt="" className="max-h-44 rounded-md bg-white shadow-sm" />}
+    <Button variant="outline" size="sm" disabled={!owner || busy} onClick={() => { void edit(); }}>{busy ? "Editing…" : "Edit"}</Button>
   </div>;
 }
 

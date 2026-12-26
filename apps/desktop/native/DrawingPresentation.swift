@@ -74,6 +74,9 @@ public func presentDrawing(_ pointer: UnsafeMutableRawPointer?, _ path: UnsafePo
     }
     do {
         let request = try JSONDecoder().decode(EditorRequest.self, from: Data(contentsOf: URL(fileURLWithPath: String(cString: path))))
+        // PencilKit traps without a bundle identifier (unbundled dev builds);
+        // the web view then edits the handwriting itself.
+        if request.handwriting != nil && Bundle.main.bundleIdentifier == nil { callback(context, 3); return }
         let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
         guard window.contentView != nil else { callback(context, 1); return }
         let presentation = DrawingPresentation(window: window, request: request) { callback(context, 0) }
