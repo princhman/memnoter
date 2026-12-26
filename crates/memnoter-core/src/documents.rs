@@ -702,10 +702,7 @@ pub(crate) fn replace_recording_content(
 
 pub(crate) fn remove_rows(conn: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<bool> {
     crate::pdf_annotations::retire(conn, id)?;
-    for table in ["recording_transcripts", "recording_views", "recording_cuts", "recording_audio"] {
-        conn.execute(&format!("delete from {table} where document_id=?1"), [id])
-            .map_err(db_err)?;
-    }
+    crate::recordings::remove_document_metadata(conn, id)?;
     conn.execute("delete from files where id in (select content_id from document_assets where document_id=?1) and not exists(select 1 from document_assets a where a.content_id=files.id and a.document_id<>?1)",[id]).map_err(db_err)?;
     conn.execute("delete from sync_file_uploads where file_id in (select content_id from document_assets where document_id=?1)",[id]).map_err(db_err)?;
     let removed = conn

@@ -34,16 +34,6 @@ const statusKey = ["lecture-status"];
 
 export function useLectureStatus() {
   const enabled = canRecordLectures();
-  useEffect(() => {
-    if (!enabled) return;
-    const unlisten = listen("recording-changed", () => {
-      void queryClient.invalidateQueries({ queryKey: statusKey });
-      void queryClient.invalidateQueries({ queryKey: ["recording-transcript"] });
-      void queryClient.invalidateQueries({ queryKey: ["recording-progress"] });
-    // Without events the polling below still catches up.
-    }).catch(() => () => {});
-    return () => { void unlisten.then(stop => stop()); };
-  }, [enabled]);
   return useQuery({
     queryKey: statusKey,
     // A host without the recorder answers with nothing usable.
@@ -129,8 +119,8 @@ export function copyRecording(doc: { id: string; name: string }) {
   if (!copied) toast.error("The recording could not be copied");
 }
 
-/** Says where a finished or recovered recording went. */
-export function useSavedRecordingToasts(navigate: NavigateFn) {
+/** One native subscription per window, regardless of how many players are visible. */
+export function useRecordingEvents(navigate: NavigateFn) {
   useEffect(() => {
     if (!canRecordLectures()) return;
     const open = async (id: string, moduleId: string | null) => {
@@ -145,7 +135,12 @@ export function useSavedRecordingToasts(navigate: NavigateFn) {
           onClick: () => void open(id, moduleId).catch(() => toast.error("The recording could not be opened")) } });
       }
     }).catch(() => {});
-    const unlisten = listen("recording-changed", take);
+    const unlisten = listen("recording-changed", () => {
+      void queryClient.invalidateQueries({ queryKey: statusKey });
+      void queryClient.invalidateQueries({ queryKey: ["recording-transcript"] });
+      void queryClient.invalidateQueries({ queryKey: ["recording-progress"] });
+      take();
+    }).catch(() => () => {});
     void unlisten.then(take);
     window.addEventListener("focus", take);
     return () => {

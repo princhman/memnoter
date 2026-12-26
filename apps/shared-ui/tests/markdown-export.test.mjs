@@ -254,3 +254,28 @@ test("audio uses a release-compatible storage type and Markdown links playable f
   assert.equal(jsonToMarkdown(note, id => `attachments/${id}.mp3`),
     "[Sound \\[one\\].mp3](attachments/sound-id.mp3) :: Listen");
 });
+
+test("Markdown file export keeps source separators for adjacent blocks and uses blank lines for new boundaries", () => {
+  const source = "---\ntag: draft\n---\n \t\n\n# Title\nFirst\n\n\nSecond\n\nThird";
+  const originals = new Map();
+  let previous;
+  const doc = markdownToJSON(source, undefined, {
+    file: true,
+    onSourceBlock(node, markdown, separator) {
+      originals.set(node, { markdown, separator, previous });
+      previous = node;
+    },
+  });
+  const options = {
+    file: true,
+    sourceForBlock: node => originals.get(node)?.markdown,
+    separatorForBlocks(left, right) {
+      const original = originals.get(right);
+      return original?.previous === left ? original.separator : undefined;
+    },
+  };
+  assert.equal(jsonToMarkdown(doc, () => "", options), source);
+
+  const edited = { ...doc, content: doc.content.filter(node => node.content?.[0]?.text !== "First") };
+  assert.equal(jsonToMarkdown(edited, () => "", options), "---\ntag: draft\n---\n \t\n\n# Title\n\nSecond\n\nThird");
+});

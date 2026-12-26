@@ -1,17 +1,17 @@
+import type { DocumentViewerProps } from "@/lib/file-viewer";
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { DocumentOpenState } from "../word-editor/document-open-state";
 import { toast } from "sonner";
 import { IS_IOS } from "@/lib/platform";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditorSnapshot } from "@pptx-editor.dev/core/contracts";
 import { createPptxEditor, textClipboardParagraphs } from "@pptx-editor.dev/core/editor";
 import { createPortal } from "react-dom";
 import { installPresentationEngine } from "@/lib/presentation";
 import { backgroundPresentationSave } from "@/lib/presentation/background-save";
-import { openWordDocument } from "@/lib/word-document-session";
+import { openDocumentSession } from "@/lib/document-session";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
-import type { DocumentRecord } from "@/lib/documents";
 import { PresentationToolbar, PresentationControls, PresentationHistory } from "./toolbar";
 import { needsPresentationSlidePaste, presentationClipboard } from "./clipboard";
 import { PresentationRailMenu } from "./rail-context-menu";
@@ -32,11 +32,10 @@ import "./presentation-editor.css";
 
 export { preloadPresentationEngine, preloadPresentationBytes } from "@/lib/presentation";
 
-type Props = { doc: DocumentRecord; fullscreen?: boolean; leading?: ReactNode; trailing?: ReactNode };
 const fitValue = (snapshot: EditorSnapshot) => snapshot.fitZoom;
-export default function PresentationEditor(props: Props) { return <ShapeDrawing key={props.doc.id}><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
-function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
-  const session = useMemo(() => openWordDocument(doc), [doc.id]);
+export default function PresentationEditor(props: DocumentViewerProps) { return <ShapeDrawing key={props.doc.id}><PresentationSession key={props.doc.id} {...props} /></ShapeDrawing>; }
+function PresentationSession({ doc, fullscreen, leading, trailing }: DocumentViewerProps) {
+  const session = useMemo(() => openDocumentSession(doc), [doc.id]);
   const read = useMemo(() => {
     let previous = session.getSnapshot();
     return () => {

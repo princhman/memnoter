@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mockIPC } from '@tauri-apps/api/mocks';
 const events = new EventTarget();
 globalThis.window = { setTimeout, clearTimeout, addEventListener: events.addEventListener.bind(events) };
-const { openWordDocument } = await import('../src/lib/word-document-session.ts');
+const { openDocumentSession } = await import('../src/lib/document-session.ts');
 const { queryClient } = await import('../src/lib/query-client.ts');
 const bytes = value => new TextEncoder().encode(value).buffer;
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
@@ -25,7 +25,7 @@ function setup(t, handler = () => {}) {
     if (args.command === 'publish_document') return { ...current, id: args.args.id };
     throw new Error('Unexpected command ' + args.command);
   });
-  const session = openWordDocument(record);
+  const session = openDocumentSession(record);
   t.after(() => { session.discard(); queryClient.clear(); });
   return { session, record, writes };
 }
@@ -205,7 +205,7 @@ test('clean and saved detached sessions release cached bytes one minute after cl
     await new Promise(resolve => setImmediate(resolve));
     t.mock.timers.tick(45000);
     assert.equal(session.getSnapshot().bytes, null, `cached bytes expire after a ${dirty ? 'saved' : 'clean'} close`);
-    const reopened = openWordDocument(record);
+    const reopened = openDocumentSession(record);
     assert.notEqual(reopened, session);
     t.after(() => reopened.discard());
   }
@@ -358,7 +358,7 @@ test('reopening after a failed detached save shows the retained draft before ret
   session.attach(serialize); session.change(serialize);
   assert.equal(await session.flush(), false);
   assert.equal(await session.detach(serialize), false);
-  const reopened = openWordDocument(record);
+  const reopened = openDocumentSession(record);
   await reopened.refresh(record);
   assert.equal(new TextDecoder().decode(reopened.getSnapshot().bytes), 'newer draft');
   fail = false;

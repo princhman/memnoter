@@ -1,61 +1,23 @@
 import { PresentationViewer } from "./presentation/preload";
-import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
+import { createElement, lazy } from "react";
 import { AudioLines, FileText, FileType2, PenLine, Presentation, SquareSigma, TextInitial } from "lucide-react";
-import type { PdfViewer } from "@/components/pdf-viewer";
-import type { ComponentProps } from "react";
-
-type Viewer = ComponentType<ComponentProps<typeof PdfViewer>>;
-
-// React may hold a Suspense fallback for ~300 ms even after a cached import.
-// Mount the viewer as soon as its module resolves, including on the first open.
-function fileViewer(importViewer: () => Promise<Viewer>) {
-  let loaded: Viewer | undefined;
-  let pending: Promise<Viewer> | undefined;
-  function load() {
-    return pending ??= importViewer().then(viewer => loaded = viewer).catch(error => {
-      pending = undefined;
-      throw error;
-    });
-  }
-  function FileViewer(props: ComponentProps<typeof PdfViewer>) {
-    const [Component, setComponent] = useState(() => loaded);
-    useEffect(() => {
-      if (Component) return;
-      let active = true;
-      void load().then(viewer => {
-        if (active) setComponent(() => viewer);
-      }, error => {
-        if (active) setComponent(() => { throw error; });
-      });
-      return () => { active = false; };
-    }, [Component]);
-    return Component ? createElement(Component, props)
-      : createElement("p", { className: "p-8 text-center text-sm text-muted-foreground" }, "Loading document…");
-  }
-  return { load, FileViewer };
-}
-
-const pdf = fileViewer(() => import("@/components/pdf-viewer").then(m => m.PdfViewer));
-const word = fileViewer(() => import("@/components/word-editor").then(m => m.WordEditor));
-
-const markdown = fileViewer(() => import("@/components/markdown-document").then(m => m.MarkdownDocument));
+import { fileViewer, type DocumentViewerProps, type Viewer } from "./file-viewer";
 
 export function prepareViewer(kind: DocumentKind) {
-  if (kind === "pdf") void pdf.load().catch(() => {});
-  if (kind === "markdown") void markdown.load().catch(() => {});
-  if (kind === "docx") void word.load().catch(() => {});
+  const viewer = documentKinds[kind];
+  if ("load" in viewer) void viewer.load().catch(() => {});
 }
 
-function HandwritingPlaceholder({ trailing }: ComponentProps<typeof PdfViewer>) {
+function HandwritingPlaceholder({ trailing }: DocumentViewerProps) {
   return createElement("div", { className: "flex flex-1 flex-col items-center justify-center gap-3 p-8 text-sm text-muted-foreground" },
     "Open on iPad", trailing);
 }
 
 export const documentKinds = {
-  pdf: { kind: "pdf", label: "PDF", subject: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, viewer: pdf.FileViewer },
-  docx: { kind: "docx", label: "Document", subject: "document", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: TextInitial, editable: true, viewer: word.FileViewer },
+  pdf: { kind: "pdf", label: "PDF", subject: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, ...fileViewer(() => import("@/components/pdf-viewer").then(m => ({ default: m.PdfViewer }))) },
+  docx: { kind: "docx", label: "Document", subject: "document", extensions: ["docx"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: TextInitial, editable: true, ...fileViewer(() => import("@/components/word-editor").then(m => ({ default: m.WordEditor }))) },
   latex: { kind: "latex", label: "LaTeX", subject: "LaTeX document", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: SquareSigma, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
-  markdown: { kind: "markdown", label: "Markdown", subject: "Markdown file", extensions: ["md", "markdown"], mime: "text/markdown", icon: FileType2, editable: true, viewer: markdown.FileViewer },
+  markdown: { kind: "markdown", label: "Markdown", subject: "Markdown file", extensions: ["md", "markdown"], mime: "text/markdown", icon: FileType2, editable: true, ...fileViewer(() => import("@/components/markdown-document").then(m => ({ default: m.MarkdownDocument }))) },
   pptx: { kind: "pptx", label: "Presentation", subject: "presentation", extensions: ["pptx"], mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: Presentation, editable: true, viewer: PresentationViewer },
   handwriting: { kind: "handwriting", label: "Handwriting", subject: "handwriting document", extensions: ["memink"], mime: "application/vnd.memnoter.handwriting", icon: PenLine, editable: false, viewer: HandwritingPlaceholder },
   recording: { kind: "recording", label: "Recording", subject: "recording", extensions: ["m4a"], mime: "audio/mp4", icon: AudioLines, editable: false, viewer: lazy(() => import("@/components/recording-viewer").then(m => ({ default: m.RecordingViewer }))) },

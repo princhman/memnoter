@@ -276,7 +276,6 @@ pub fn run() {
             import_anki::close_anki_package,
             export_cards::export_cards,
             export_cards::cancel_card_export,
-            pdf_picker::pick_pdfs,
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,
             pdf_picker::print_document,

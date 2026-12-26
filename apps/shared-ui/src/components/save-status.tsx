@@ -1,4 +1,4 @@
-import { wordDocumentSaveStatusStore, retryWordDocumentSaves } from "@/lib/word-document-session";
+import { documentSaveStatusStore, retryDocumentSaves } from "@/lib/document-session";
 import { toast } from "sonner";
 import { pdfAnnotationSaveStatusStore, retryPdfAnnotationSaves } from "@/lib/pdf-annotation-store";
 import { capabilities } from "@/lib/backend";
@@ -64,9 +64,9 @@ async function confirmExitAfterRestore(discard = false, retryImages = false) {
 // Shown once saving has failed repeatedly. Editing carries on meanwhile and
 // the queue keeps retrying in the background.
 const SaveStatus = () => {
-  const wordFailing = useSelector(wordDocumentSaveStatusStore, state => state.failing);
-  const wordLastError = useSelector(wordDocumentSaveStatusStore, state => state.lastError);
-  const wordAttemptStartedAt = useSelector(wordDocumentSaveStatusStore, state => state.attemptStartedAt);
+  const documentFailing = useSelector(documentSaveStatusStore, state => state.failing);
+  const documentLastError = useSelector(documentSaveStatusStore, state => state.lastError);
+  const documentAttemptStartedAt = useSelector(documentSaveStatusStore, state => state.attemptStartedAt);
   const annotations = useSelector(pdfAnnotationSaveStatusStore, state => state);
   const imageErrors = useSelector(imageStatusStore, state => state.errors);
   const showingImageError = useRef(false);
@@ -91,18 +91,18 @@ const SaveStatus = () => {
   }, [annotations, blocked]);
 
   useEffect(() => {
-    const id = "word-document-saves";
-    if (wordFailing) {
+    const id = "document-saves";
+    if (documentFailing) {
       toast.error("Document not saved", {
-        id, duration: Infinity, descriptionClassName: saveErrorClass, description: wordLastError ?? undefined,
-        action: <Button size="xs" className={saveActionClass} disabled={blocked} onClick={() => void retryWordDocumentSaves()}>Retry</Button>,
+        id, duration: Infinity, descriptionClassName: saveErrorClass, description: documentLastError ?? undefined,
+        action: <Button size="xs" className={saveActionClass} disabled={blocked} onClick={() => void retryDocumentSaves()}>Retry</Button>,
       });
       return;
     }
-    if (wordAttemptStartedAt == null) { toast.dismiss(id); return; }
-    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity, description: null, action: null }), Math.max(0, 15_000 - (Date.now() - wordAttemptStartedAt)));
+    if (documentAttemptStartedAt == null) { toast.dismiss(id); return; }
+    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity, description: null, action: null }), Math.max(0, 15_000 - (Date.now() - documentAttemptStartedAt)));
     return () => clearTimeout(timer);
-  }, [wordFailing, wordLastError, wordAttemptStartedAt, blocked]);
+  }, [documentFailing, documentLastError, documentAttemptStartedAt, blocked]);
 
   // Sonner dismisses its built-in cancel button even after preventDefault.
   // Render both image actions ourselves so a failed retry stays visible.

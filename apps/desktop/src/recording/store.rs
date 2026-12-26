@@ -248,11 +248,7 @@ fn decode(path: &Path, dir: &Path) -> Result<Vec<u8>, String> {
     super::codec::decode(path)
 }
 
-#[cfg(target_os = "macos")]
-fn encode(dir: &Path) -> Result<Vec<u8>, String> {
-    let pcm = captured(dir)?;
-    let wav = dir.join("audio.wav");
-    let size = pcm.len() as u32;
+pub(super) fn wav_header(size: u32) -> Vec<u8> {
     let mut header = Vec::with_capacity(44);
     header.extend_from_slice(b"RIFF");
     header.extend_from_slice(&(36 + size).to_le_bytes());
@@ -262,6 +258,14 @@ fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     }
     header.extend_from_slice(b"data");
     header.extend_from_slice(&size.to_le_bytes());
+    header
+}
+
+#[cfg(target_os = "macos")]
+fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+    let pcm = captured(dir)?;
+    let wav = dir.join("audio.wav");
+    let header = wav_header(pcm.len() as u32);
     let written = File::create(&wav).and_then(|mut file| {
         file.write_all(&header)?;
         file.write_all(&pcm)
@@ -620,11 +624,14 @@ pub type Diarize<'a> = dyn FnMut(&[i16]) -> Result<Option<Vec<Turn>>, String> + 
 /// Tells the speakers apart in one recording transcribed before that was
 /// possible. Only whole lines are labelled: the saved words and times stay as
 /// they are. `turns` returns `None` when it stopped for more urgent work.
-pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut Diarize) -> Result<bool, String> {
+pub fn add_missing_voices(core: &Core, root: &Path, retry: &mut HashMap<String, Instant>, turns: &mut Diarize) -> Result<bool, String> {
     let marks = root.with_file_name("recording-voices.json");
     let mut tried: Vec<String> = fs::read(&marks).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     // One with a directory of its own is being transcribed, or failed to be.
     let mut skip = tried.clone();
+    let now = Instant::now();
+    retry.retain(|_, until| *until > now);
+    skip.extend(retry.keys().cloned());
     let next = loop {
         let Some(next) = memnoter_core::unlabelled_recording(core.data_dir(), &core.db, &skip)? else { return Ok(false) };
         if !root.join(&next.id).exists() {
@@ -632,13 +639,15 @@ pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut Diarize) -> Resu
         }
         skip.push(next.audio.content_id);
     };
-    let before = serde_json::to_vec(&tried).map_err(text)?;
-    // Marked first, so that audio which crashes the model is not tried again.
-    tried.push(next.audio.content_id.clone());
-    write_json(&marks, &tried)?;
     let dir = work_dir(root).join(uuid::Uuid::new_v4().to_string());
     let result = (|| -> Result<bool, String> {
-        let pcm = samples(&decode(&next.audio.path, &dir)?);
+        let pcm = samples(&decode(&next.audio.path, &dir).inspect_err(|_| {
+            retry.insert(next.audio.content_id.clone(), Instant::now() + AUDIO_RETRY);
+        })?);
+        let before = serde_json::to_vec(&tried).map_err(text)?;
+        // Marked first, so that audio which crashes the model is not tried again.
+        tried.push(next.audio.content_id.clone());
+        write_json(&marks, &tried)?;
         let Some(turns) = guarded(&marks, before, || turns(&pcm))? else { return Ok(false) };
         let mut transcript = next.transcript;
         let length = (pcm.len() * 1000 / RATE) as i64;
@@ -666,10 +675,10 @@ pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut Diarize) -> Resu
     result
 }
 
-const CUT_RETRY: Duration = Duration::from_secs(60);
+const AUDIO_RETRY: Duration = Duration::from_secs(60);
 
 /// Trims audio that had parts deleted on another computer. One that fails is
-/// tried again after `CUT_RETRY`: until then it cannot be played.
+/// tried again after `AUDIO_RETRY`: until then it cannot be played.
 pub fn apply_cuts(core: &Core, root: &Path, live: &Live, retry: &mut HashMap<String, Instant>) -> Result<bool, String> {
     memnoter_core::sweep_recording_audio(core.data_dir(), &core.db)?;
     let current = live.lock().unwrap().clone();
@@ -680,7 +689,7 @@ pub fn apply_cuts(core: &Core, root: &Path, live: &Live, retry: &mut HashMap<Str
         let Some(audio) = memnoter_core::recording_audio(core.data_dir(), &core.db, &id)? else { continue };
         if let Err(error) = cut_recording(core, root, &id, &audio, &audio.missing) {
             eprintln!("Deleting from {id}: {error}");
-            retry.insert(id, Instant::now() + CUT_RETRY);
+            retry.insert(id, Instant::now() + AUDIO_RETRY);
         }
         return Ok(true);
     }
@@ -1103,6 +1112,26 @@ mod tests {
     }
 
     #[test]
+    fn a_decode_failure_defers_only_that_recording_and_can_retry() {
+        let (core, root, id) = setup();
+        let mut retry = HashMap::new();
+        for (id, seconds) in [(id, 30), (uuid::Uuid::new_v4().to_string(), 45)] {
+            drop(record(&root, &Live::default(), &id, seconds));
+            drain(&core, &root, &Live::default(), &mut Fake(Vec::new()));
+        }
+        let scratch = work_dir(&root);
+        fs::remove_dir_all(&scratch).ok();
+        fs::write(&scratch, b"").unwrap();
+        assert!(add_missing_voices(&core, &root, &mut retry, &mut |_| panic!("decode failed")).is_err());
+        fs::remove_file(&scratch).unwrap();
+        assert_eq!(retry.len(), 1);
+        assert!(add_missing_voices(&core, &root, &mut retry, &mut |_| Ok(Some(vec![]))).unwrap());
+        assert!(!add_missing_voices(&core, &root, &mut retry, &mut |_| panic!("still deferred")).unwrap());
+        *retry.values_mut().next().unwrap() = Instant::now();
+        assert!(add_missing_voices(&core, &root, &mut retry, &mut |_| Ok(Some(vec![]))).unwrap());
+    }
+
+    #[test]
     fn an_older_transcript_gets_voices_without_new_words_and_a_deletion_meanwhile_wins() {
         let (core, root, id) = setup();
         drop(record(&root, &Live::default(), &id, 70));
@@ -1112,10 +1141,11 @@ mod tests {
         let before = words();
         let turns = vec![Turn { t: 0, end: 19_000, speaker: 3 }, Turn { t: 25_000, end: 35_000, speaker: 5 }, Turn { t: 40_000, end: 60_000, speaker: 3 }];
 
+        let mut retry = HashMap::new();
         // Giving way to other work leaves it to be tried again.
-        assert!(!add_missing_voices(&core, &root, &mut |_| Ok(None)).unwrap());
+        assert!(!add_missing_voices(&core, &root, &mut retry, &mut |_| Ok(None)).unwrap());
         // Part is deleted while the model runs: its labels are thrown away.
-        let deleted = add_missing_voices(&core, &root, &mut |_| {
+        let deleted = add_missing_voices(&core, &root, &mut retry, &mut |_| {
             cut_recording(&core, &root, &id, &memnoter_core::recording_audio(core.data_dir(), &core.db, &id).unwrap().unwrap(), &[[0, 10_000]])?;
             Ok(Some(turns.clone()))
         });
@@ -1124,10 +1154,10 @@ mod tests {
         let trimmed = words();
         assert!(trimmed.len() < before.len());
 
-        assert!(add_missing_voices(&core, &root, &mut |_| Ok(Some(turns.clone()))).unwrap());
+        assert!(add_missing_voices(&core, &root, &mut retry, &mut |_| Ok(Some(turns.clone()))).unwrap());
         assert_eq!(words(), trimmed);
         assert_eq!(transcript().lines.iter().map(|line| line.voice).take(2).collect::<Vec<_>>(), [Some(0), Some(1)]);
-        assert!(!add_missing_voices(&core, &root, &mut |_| panic!("already labelled")).unwrap());
+        assert!(!add_missing_voices(&core, &root, &mut retry, &mut |_| panic!("already labelled")).unwrap());
         assert!(fs::read_dir(work_dir(&root)).unwrap().next().is_none());
     }
 }

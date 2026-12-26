@@ -1,11 +1,11 @@
-import { useEffect, useRef, type ComponentProps } from "react";
-import type { PdfViewer } from "./pdf-viewer";
+import type { DocumentViewerProps } from "@/lib/file-viewer";
+import { useEffect, useRef } from "react";
 import { Recording } from "./recording-block";
 import { useLectureStatus } from "@/lib/lecture";
 import { isNativeHost } from "@/lib/backend";
 import { useDocuments } from "@/lib/use-documents";
 
-export function RecordingViewer({ doc, leading, trailing }: ComponentProps<typeof PdfViewer>) {
+export function RecordingViewer({ doc, leading, trailing }: DocumentViewerProps) {
   const recording = useLectureStatus()?.active?.id === doc.id;
   // A transcript watched live keeps following its last words after the stop.
   const live = useRef(recording);

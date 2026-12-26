@@ -95,10 +95,9 @@ export async function detectPdfQuestions(pdf: PDFDocumentProxy, signal: AbortSig
     for (const { id, order, box } of wanted.filter(w => w.box.pageIndex === pageIndex)) {
       const parts: DetectedCrop[] = [];
       for (const region of contentRegions(canvas, box.rect, space)) {
-        const blob = await cropPdfCanvas(canvas, region);
-        const header = new DataView(await blob.arrayBuffer());
+        const { blob, pixelSize } = await cropPdfCanvas(canvas, region);
         parts.push({ pageIndex, rect: [region.x, region.y, region.width, region.height], rotation,
-          pixelSize: [header.getUint32(16), header.getUint32(20)], blob, url: "" });
+          pixelSize, blob, url: "" });
       }
       const list = rendered.get(id) ?? [];
       list[order] = parts;

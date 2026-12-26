@@ -1,5 +1,6 @@
 import MarkdownIt, { type Token } from "markdown-it";
 import type { JSONContent } from "@tiptap/core";
+import { installMarkdownMath } from "./markdown-math";
 import { imageLayout, readLayout, restoreTableLayout } from "./markdown-layout";
 
 type References = NonNullable<Parameters<typeof md.block.parse>[2]>["references"];
@@ -61,25 +62,7 @@ function stripMetadata(source: string) {
 }
 
 for (const parser of [md, fileMarkdown]) {
-  parser.block.ruler.before("fence", "obsidian_math", (state, start, end, silent) => {
-    const line = (n: number) => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n]);
-    const first = line(start);
-    if (!first.startsWith("$$")) return false;
-    let last = start;
-    let value = first.slice(2);
-    if (!value.trimEnd().endsWith("$$")) {
-      while (++last < end && !line(last).trimEnd().endsWith("$$")) { /* find closing delimiter */ }
-      if (last >= end) return false;
-      value = [value, ...Array.from({ length: last - start }, (_, i) => line(start + i + 1))].join("\n");
-    }
-    if (!value.trimEnd().endsWith("$$")) return false;
-    if (silent) return true;
-    const token = state.push("obsidian_math_block", "", 0);
-    token.map = [start, last + 1];
-    token.content = value.trimEnd().slice(0, -2).replace(/^\n|\n$/g, "");
-    state.line = last + 1;
-    return true;
-  }, { alt: ["paragraph", "blockquote", "list"] });
+  installMarkdownMath(parser);
 
   if (parser === fileMarkdown) parser.block.ruler.before("html_block", "markdown_details", (state, start, end, silent) => {
     const line = (n: number) => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n]);
@@ -120,23 +103,6 @@ for (const parser of [md, fileMarkdown]) {
       state.pos += length;
       return true;
     };
-    if (remaining.startsWith("$$")) {
-      const end = remaining.indexOf("$$", 2);
-      if (end !== -1) return emit("obsidian_math_display", remaining.slice(2, end).replace(/^\n|\n$/g, ""), end + 2);
-      return false;
-    }
-    if (remaining.startsWith("$ ")) return false;
-    if (remaining[0] === "$" && !/\s/.test(remaining[1] ?? " ")) {
-      let end = 1;
-      while ((end = remaining.indexOf("$", end)) !== -1) {
-        if (remaining[end - 1] === "\\") { end++; continue; }
-        const value = remaining.slice(1, end);
-        if (!value.includes("\n") && !/\s$/.test(value) && !/^\d/.test(remaining[end + 1] ?? "") && !/^[\d,.\s]+$/.test(value)) {
-          return emit("obsidian_math_inline", value, end + 1);
-        }
-        break;
-      }
-    }
     const wiki = /^(!?)\[\[([^\]\n]+)\]\]/.exec(remaining);
     if (wiki) {
       const [target, alias] = wiki[2].split("|");
@@ -249,7 +215,7 @@ function inlines(tokens: Token[], inherited: Mark[] = [], resolveImage?: ImageRe
 }
 
 /** Schema-independent TipTap JSON; never fetches files or generates identities. */
-export type MarkdownImportOptions = { file?: boolean; references?: References; onSourceBlock?: (node: JSONContent, source: string) => void; preserveMetadata?: boolean; removeNoteLinks?: boolean; removeUnsupportedEmbeds?: boolean; keepFrontMatter?: boolean; resolveRemoteImages?: boolean };
+export type MarkdownImportOptions = { file?: boolean; references?: References; onSourceBlock?: (node: JSONContent, source: string, separator?: string) => void; preserveMetadata?: boolean; removeNoteLinks?: boolean; removeUnsupportedEmbeds?: boolean; keepFrontMatter?: boolean; resolveRemoteImages?: boolean };
 export function markdownToJSON(source: string, resolveImage?: ImageResolver, options: MarkdownImportOptions = {}): JSONContent {
   // Retain YAML as literal data, rather than interpreting its delimiters as headings.
   const file = options.file ?? false;
@@ -300,18 +266,33 @@ export function markdownToJSON(source: string, resolveImage?: ImageResolver, opt
   }
   clean(tokens);
   const root: JSONContent = { type: "doc", content: [] };
-  if (front && file) root.content!.push(rawBlock(front[0].replace(/\r?\n$/, "")));
-  else if (front) root.content!.push({ type: "codeBlock", attrs: { language: "yaml" }, content: front[1] ? [text(front[1])] : [] });
   const stack = [root];
   const lines = file ? source.replace(/\r\n?/g, "\n").split("\n") : [];
-  const sourceBlocks = new Map<JSONContent, string>();
+  const sourceBlocks = new Map<JSONContent, { source: string; start: number; end: number }>();
+  const blank = (line: string) => /^[ \t]*$/.test(line);
   let endLine = 0;
-  const between = (from: number, to: number) => lines.slice(from, to).join("\n").replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, "");
+  const remember = (node: JSONContent, start: number, end: number) => {
+    while (end > start + 1 && blank(lines[end - 1])) end--;
+    sourceBlocks.set(node, { source: lines.slice(start, end).join("\n"), start, end });
+  };
+  const addGap = (from: number, to: number) => {
+    while (from < to && blank(lines[from])) from++;
+    while (to > from && blank(lines[to - 1])) to--;
+    if (from === to) return;
+    const node = rawBlock(lines.slice(from, to).join("\n"));
+    remember(node, from, to);
+    root.content!.push(node);
+  };
+  if (front && file) {
+    const frontSource = front[0].replace(/\r\n?/g, "\n").replace(/\n$/, "");
+    const node = rawBlock(frontSource);
+    sourceBlocks.set(node, { source: frontSource, start: -1, end: 0 });
+    root.content!.push(node);
+  } else if (front) root.content!.push({ type: "codeBlock", attrs: { language: "yaml" }, content: front[1] ? [text(front[1])] : [] });
   const add = (node: JSONContent, map?: Token["map"]) => {
     if (file && stack.length === 1 && map) {
-      const gap = between(endLine, map[0]);
-      if (gap.trim()) root.content!.push(rawBlock(gap));
-      sourceBlocks.set(node, lines.slice(map[0], map[1]).join("\n").replace(/\n+$/, ""));
+      addGap(endLine, map[0]);
+      remember(node, map[0], map[1]);
       endLine = map[1];
     }
     stack[stack.length - 1].content!.push(node);
@@ -356,10 +337,10 @@ export function markdownToJSON(source: string, resolveImage?: ImageResolver, opt
       const previous = siblings[siblings.length - 1];
       const layout = readLayout("table", token.content);
       const before = sourceBlocks.get(previous);
-      const adjacent = stack.length !== 1 || (token.map && !between(endLine, token.map[0]).trim());
+      const adjacent = stack.length !== 1 || (token.map && lines.slice(endLine, token.map[0]).every(blank));
       if (layout && adjacent && previous?.type === "table" && restoreTableLayout(previous, layout)) {
         if (stack.length === 1 && token.map && before !== undefined) {
-          sourceBlocks.set(previous, before + "\n\n" + token.content.trimEnd());
+          remember(previous, before.start, token.map[1]);
           endLine = token.map[1];
         }
       } else add(rawBlock(token.content.replace(/\n$/, "")), token.map);
@@ -437,12 +418,18 @@ export function markdownToJSON(source: string, resolveImage?: ImageResolver, opt
     return [{ ...node, ...(content ? { content } : {}) }];
   }
   if (file) {
-    const gap = between(endLine, lines.length);
-    if (gap.trim()) root.content!.push(rawBlock(gap));
+    addGap(endLine, lines.length);
+    let previousEnd: number | undefined;
     root.content = root.content!.flatMap(node => {
       const parsed = split(node);
-      const source = sourceBlocks.get(node);
-      if (parsed.length === 1 && source !== undefined) options.onSourceBlock?.(parsed[0], source);
+      const block = parsed.length === 1 ? sourceBlocks.get(node) : undefined;
+      if (block) {
+        const separator = previousEnd !== undefined && previousEnd <= block.start
+          ? ["", ...lines.slice(previousEnd, block.start), ""].join("\n")
+          : undefined;
+        options.onSourceBlock?.(parsed[0], block.source, separator);
+      }
+      previousEnd = block?.end;
       return parsed;
     });
     if (!root.content.length) root.content.push(paragraph());

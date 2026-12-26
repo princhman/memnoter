@@ -13,7 +13,7 @@ test.before(async () => {
     name: 'presentation-safety-host', enforce: 'pre',
     transform(code, id) {
       if (!id.endsWith('/presentation-editor/index.tsx')) return;
-      const entry = 'export default function PresentationEditor(props: Props) {';
+      const entry = 'export default function PresentationEditor(props: DocumentViewerProps) {';
       const session = '<PresentationSession key={props.doc.id} {...props} />';
       const host = 'const host = useRef';
       for (const anchor of [entry, session, host]) {
@@ -70,8 +70,8 @@ async function open(bytes = sample, search = '', prepare) {
   else await page.goto(`${origin}/files/safety${search}`);
   await page.waitForFunction(() => [...window.safetyEditors ?? []].some(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready'));
   await page.evaluate(async () => {
-    const { openWordDocument } = await import('/src/lib/word-document-session.ts');
-    window.safetySession = openWordDocument(window.safetyFixture.record);
+    const { openDocumentSession } = await import('/src/lib/document-session.ts');
+    window.safetySession = openDocumentSession(window.safetyFixture.record);
     window.safetyEditor = [...window.safetyEditors].find(editor => editor.snapshot().mode === 'edit' && editor.snapshot().status === 'ready');
   });
   return page;
@@ -388,9 +388,9 @@ test('an early read followed by sync opens the newer deck and preserves it on th
   const page = await open(sample, '', async page => {
     await page.evaluate(async newer => {
       const { startPresentationRead } = await import('/src/lib/presentation/preload.ts');
-      const { openWordDocument } = await import('/src/lib/word-document-session.ts');
+      const { openDocumentSession } = await import('/src/lib/document-session.ts');
       startPresentationRead(window.safetyFixture.record);
-      const session = openWordDocument(window.safetyFixture.record);
+      const session = openDocumentSession(window.safetyFixture.record);
       await session.refresh(window.safetyFixture.record);
       window.safetyFixture.base64 = newer; window.safetyFixture.record.contentId = 'synced';
       const { queryClient } = await import('/src/lib/query-client.ts');
