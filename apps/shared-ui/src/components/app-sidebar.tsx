@@ -20,7 +20,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Files, CircleHelp, Layers, ListTodo, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Files, FileQuestionMark, Layers, ListTodo, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -235,7 +235,7 @@ const AppSidebar = () => {
   const navigateSection = useModuleSectionNavigation();
   const sections = [
     { id: "review" as const, label: "Review", icon: Layers, active: !!(matchRoute({ to: "/review" }) || matchRoute({ to: "/cards" }) || matchRoute({ to: "/statistics" })) },
-    ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
+    ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: FileQuestionMark, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
     { id: "files" as const, label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     { id: "todo" as const, label: "Todo", icon: ListTodo, active: !moduleId && !!matchRoute({ to: "/todo" }) },
   ];

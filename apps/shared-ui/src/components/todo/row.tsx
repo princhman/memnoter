@@ -1,4 +1,4 @@
-import { BookOpen, Calendar, CircleHelp, Ellipsis, FileText, NotebookText, Pencil, Trash2, Unlink } from "lucide-react";
+import { BookOpen, Calendar, FileQuestionMark, Ellipsis, FileText, NotebookText, Pencil, Trash2, Unlink } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,7 @@ import { DateControl } from "./date-control";
 import { dueShort } from "./due-label";
 import { HighlightField } from "./highlight-field";
 
-export const sourceIcons = { heading: NotebookText, pdf: FileText, question: CircleHelp };
+export const sourceIcons = { heading: NotebookText, pdf: FileText, question: FileQuestionMark };
 
 export type RowActions = {
   toggle: (id: string) => void;

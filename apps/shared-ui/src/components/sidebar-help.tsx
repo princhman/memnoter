@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Download, Keyboard, LifeBuoy, Mail, Sparkles } from "lucide-react";
+import { CircleQuestionMark, Download, Keyboard, Mail, Sparkles } from "lucide-react";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
@@ -61,7 +61,7 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
         <DropdownMenuTrigger render={<Button ref={triggerRef} variant="ghost" size="icon-sm"
           className="relative text-muted-foreground" aria-label="Help"
           aria-description={hasUpdate ? "New release available in What's new" : undefined} />}>
-          <LifeBuoy aria-hidden="true" />
+          <CircleQuestionMark aria-hidden="true" />
           {hasUpdate && <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-sidebar-primary" />}
         </DropdownMenuTrigger>
       </IconTooltip>
