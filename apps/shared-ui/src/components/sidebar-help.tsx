@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { CircleQuestionMark, Download, Keyboard, Mail, Sparkles } from "lucide-react";
+import { Bug, CircleQuestionMark, Download, Keyboard, LifeBuoy, Mail, Sparkles } from "lucide-react";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
@@ -10,9 +10,18 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { capabilities, openExternalLink } from "@/lib/backend";
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { acceptsAppShortcut } from "@/lib/shortcuts";
 
 const changelog = "https://memnoter.com/changelog";
+const system = IS_MAC ? "macOS" : IS_WINDOWS ? "Windows" : IS_LINUX ? "Linux" : "Unknown";
+
+function bugReport(version: string | undefined) {
+  const subject = "Bug report";
+  const body = `What happened:\n\n\nWhat I expected:\n\n\nSteps to reproduce:\n1. \n\n---\nMemnoter ${version ?? "unknown version"} on ${system}`;
+  return `mailto:${feedbackEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
 const firstVersionKey = "memnoter:first-launched-version";
 
 export function useReleaseNotice(version: string | undefined) {
@@ -69,17 +78,27 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
         <DropdownMenuItem onClick={onShowShortcuts} aria-keyshortcuts="?">
           <Keyboard /> Keyboard shortcuts <Kbd className="ml-auto" aria-hidden="true">?</Kbd>
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/support")}>
+          <LifeBuoy /> Help and support
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openExternalLink(version ? `${changelog}#v${version}` : changelog)}>
           <Sparkles /> What's new
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => openExternalLink(bugReport(version))}>
+          <Bug /> Report a bug
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openExternalLink(`mailto:${feedbackEmail}`)}>
           <Mail /> Send feedback
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/#download")}>
-          <Download /> Download apps
+          <Download /> Get Memnoter for iPhone and iPad
         </DropdownMenuItem>
+        {version && <>
+          <DropdownMenuSeparator />
+          <p className="px-2 py-1 text-xs text-muted-foreground">Memnoter {version}</p>
+        </>}
       </DropdownMenuContent>
     </DropdownMenu>
   );
