@@ -361,7 +361,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const navigate = useNavigate();
   const [saved] = useState(() => readPdfView(doc.id));
   const [zoom, setZoom] = useState(saved.zoom);
-  const followPane = useRef(IS_IPAD && nativeTools && (!fullscreen || filesPreview) && !saved.hasZoom);
+  // On the computer a PDF opens at the pane's full width, and keeps fitting it
+  // as the pane resizes, until the reader zooms.
+  const fitOnOpen = !IS_IOS;
+  const followPane = useRef(fitOnOpen || (IS_IPAD && nativeTools && (!fullscreen || filesPreview) && !saved.hasZoom));
   const [visibleWidth, setVisibleWidth] = useState(0);
   const [minimumZoom, setMinimumZoom] = useState(0.25);
   const zoomFloor = useRef(minimumZoom);
@@ -526,7 +529,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     const element = container.current;
     if (!element) return;
     if (pages.length && !restored.current && element.clientWidth) {
-      if (!saved.hasZoom) {
+      if (!saved.hasZoom || fitOnOpen) {
         const fit = clampZoom(element.clientWidth / base.width, minimumZoom);
         if (zoom !== fit) { setZoom(fit); return; }
       } else if (!IS_IOS && saved.width && element.clientWidth < saved.width - 1 && base.width * saved.zoom > element.clientWidth + 1) {
@@ -540,7 +543,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
         const paperLeft = (content.current?.firstElementChild as HTMLElement | null)?.offsetLeft ?? 0;
         element.scrollLeft = IS_IPAD
           ? paperLeft + (saved.horizontal ?? margin) - margin
-          : !saved.hasZoom || fitting.current ? writingMargin(base.width * zoom)
+          : !saved.hasZoom || fitOnOpen || fitting.current ? writingMargin(base.width * zoom)
           // Saved in a pane of another width: the same spot stays in the middle.
           : (saved.horizontal ?? margin) - margin + (saved.width ? (saved.width - element.clientWidth) / 2 : 0);
       }
