@@ -64,8 +64,7 @@ function Section({ title, about, detail, aside, children }: {
   return <section aria-labelledby={id} className="min-w-0 space-y-3">
     <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-3">
       <div className="flex items-center gap-1">
-        <h2 id={id} className="font-heading text-base font-semibold">{title}</h2>
-        {about && <Explain about={title}>{about}</Explain>}
+        <h2 id={id} className="font-heading text-base font-semibold"><Explain about={about}>{title}</Explain></h2>
         {detail && <span className="ml-1 text-sm text-muted-foreground">{detail}</span>}
       </div>
       {aside}
@@ -77,7 +76,7 @@ function Section({ title, about, detail, aside, children }: {
 function Figure({ label, value, sub, about, tone }: { label: string; value: string; sub?: string; about?: string; tone?: string }) {
   return <div className="min-w-0">
     <dt className="flex min-h-5 items-center gap-0.5 text-sm text-muted-foreground">
-      {label}{about && <Explain about={label}>{about}</Explain>}
+      <Explain about={about}>{label}</Explain>
     </dt>
     <dd>
       <span className={`block font-heading text-2xl font-semibold ${tone ?? ""}`}>{value}</span>

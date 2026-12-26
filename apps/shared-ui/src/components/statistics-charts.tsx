@@ -1,12 +1,14 @@
 import { useRef, useState } from "react";
-import { Info } from "lucide-react";
 import { IconTooltip } from "./ui/icon-tooltip";
 
-export function Explain({ about, children }: { about: string; children: string }) {
-  return <IconTooltip label={children}>
-    <button type="button" aria-label={`About ${about}: ${children}`}
-      className="inline-flex size-5 shrink-0 cursor-help items-center justify-center rounded-sm align-middle text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-      <Info className="size-3.5" />
+// A label that explains itself on hover or focus, marked by a dotted underline
+// rather than an icon beside it.
+export function Explain({ about, children }: { about?: string; children: string }) {
+  if (!about) return children;
+  return <IconTooltip label={about}>
+    <button type="button" aria-description={about}
+      className="cursor-help rounded-sm text-left underline decoration-current/35 decoration-dotted underline-offset-4 outline-none hover:decoration-current/70 focus-visible:ring-2 focus-visible:ring-ring">
+      {children}
     </button>
   </IconTooltip>;
 }
