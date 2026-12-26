@@ -1,3 +1,4 @@
+import { listClipboardText } from "@/lib/list-clipboard";
 import { MentionView, MentionSuggest, MentionNavigation, MentionedIn } from "./mentions";
 import { MermaidView } from "@/lib/editor-schema/mermaid-view";
 import { useEditorHost } from "@/lib/editor-host-context";
@@ -230,6 +231,7 @@ export function useNoteEditor({
         },
       }),
       editorProps: {
+        clipboardTextSerializer: (slice, view) => listClipboardText(view.state, slice),
         handleClick: (view, pos, event) => {
           if (!beside || !view.editable || event.target !== view.dom ||
               event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
