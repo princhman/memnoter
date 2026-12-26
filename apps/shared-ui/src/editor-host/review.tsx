@@ -1,15 +1,20 @@
 import { isWriteAdmitted, registerFlusher } from "../lib/write-lifecycle";
 import { createRoot } from "react-dom/client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { ReviewStatus, UnindexedNotes } from "../components/review-status";
+import { ReviewStatus, StudyFinished, UnindexedNotes } from "../components/review-status";
+import { ReviewHomeView, type ReviewHomeActions } from "../components/review-home";
 import { CardFace } from "../components/card-face";
 import { Button } from "../components/ui/button";
 import { formatInterval, GRADES } from "../lib/fsrs";
 import { postNativeEvent } from "../lib/backend";
 import { syncedFileArrived } from "../lib/sync/file-requests";
-import { dueCountsKey, useDueCounts } from "../lib/card-sync";
-import { useReviewSession } from "../lib/use-review-session";
+import { createdAtCutoff, dueCountsKey, reviewActivityQuery, useDueCounts } from "../lib/card-sync";
+import { reviewDay, useReviewSession, type PreparedReview } from "../lib/use-review-session";
+import { ReviewSession } from "../lib/review-session";
+import { reviewSource } from "../lib/card-study-selection";
+import { appStore } from "../lib/store";
+import type { ReviewSource } from "../lib/card-state";
 import { reviewCountsLabel } from "../lib/review-palette";
 import { queryClient } from "../lib/query-client";
 import { BRIDGE_VERSION, type ReviewApi } from "./protocol";
@@ -19,19 +24,42 @@ import "./theme";
 import "./controls.css";
 import "katex/dist/katex.min.css";
 
+type Study = PreparedReview & { key: number; scope: string | null };
+let studies = 0;
+const emptyCounts = { new: 0, learning: 0, review: 0 };
+
+function startStudy(source: ReviewSource, scope: string | null): Study {
+  const session = new ReviewSession();
+  session.setLearnAhead(appStore.state.learnAhead);
+  const cutoff = createdAtCutoff();
+  void session.loadSource(source, cutoff);
+  return { session, source, cutoff, day: reviewDay(), key: ++studies, scope };
+}
+
+function refreshHome() {
+  void queryClient.invalidateQueries({ queryKey: dueCountsKey });
+  void queryClient.invalidateQueries({ queryKey: reviewActivityQuery.queryKey });
+}
+
+// Review home until a study starts; native asks for home with showHome and
+// for a whole-scope study with load.
 function ReviewHost() {
-  const [scope, setScope] = useState<string | undefined>();
-  const state = useReviewSession();
-  const { session, cutoff, card, revealed, preview, now, counts } = state;
-  const scopeRef = useRef<string | null | undefined>(undefined);
-  const cutoffRef = useRef(cutoff);
-  cutoffRef.current = cutoff;
-  useEffect(() => {
-    if (scopeRef.current !== undefined) void session.load(scopeRef.current ?? undefined, cutoff);
-  }, [session, cutoff, state.day]);
+  const [scope, setScope] = useState<string | null | undefined>();
+  const [study, setStudy] = useState<Study | null>(null);
+  const studyRef = useRef(study);
+  studyRef.current = study;
+  const home = useCallback(() => { refreshHome(); setStudy(null); }, []);
+  const actions = useMemo<ReviewHomeActions>(() => ({
+    start: search => {
+      const source = reviewSource(search);
+      if (source) setStudy(startStudy(source, scope ?? null));
+    },
+  }), [scope]);
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     return registerFlusher("live-review", async () => {
+      const session = studyRef.current?.session;
+      if (!session) return;
       if (session.getSnapshot().busy || session.getSnapshot().loading) {
         await new Promise<void>(resolve => {
           const stop = session.subscribe(() => {
@@ -41,19 +69,33 @@ function ReviewHost() {
       }
       if (session.getSnapshot().error) throw new Error(session.getSnapshot().error!);
     });
-  }, [session]);
+  }, []);
   useEffect(() => {
+    const session = () => studyRef.current?.session;
     const api: ReviewApi = {
-      load: async scope => {
-        scopeRef.current = scope;
-        setScope(scope ?? undefined);
+      load: async next => {
+        setScope(next);
         void queryClient.invalidateQueries({ queryKey: dueCountsKey });
-        await session.load(scope ?? undefined, cutoffRef.current);
+        const current = studyRef.current;
+        // The same scope reloads the open study, keeping its part and history.
+        if (current?.source && current.scope === next) {
+          await current.session.loadSource(current.source, createdAtCutoff());
+          return;
+        }
+        const started = startStudy({ moduleId: next ?? undefined }, next);
+        studyRef.current = started;
+        setStudy(started);
+        await started.session.loadSource(started.source!, started.cutoff);
+      },
+      showHome: async next => {
+        setScope(next);
+        studyRef.current = null;
+        home();
       },
       fileArrived: syncedFileArrived,
-      reveal: session.reveal, showNow: session.showNow,
-      rate: async grade => { await session.rate(grade); },
-      undo: () => session.undo(), redo: session.redo,
+      reveal: () => session()?.reveal(), showNow: () => session()?.showNow(),
+      rate: async grade => { await session()?.rate(grade); },
+      undo: async () => { await session()?.undo(); }, redo: async () => { await session()?.redo(); },
     };
     if (import.meta.env.DEV) {
       for (const method of ["rate", "undo", "redo", "reveal", "showNow"] as const) {
@@ -63,12 +105,32 @@ function ReviewHost() {
     }
     window.memnoterReview = api;
     postNativeEvent("ready", { protocolVersion: BRIDGE_VERSION });
-  }, [session]);
+  }, [home]);
   useEffect(() => {
-    const empty = { new: 0, learning: 0, review: 0 };
-    const label = reviewCountsLabel(counts ?? empty, state.currentKind);
+    if (study || scope === undefined) return;
+    postNativeEvent("reviewState", {
+      home: true, counts: emptyCounts, laterToday: emptyCounts, countsLabel: reviewCountsLabel(emptyCounts, null),
+      currentKind: null, intervals: [], canUndo: false, canRedo: false, revealed: false, busy: false,
+      hasCard: false, cardReady: false, canShowNow: false, loading: false, reviewed: 0,
+      moduleId: null, cardId: null, error: null,
+    });
+  }, [study, scope]);
+  if (study) return <StudyHost key={study.key} prepared={study} onLeave={home} />;
+  if (scope === undefined) return null;
+  return <main key={scope ?? ""} className="review-scroll-container p-4 sm:p-8 [overflow-wrap:anywhere]">
+    <ReviewHomeView moduleId={scope ?? undefined} actions={actions} inlineHeader />
+  </main>;
+}
+
+function StudyHost({ prepared, onLeave }: { prepared: Study; onLeave: () => void }) {
+  const scope = prepared.scope ?? undefined;
+  const selection = prepared.source?.selection;
+  const state = useReviewSession(prepared);
+  const { session, card, revealed, preview, now, counts } = state;
+  useEffect(() => {
+    const label = reviewCountsLabel(counts ?? emptyCounts, state.currentKind);
     postNativeEvent('reviewState', {
-      counts: counts ?? empty, laterToday: counts?.laterToday ?? empty, countsLabel: label,
+      home: false, counts: counts ?? emptyCounts, laterToday: counts?.laterToday ?? emptyCounts, countsLabel: label,
       currentKind: state.currentKind, intervals: preview ? GRADES.map(({ rating }) => formatInterval(preview[rating] - now)) : [],
       canUndo: state.canUndo, canRedo: state.canRedo, revealed, busy: state.busy,
       hasCard: !!card, cardReady: state.cardReady, canShowNow: state.canShowNow, loading: state.loading, reviewed: state.reviewed,
@@ -77,12 +139,13 @@ function ReviewHost() {
   }, [state, card, counts, now, preview, revealed]);
   const due = useDueCounts(state.queue !== null && !card && !state.loading && state.nextDueAt === null);
   const source = card ? [...(scope ? [] : [card.moduleName || "Untitled module"]), ...card.section] : [];
+  const leave = <Button variant="secondary" className="min-h-11" onClick={onLeave}>Return to review</Button>;
   return <main key={card ? `${card.id}:${card.reps}` : 'waiting'} className="review-scroll-container p-4 sm:p-8 [overflow-wrap:anywhere]">
     {state.error && <div className="mb-5 grid justify-items-center gap-2 text-center">
       <p role="alert" className="text-sm text-destructive">{state.error}</p>
       {state.queue === null && <Button variant="secondary" className="min-h-11" onClick={session.refresh}>Retry</Button>}
     </div>}
-    {state.unindexed.length > 0 && (
+    {!selection && state.unindexed.length > 0 && (
       <div className="mb-5">
         <UnindexedNotes notes={state.unindexed} onOpen={moduleId => postNativeEvent("openModule", { moduleId })} />
       </div>
@@ -94,7 +157,10 @@ function ReviewHost() {
     </>
       : (state.loading || state.queue === null) && !state.error ? <p role="status" className="text-center text-muted-foreground">Loading cards…</p>
       : state.queue === null || state.loading || (state.nextDueAt === null && (state.skipped > 0 || state.error || due.isPending)) ? null
-      : <ReviewStatus held={!state.canShowNow} nextDueAt={state.nextDueAt} now={now} reviewed={state.reviewed} incomplete={state.unindexed.length > 0} dailyLimit={due.limitFor(scope)} />}
+      : selection ? <StudyFinished reviewed={state.reviewed} onLeave={onLeave} />
+      : <ReviewStatus held={!state.canShowNow} nextDueAt={state.nextDueAt} now={now} reviewed={state.reviewed} incomplete={state.unindexed.length > 0} dailyLimit={due.limitFor(scope)}>
+        {leave}
+      </ReviewStatus>}
     {!card && state.skipped > 0 && <Button className="mt-5 min-h-11 w-full" variant="secondary" onClick={session.retrySkipped}>Retry skipped cards ({state.skipped})</Button>}
   </main>;
 }

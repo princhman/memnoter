@@ -148,6 +148,7 @@ enum EditorApiMethod: String, Codable {
 enum ReviewApiMethod: String, Codable {
     case fileArrived = "fileArrived"
     case load = "load"
+    case showHome = "showHome"
     case reveal = "reveal"
     case showNow = "showNow"
     case rate = "rate"
@@ -231,6 +232,7 @@ struct ReviewCountsState: Codable {
     var review: Int = 0
 }
 struct ReviewState: Codable {
+    var home: Bool = false
     var counts: ReviewCountsState = ReviewCountsState()
     var laterToday: ReviewCountsState = ReviewCountsState()
     var countsLabel: String = ""

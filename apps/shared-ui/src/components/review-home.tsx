@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
@@ -122,10 +122,33 @@ function Sections({ moduleId, numbered, start }: { moduleId: string; numbered?: 
   </ul>;
 }
 
+/** What the home page's controls do; a host without a screen leaves it out and the control is hidden. */
+export interface ReviewHomeActions {
+  start: (search: ReviewSearch) => void;
+  openCards?: () => void;
+  openStatistics?: () => void;
+  studyMore?: (moduleId?: string) => void;
+}
+
 export function ReviewHome({ moduleId }: { moduleId?: string }) {
   const router = useRouter();
   const navigateSection = useModuleSectionNavigation();
   const openStatistics = useOpenStatistics();
+  const actions = useMemo<ReviewHomeActions>(() => ({
+    start: search => void router.navigate({
+      to: "/review",
+      search,
+      state: { reviewHome: reviewHomeState(router.state.location) },
+    }),
+    openCards: () => void navigateSection("cards", moduleId),
+    openStatistics: () => void openStatistics(),
+    studyMore: requestStudyMore,
+  }), [router, navigateSection, openStatistics, moduleId]);
+  return <ReviewHomeView moduleId={moduleId} actions={actions} />;
+}
+
+/** `inlineHeader` puts the header controls above the page, for a host without a page header. */
+export function ReviewHomeView({ moduleId, actions, inlineHeader }: { moduleId?: string; actions: ReviewHomeActions; inlineHeader?: boolean }) {
   const { data: modules = [], isPending: loadingModules } = useModules();
   const [expanded, setExpanded] = useState(() => new Set(savedViews.get(moduleId)?.expanded));
   const home = useRef<HTMLDivElement>(null);
@@ -148,12 +171,8 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
   const ready = index.isSuccess && inventory.isSuccess && !due.isError && !due.isPending && !history.isPending && !loadingModules;
   const buttonLabel = resume ? "Resume today’s review" : "Review today’s cards";
   const canStart = ready && (resume || dueToday(counts) > 0);
-  const startSession = useCallback((search: ReviewSearch) => router.navigate({
-    to: "/review",
-    search,
-    state: { reviewHome: reviewHomeState(router.state.location) },
-  }), [router]);
-  const startToday = useCallback(() => { if (canStart) void startSession({ module: moduleId, today: true }); }, [canStart, moduleId, startSession]);
+  const startSession = actions.start;
+  const startToday = useCallback(() => { if (canStart) startSession({ module: moduleId, today: true }); }, [canStart, moduleId, startSession]);
   useEffect(() => {
     if (canStart) return registerCommand({ ...action("review.today"), run: startToday });
   }, [canStart, startToday]);
@@ -162,9 +181,9 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
     if (practice) {
       const selection: StudySelection = { section: heading?.path };
       const cardStudy = stageStudy({ moduleId: module, selection }, `Practice ${title}`);
-      void startSession({ module, cardStudy });
+      startSession({ module, cardStudy });
     } else {
-      void startSession({ module, part: true, section: heading?.path, heading: heading?.id ?? undefined });
+      startSession({ module, part: true, section: heading?.path, heading: heading?.id ?? undefined });
     }
   };
 
@@ -214,33 +233,36 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
     return () => window.removeEventListener("keydown", keydown);
   }, [canStart, startToday]);
 
-  const showStatistics = <Button size="sm" variant="ghost" className="px-2" onClick={() => void openStatistics()}>
+  const { openCards, openStatistics, studyMore } = actions;
+  // The calendar keeps its compact layout when there is no Statistics button.
+  const showStatistics = openStatistics ? <Button size="sm" variant="ghost" className="px-2" onClick={openStatistics}>
     <ChartColumn />Statistics
-  </Button>;
+  </Button> : <span />;
   const needsStudyMore = ready && hasCards && !canStart;
   const hasError = index.isError || inventory.isError || due.isError;
 
   return <div ref={home} tabIndex={-1} className="mx-auto w-full max-w-[44rem] space-y-7 outline-hidden">
-    {headerActions && createPortal(
+    {(inlineHeader ? (children: ReactNode) => <div className="flex justify-end">{children}</div>
+      : (children: ReactNode) => headerActions && createPortal(children, headerActions))(
       <div className="flex shrink-0 items-center gap-2">
         {needsStudyMore && <span className="whitespace-nowrap text-xs text-muted-foreground">
           {limited?.new || limited?.review ? "Daily limit reached" : "No cards due"}
         </span>}
-        <ToolButton label="Cards" hint={formatKeys(action("navigation.cards").keys)}
-          side="bottom" onClick={() => void navigateSection("cards", moduleId)}>
+        {openCards && <ToolButton label="Cards" hint={formatKeys(action("navigation.cards").keys)}
+          side="bottom" onClick={openCards}>
           <PanelsTopLeft aria-hidden="true" />
-        </ToolButton>
+        </ToolButton>}
         {canStart && <IconTooltip label={buttonLabel} hint={formatKeys(action("review.today").keys)} side="bottom">
           <Button size="xs" variant="secondary" className="gap-2" aria-label={buttonLabel} aria-describedby={countsId} onClick={startToday}>
             {resume ? "Resume today’s" : "Review today’s"}
             <CardCounts id={countsId} counts={counts} className="font-normal" />
           </Button>
         </IconTooltip>}
-        {needsStudyMore && <Button size="xs" variant="secondary" onClick={() => requestStudyMore(moduleId)}>{studyMoreLabel}</Button>}
-      </div>, headerActions)}
+        {needsStudyMore && studyMore && <Button size="xs" variant="secondary" onClick={() => studyMore(moduleId)}>{studyMoreLabel}</Button>}
+      </div>)}
     {ready && (days.size > 0
       ? <ActivityCalendar days={days} today={today} names={names} action={showStatistics} />
-      : <div className="flex justify-end">{showStatistics}</div>)}
+      : openStatistics && <div className="flex justify-end">{showStatistics}</div>)}
     {ready && !hasCards && !resume && <div className="grid min-h-[min(60dvh,30rem)] content-center justify-items-center gap-3">
       <h1 className="text-base font-medium">No cards yet</h1>
       {capabilities.folderImport && <Button onClick={() => requestApp(IMPORT_ANKI_EVENT)}>Import cards</Button>}

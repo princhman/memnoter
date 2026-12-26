@@ -528,7 +528,7 @@ private struct PdfViewStateRecord: Codable {
         try await run("return (await window.memnoterEditor.\(method.rawValue)(\(parameters.joined(separator: ",")))) ?? null", arguments)
     }
     func callReview(_ method: ReviewApiMethod, _ arguments: [String: Any] = [:], parameters: [String] = []) async throws -> Any? {
-        if method == .load { reviewScope = arguments["scope"] ?? NSNull(); reviewLoaded = true }
+        if method == .load || method == .showHome { reviewScope = arguments["scope"] ?? NSNull(); reviewLoaded = true }
         return try await run("return (await window.memnoterReview.\(method.rawValue)(\(parameters.joined(separator: ",")))) ?? null", arguments)
     }
     func execute(_ command: ExecCommand, _ args: [String: Any] = [:]) async throws -> Any? {
@@ -1085,7 +1085,7 @@ private struct PdfViewStateRecord: Codable {
         Task {
             guard token == generation, ready else { return }
             do {
-                if reviewLoaded { _ = try await callReview(.load, ["scope": reviewScope], parameters: ["scope"]) }
+                if reviewLoaded { _ = try await callReview(.showHome, ["scope": reviewScope], parameters: ["scope"]) }
                 else if questionsRequested { try await openQuestions(questionsScope) }
                 else if let moduleId { try await open(moduleId) }
             } catch { self.error = String(describing: error) }

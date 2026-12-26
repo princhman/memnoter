@@ -40,17 +40,11 @@ import { studyDay, type CardFlag, type CardStateEdit } from "@/lib/card-state";
 import { ReviewSession, type HistoryStep } from "@/lib/review-session";
 import { REVIEW_CARD_KEYS, reviewCardKey } from "@/lib/review-keys";
 
-import { cardStudySource } from "@/lib/card-study-selection";
+import { reviewSource } from "@/lib/card-study-selection";
 
 import { flushSaves } from "@/lib/saves";
 import { prepareReviewHome, ReviewHome } from "@/components/review-home";
 import { useBackToReview } from "@/hooks/use-statistics";
-import type { ReviewSource } from "@/lib/card-state";
-
-function reviewSource(search: ReviewSearch): ReviewSource | undefined {
-  return search.cardStudy ? cardStudySource(search.cardStudy)
-    : { moduleId: search.module, section: search.section, headingId: search.heading };
-}
 
 export const Route = createFileRoute("/review")({
   validateSearch: (search: Record<string, unknown>): ReviewSearch => ({

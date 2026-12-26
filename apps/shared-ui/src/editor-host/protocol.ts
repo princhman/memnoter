@@ -257,6 +257,8 @@ export interface EditorApi {
 }
 export interface ReviewCountsState { new: number; learning: number; review: number; }
 export interface ReviewState {
+  /** The review home page is showing, not a study session. */
+  home: boolean;
   counts: ReviewCountsState;
   laterToday: ReviewCountsState;
   countsLabel: string;
@@ -277,7 +279,10 @@ export interface ReviewState {
 }
 export interface ReviewApi {
   fileArrived(): void;
+  /** Studies the whole scope; the same scope again reloads the open study. */
   load(scope: string | null): Promise<void>;
+  /** Shows the review home page for the scope. */
+  showHome(scope: string | null): Promise<void>;
   reveal(): void;
   showNow(): void;
   rate(grade: Grade): Promise<void>;

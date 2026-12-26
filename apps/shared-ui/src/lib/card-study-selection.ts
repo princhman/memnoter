@@ -1,4 +1,5 @@
 import type { ReviewSource } from "./card-state";
+import type { ReviewSearch } from "./review-resume";
 
 type StudySession = { source: ReviewSource; title: string };
 const sessions = new Map<string, StudySession>();
@@ -23,4 +24,10 @@ export function cardStudySource(id: string | undefined) {
 
 export function cardStudyTitle(id: string | undefined) {
   return id ? sessions.get(id)?.title : undefined;
+}
+
+/** The cards a review search studies; undefined when its staged selection has expired. */
+export function reviewSource(search: ReviewSearch): ReviewSource | undefined {
+  return search.cardStudy ? cardStudySource(search.cardStudy)
+    : { moduleId: search.module, section: search.section, headingId: search.heading };
 }

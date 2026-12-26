@@ -29,7 +29,8 @@ struct ReviewView: View {
             if let error = session?.error { Text(error).foregroundStyle(.red).padding() }
             if let session {
                 WebSurface(session: session)
-                if state.hasCard && state.cardReady { ratingControls }
+                if state.home {}
+                else if state.hasCard && state.cardReady { ratingControls }
                 else if !state.hasCard && state.canShowNow {
                     Button("Show now") { command(.showNow) }.keyboardShortcut(.space, modifiers: [])
                 }
@@ -39,7 +40,7 @@ struct ReviewView: View {
         .background(Color(uiColor: .systemBackground))
         .overlay {
             if session?.ready != true, session?.error == nil {
-                ProgressView("Loading cards…")
+                ProgressView("Loading review…")
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarWidth = $0 }
@@ -48,7 +49,11 @@ struct ReviewView: View {
             if #available(iOS 26.0, *), horizontalSizeClass != .compact {
                 ToolbarSpacer(.fixed, placement: .topBarLeading)
             }
-            if let compactBreadcrumb {
+            if state.home {
+                if let compactBreadcrumb {
+                    ToolbarItem(placement: .principal) { compactBreadcrumb(max(0, toolbarWidth - 92)).modifier(TabletGlassPill()) }
+                }
+            } else if let compactBreadcrumb {
                 // The principal item stays in the bar instead of participating
                 // in SwiftUI's automatic overflow for leading and trailing items.
                 ToolbarItem(placement: .principal) { compactToolbar(compactBreadcrumb) }
@@ -60,6 +65,7 @@ struct ReviewView: View {
                 ToolbarItem(placement: .topBarTrailing) { reviewActions() }
             } else {
                 ToolbarItemGroup(placement: .topBarLeading) {
+                    homeAction
                     historyActions
                     if toolbarWidth < 700 {
                         Menu { cardActions } label: { Label("Card actions", systemImage: "ellipsis") }
@@ -74,7 +80,7 @@ struct ReviewView: View {
         .onAppear {
             guard session == nil else { return }
             let web = WebSession(client: client, directory: directory, entry: BridgeProtocol.reviewEntry, preferences: preferences)
-            web.onReady = { command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
+            web.onReady = { showHome() }
             session = web
         }
         .onChange(of: session?.requestedModule) { _, destination in
@@ -84,14 +90,14 @@ struct ReviewView: View {
         }
         .onChange(of: learnAhead) { _, _ in Task { await session?.updatePreferences() } }
         .onChange(of: skipCardsCreatedToday) { _, _ in Task { await session?.updatePreferences() } }
-        .onChange(of: moduleId) { _, _ in command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
+        .onChange(of: moduleId) { _, _ in showHome() }
         .onReceive(NotificationCenter.default.publisher(for: .reviewFileArrived)) { notification in
             guard let changedClient = notification.object as? CoreClient, changedClient === client else { return }
             command(.fileArrived)
         }
         .onReceive(NotificationCenter.default.publisher(for: .cardsDidChange)) { notification in
             guard let changedClient = notification.object as? CoreClient, changedClient === client else { return }
-            command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"])
+            if state.home { showHome() } else { command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
         }
         .onDisappear {
             session?.web.stopLoading()
@@ -123,6 +129,7 @@ struct ReviewView: View {
     }
     private func reviewActions(fillsPill: Bool = false) -> some View {
         Menu {
+            homeAction
             historyActions
             cardActions
         } label: {
@@ -148,6 +155,10 @@ struct ReviewView: View {
     private var legacyToolbarSpacing: CGFloat {
         if #available(iOS 26.0, *) { return 0 }
         return 16 // Older navigation bars have no shared glass; leave a visible gap.
+    }
+    private var homeAction: some View {
+        Button("Review home", systemImage: "chevron.backward") { showHome() }
+            .keyboardShortcut(.escape, modifiers: [])
     }
     @ViewBuilder private var historyActions: some View {
         Button("Undo", systemImage: "arrow.uturn.backward") { undo() }
@@ -212,6 +223,7 @@ struct ReviewView: View {
         .buttonStyle(.plain).disabled(busy)
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
+    func showHome() { command(.showHome, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
     func reveal() { command(.reveal) }
     func rate(_ rating: Int) { command(.rate, ["grade": rating], parameters: ["grade"]) }
     func undo() { command(.undo) }
