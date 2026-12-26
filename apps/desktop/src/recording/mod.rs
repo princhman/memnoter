@@ -278,7 +278,7 @@ impl Recorder {
 
     /// Voices for a recording transcribed before the speaker model was here.
     /// It gives way as soon as there is something to record or transcribe.
-    fn add_missing_voices(&self) -> Result<bool, String> {
+    fn add_missing_voices(&self, retry: &mut HashMap<String, Instant>) -> Result<bool, String> {
         let model = model::VOICES.path(&self.models());
         if !self.settings.lock().unwrap().enabled || !model.is_file() {
             return Ok(false);
@@ -289,7 +289,7 @@ impl Recorder {
             return Ok(false);
         }
         let mut awake = None;
-        store::add_missing_voices(&self.core, &self.root(), &mut |pcm| {
+        store::add_missing_voices(&self.core, &self.root(), retry, &mut |pcm| {
             awake.get_or_insert_with(|| Awake::new("Telling speakers apart"));
             model::turns(&model, pcm, &urgent)
         })
@@ -304,6 +304,7 @@ impl Recorder {
         // Keeps a hidden window's work at full speed. The display may sleep.
         let mut awake = None;
         let mut cut_retry = HashMap::new();
+        let mut voice_retry = HashMap::new();
         self.fetch_voices(app);
         loop {
             let settings = self.settings.lock().unwrap().clone();
@@ -341,7 +342,7 @@ impl Recorder {
                 eprintln!("Recording worker: {error}");
                 false
             });
-            let voiced = !step.worked && !cut && self.add_missing_voices().unwrap_or_else(|error| {
+            let voiced = !step.worked && !cut && self.add_missing_voices(&mut voice_retry).unwrap_or_else(|error| {
                 eprintln!("Telling voices apart: {error}");
                 false
             });
