@@ -1,4 +1,5 @@
 import katex from "katex";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { renderProofExpression } from "./prooftree";
 
 export function renderLatex(source: string, displayMode = false): string {
@@ -92,4 +93,28 @@ export function groupMathScripts(source: string): string {
     }
   }
   return result;
+}
+
+// Headings keep inline math as raw LaTeX, so render it like the editor does.
+export function headingTitleHtml(node: PMNode) {
+  const parts: string[] = [];
+  node.forEach((child) => {
+    if (child.type.name === "inlineMath") {
+      const source = child.textContent.replace(/\u200b/g, "");
+      try {
+        parts.push(renderLatex(source));
+      } catch {
+        // KaTeX still throws on some input, e.g. very deep nesting.
+        parts.push(escapeText(source));
+      }
+    } else if (child.isText) {
+      parts.push(escapeText(child.text ?? ""));
+    }
+  });
+  return parts.join("");
+}
+function escapeText(text: string) {
+  const span = document.createElement("span");
+  span.textContent = text;
+  return span.innerHTML;
 }

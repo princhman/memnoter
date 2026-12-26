@@ -111,7 +111,9 @@ function Sections({ moduleId, numbered, start }: { moduleId: string; numbered?: 
         <button type="button" className={cn(rowClass, titleHalf(foldable), !due && "text-muted-foreground")} disabled={!due && !section.practice}
           onClick={() => start(moduleId, title, section, !due)}>
           {numbered && section.number && <span className="shrink-0 text-xs tabular-nums">{section.number}</span>}
-          <span className="min-w-0 flex-1"><MiddleTruncate text={title} /></span>
+          {section.titleHtml
+            ? <span className="min-w-0 flex-1 truncate [&_.katex]:text-[1em]" dangerouslySetInnerHTML={{ __html: section.titleHtml }} />
+            : <span className="min-w-0 flex-1"><MiddleTruncate text={title} /></span>}
           {due ? <CardCounts counts={section} className="shrink-0 text-xs" /> : section.practice > 0 && <span className="shrink-0 text-xs">Practice</span>}
         </button>
         </div>
