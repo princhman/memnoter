@@ -188,7 +188,7 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
         {needsStudyMore && <span className="whitespace-nowrap text-xs text-muted-foreground">
           {limited?.new || limited?.review ? "Daily limit reached" : "No cards due"}
         </span>}
-        <ToolButton label="Cards" hint={formatKeys(action("navigation.cards").keys)} size="icon-xs"
+        <ToolButton label="Cards" hint={formatKeys(action("navigation.cards").keys)}
           side="bottom" onClick={() => void navigateSection("cards", moduleId)}>
           <PanelsTopLeft aria-hidden="true" />
         </ToolButton>
