@@ -1,4 +1,4 @@
-import { useRouter } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from "react";
 import { capabilities } from "@/lib/backend";
@@ -51,9 +51,11 @@ function liveRows(root: HTMLElement | null) {
   return Array.from(root?.querySelectorAll<HTMLElement>("[data-todo-row]") ?? []).filter(row => !row.closest("[data-leaving]"));
 }
 
-export function TodoList({ todos, moduleId, day, composer }: {
+export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: {
   todos: Todo[];
   moduleId?: string;
+  // Only what is due today, overdue included, as one group.
+  onlyToday?: boolean;
   day: number;
   composer: RefObject<HTMLInputElement | null>;
 }) {
@@ -84,7 +86,11 @@ export function TodoList({ todos, moduleId, day, composer }: {
     // The row being edited stays where it was, whatever a sync brings.
     const grouped = todos.map(todo => todo.id === editing?.id ? { ...todo, ...editing.place }
       : held.has(todo.id) ? { ...todo, completedAt: held.get(todo.id) } : todo);
-    const groups = groupTodos(grouped, { moduleId, today: dateKey(today) });
+    const all = groupTodos(grouped, { moduleId, today: dateKey(today) });
+    const groups = onlyToday
+      ? [{ id: "today" as const, todos: all.filter(group => group.id === "overdue" || group.id === "today").flatMap(group => group.todos) }]
+          .filter(group => group.todos.length)
+      : all;
     const entries: Entry[] = [];
     const add = ({ id, todos }: (typeof groups)[number]) => {
       entries.push({ key: id, kind: "header", group: id });
@@ -95,7 +101,7 @@ export function TodoList({ todos, moduleId, day, composer }: {
     if (!entries.length) entries.push({ key: "empty", kind: "empty" });
     groups.filter(group => group.id === "done").forEach(add);
     return entries;
-  }, [todos, held, editing, moduleId, today, doneOpen]);
+  }, [todos, held, editing, moduleId, onlyToday, today, doneOpen]);
   const [shown, removeShown] = usePresence(entries);
   // Back returns to where the list was, so it draws that far, and a window past
   // it, at once.
@@ -247,6 +253,8 @@ export function TodoList({ todos, moduleId, day, composer }: {
     setDoneOpen(!doneOpen);
   };
 
+  const todayKey = dateKey(today);
+
   return (
     <div ref={root} data-long={rowIds.length > LONG || undefined} className="group/list">
       {shown.slice(0, limit).map(entry => {
@@ -258,12 +266,13 @@ export function TodoList({ todos, moduleId, day, composer }: {
           const selected = !leaving && current === todo.id;
           const canOpen = !!source?.open;
           // Everything the row is drawn from.
-          const values = [todo, group, entering, leaving, today, moduleId, modules, source?.label, source?.icon, canOpen, editable, caret, selected];
+          const overdue = !!todo.dueOn && todo.dueOn < todayKey;
+          const values = [todo, group, overdue, entering, leaving, today, moduleId, modules, source?.label, source?.icon, canOpen, editable, caret, selected];
           const last = drawn.current.get(key);
           if (last && values.every((value, index) => value === last.values[index])) return last.element;
           const element = (
             <Collapse key={key} entering={entering} leaving={leaving} onExited={() => removeShown(key)}>
-              <TodoRow todo={todo} today={today} overdue={group === "overdue"} hideDate={group === "today"}
+              <TodoRow todo={todo} today={today} overdue={overdue} hideDate={group === "today" && !overdue}
                 showModule={!moduleId} modules={modules} sourceLabel={source?.label} sourceIcon={source?.icon} canOpen={canOpen}
                 editing={editable} caret={caret} current={selected} actions={actions} />
             </Collapse>
@@ -280,7 +289,12 @@ export function TodoList({ todos, moduleId, day, composer }: {
                     className="flex items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                     {labels.done}<ChevronRight aria-hidden="true" className={cn("size-3.5 transition-transform duration-150 motion-reduce:transition-none", doneOpen && "rotate-90")} />
                   </button>
-                : labels[entry.group]}
+                : entry.group === "today" && !onlyToday
+                  ? <Link to="/todo" search={{ ...moduleId ? { module: moduleId } : {}, view: "today" }}
+                      className="rounded-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                      {labels.today}
+                    </Link>
+                  : labels[entry.group]}
             </h2>
           ) : (
             <p className="py-10 text-center text-sm text-muted-foreground">Nothing to do</p>

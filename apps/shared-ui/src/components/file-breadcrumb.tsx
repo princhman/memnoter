@@ -64,6 +64,7 @@ export function FileBreadcrumb() {
     search.section ? liveSection ?? search.section[search.section.length - 1]
       : search.part ? modules?.find(module => module.id === search.module)?.name || "Untitled module" : "Today"
   ) : undefined;
+  const todoSubview = isTodo && (search as { view?: string }).view === "today" ? "Today" : undefined;
   const reviewSubview = isCards ? "Cards" : isStatistics ? "Statistics" : studyTitle;
   const bankEnabled = useBankGate();
   const page = isQuestions ? "questions" : isFiles ? "files" : isReview || reviewSubview ? "review" : isTodo ? "todo" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
@@ -92,6 +93,8 @@ export function FileBreadcrumb() {
         }
         break;
       case "todo":
+        if (todoSubview) { void navigate({ to: "/todo", search: scopedModuleId ? { module: scopedModuleId } : {} }); break; }
+      // falls through
       case "review":
         if (reviewSubview) { backToReview(); break; }
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
@@ -121,13 +124,19 @@ export function FileBreadcrumb() {
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
                     onReview={reviewSubview ? backToReview : undefined}
-                    onSectionRoot={desktop || reviewSubview ? onSectionRoot : undefined}
+                    onSectionRoot={desktop || reviewSubview || todoSubview ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
                 {reviewSubview && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0">
                     <BreadcrumbPage className="min-w-0" data-tauri-drag-region="deep"><MiddleTruncate text={reviewSubview} /></BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>}
+                {todoSubview && <>
+                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbPage className="min-w-0" data-tauri-drag-region="deep">{todoSubview}</BreadcrumbPage>
                   </BreadcrumbItem>
                 </>}
                 {pdf && <>
