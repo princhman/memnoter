@@ -106,7 +106,8 @@ test("select all reaches every matching card beyond the DOM window and bulk flag
     await toast.waitFor();
     const bounds = await toast.boundingBox();
     assert.equal(bounds.x + bounds.width, page.viewportSize().width - 16);
-    assert.ok(bounds.y + bounds.height < (await actions.boundingBox()).y);
+    // Clear of the bottom bar; the selection actions sit in the top bar.
+    assert.ok(bounds.y + bounds.height < (await page.getByText("165 selected", { exact: true }).boundingBox()).y);
     assert.equal(await toast.count(), 1);
     assert.equal((await call("browse_cards", { query: { flag: 1 } })).total, 165);
 
@@ -190,8 +191,9 @@ test("Cards shows its initial sort, the full due year and newest reviews first",
     const due = row.getByText("Feb 16, 2027", { exact: true });
     await due.waitFor();
     assert.ok(await due.evaluate(cell => cell.scrollWidth <= cell.clientWidth));
+    // Clicking a row opens its details.
     await row.click();
-    await page.getByRole("button", { name: "Show card details" }).click();
+    await page.getByRole("button", { name: "Hide card details" }).waitFor();
     const history = page.getByRole("table");
     await history.getByText("Dec 19, 2026").waitFor();
     const dates = await history.locator("tbody tr td:first-child").allTextContents();

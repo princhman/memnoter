@@ -2,7 +2,7 @@ import { reviewHomeState } from "@/lib/review-resume";
 import { requestCardExport } from "@/lib/card-export";
 import { isTauri } from "@/lib/backend";
 import { useRouter } from "@tanstack/react-router";
-import { CirclePause, CirclePlay, Play, Tag, X } from "lucide-react";
+import { CirclePause, CirclePlay, Pencil, Play, Tag, X } from "lucide-react";
 import {
   useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent,
 } from "react";
@@ -86,7 +86,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
   const parsed = useMemo(() => parseCardSearch(appliedText), [appliedText]);
   const query = useMemo(() => cardBrowseQuery({ filters, sort, descending }, parsed.terms, moduleId, cardIds),
     [filters, moduleId, cardIds, sort, descending, parsed]);
-  const { snapshot, cards, ids, positions, first, end, failedWindow } = useBrowseCards(query, top, height, details ? focused : undefined);
+  const { snapshot, cards, ids, positions, failedWindow } = useBrowseCards(query, top, height, details ? focused : undefined);
   const tags = useBrowserTags(moduleId);
   const visibleColumns = useMemo(() => CARD_COLUMNS.filter(column => !columns.hidden.includes(column.id)), [columns.hidden]);
   const pending = text !== appliedText || snapshot.isPending || snapshot.isPlaceholderData;
@@ -211,6 +211,8 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
   function selectRow(index: number, event: MouseEvent, context = false) {
     scroll.current?.focus({ preventScroll: true });
     const toggle = event.metaKey || (event.ctrlKey && !context);
+    // A plain click opens the card's details beside the list.
+    if (!context && !toggle && !event.shiftKey) setDetails(true);
     select(index, !context && event.shiftKey, !context && toggle, context && selected.has(ids[index]));
   }
 
@@ -392,12 +394,27 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
     canStudy: !single || (!single.metadata.suspended && (single.metadata.buriedUntil ?? 0) <= now),
   };
   const empty = ids.length === 0 && !pending && !snapshot.isError;
+  // One card, focused or selected alone, can be opened in its note.
+  const editable = focusedCard && selected.size <= 1 ? focusedCard : undefined;
+  // Studying first, then what changes the cards, then letting go of them.
+  const actions = (selected.size > 0 || editable) && <div className="cards-selection-tools" role="group" aria-label="Selection actions">
+    {selected.size > 0 && <ToolButton label="Study" side="bottom" disabled={busy || actionsPending || !menuProps.canStudy} onClick={() => runAction("study")}><Play /></ToolButton>}
+    {editable && <ToolButton label="Edit in note" side="bottom" onClick={() => void openCard(editable.id)}><Pencil /></ToolButton>}
+    {selected.size > 0 && <>
+      <CardFlagPicker tooltip="Flag" finalFocus={scroll} value={menuProps.flag} onSelect={onFlag} disabled={busy || actionsPending} />
+      <ToolButton label="Edit tags" side="bottom" disabled={busy || actionsPending} onClick={() => runAction("tags")}><Tag /></ToolButton>
+      <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} hint={formatKeys(REVIEW_CARD_KEYS.suspend)} side="bottom" disabled={busy || actionsPending}
+        onClick={() => { runAction(menuProps.canSuspend ? "suspend" : "unsuspend"); restoreGridFocus(); }}>{menuProps.canSuspend ? <CirclePause /> : <CirclePlay />}</ToolButton>
+      <CardActionsMenu {...menuProps} tooltip="More actions" finalFocus={scroll} keys={{ ...REVIEW_CARD_KEYS, suspend: "" }} include="secondary" canSuspend={false} canEdit={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || actionsPending} />
+      <ToolButton label="Clear selection" side="bottom" onClick={() => { clearSelection(); restoreGridFocus(); }}><X /></ToolButton>
+    </>}
+  </div>;
   const closeEditor = () => { setEditing(undefined); restoreGridFocus(); };
 
   return <section className="card-browser" aria-label="Cards" aria-busy={pending || busy}>
     {(!noCards || filtered) && <CardBrowserToolbar search={search} text={text} onSearch={updateSearch}
       invalid={parsed.invalid} filters={filters} onFilters={updateFilters} tags={tags}
-      columns={columns} onColumns={updateColumns} details={details} toggleDetails={toggleDetails} canPreview={!!ids.length} />}
+      columns={columns} onColumns={updateColumns} details={details} toggleDetails={toggleDetails} canPreview={!!ids.length} actions={actions} />}
     <div className="cards-workspace">
       {snapshot.isError && <div className="cards-empty" role="status">
         <p>Cards could not be loaded</p><Button variant="secondary" size="sm" onClick={() => void snapshot.refetch()}>Try again</Button>
@@ -412,16 +429,14 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
           if (pending || !event.target || !(event.target as Element).closest("[data-card-row]")) event.preventDefault();
         }}>
           <CardGrid scroll={scroll} columns={visibleColumns} preferences={columns} ids={ids} cards={cards}
-            first={first} end={end} compact={details} selected={selected} focused={focused} sort={sort} descending={descending}
+            compact={details} selected={selected} focused={focused} sort={sort} descending={descending}
             pending={pending} now={now} onSort={updateSort} onResize={resizeColumn} onScroll={updateScroll}
             onKey={keyboard} onSelect={selectRow} onOpen={id => void openCard(id)} />
         </ContextMenuTrigger>
         <ContextMenuContent><CardActionMenuItems {...menuProps} /></ContextMenuContent>
       </ContextMenu>}
-      {details && !empty && (focusedCard ? <CardPreview key={focusedCard.id} card={focusedCard} now={now}
-        close={toggleDetails} edit={() => void openCard(focusedCard.id)} /> : <aside className="cards-preview" aria-label="Card details">
-        <div className="cards-preview-toolbar"><span /> <ToolButton label="Close card details" onClick={toggleDetails}><X /></ToolButton></div>
-        <p className="px-4 text-sm text-muted-foreground">Select a card to see its details</p>
+      {details && !empty && (focusedCard ? <CardPreview key={focusedCard.id} card={focusedCard} now={now} /> : <aside className="cards-preview" aria-label="Card details">
+        <p className="px-4 pt-3.5 text-sm text-muted-foreground">Select a card to see its details</p>
       </aside>)}
     </div>
     {!noCards && <div ref={reserveToastBottomBar} className="cards-footer">
@@ -431,15 +446,6 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
         {selected.size > 0 && <span className="cards-selected-count" aria-live="polite">{selected.size.toLocaleString()} selected</span>}
         {failedWindow && <Button size="xs" variant="secondary" onClick={() => void queryClient.refetchQueries({ queryKey: ["card-browser-rows"], type: "active" })}>Retry rows</Button>}
       </div>
-      {selected.size > 0 && <div className="cards-selection-tools" role="group" aria-label="Selection actions">
-        <Button variant="secondary" size="sm" disabled={busy || actionsPending || !menuProps.canStudy} onClick={() => runAction("study")}><Play />Study</Button>
-        <CardFlagPicker finalFocus={scroll} value={menuProps.flag} onSelect={onFlag} disabled={busy || actionsPending} />
-        <Button size="sm" variant="ghost" disabled={busy || actionsPending} onClick={() => runAction("tags")}><Tag />Tags</Button>
-        <ToolButton label={menuProps.canSuspend ? "Suspend" : "Unsuspend"} hint={formatKeys(REVIEW_CARD_KEYS.suspend)} disabled={busy || actionsPending}
-          onClick={() => { runAction(menuProps.canSuspend ? "suspend" : "unsuspend"); restoreGridFocus(); }}>{menuProps.canSuspend ? <CirclePause /> : <CirclePlay />}</ToolButton>
-        <CardActionsMenu {...menuProps} finalFocus={scroll} keys={{ ...REVIEW_CARD_KEYS, suspend: "" }} include="secondary" canSuspend={false} canUnsuspend={!!single ? false : menuProps.canUnsuspend} disabled={busy || actionsPending} />
-        <ToolButton label="Clear selection" onClick={() => { clearSelection(); restoreGridFocus(); }}><X /></ToolButton>
-      </div>}
     </div>}
     {editing?.action === "tags" && <CardTagEditor tags={tags} count={editingCount} onClose={closeEditor}
       onApply={changes => {
