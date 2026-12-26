@@ -56,7 +56,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
-    agents: isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentApproval] : [],
+    agents: isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : [],
     "import-export": cardTransfers.map(({ setting }) => setting),
     about: [copy.about],
   };
@@ -206,7 +206,7 @@ function Settings() {
           </section>
           {isTauri() && <section id="settings-section-agents" aria-labelledby="settings-nav-agents" tabIndex={-1} hidden={!showSection("agents")}>
             {searchHeading("agents")}
-            <AgentsSection visible={setting => showSetting(setting)} />
+            <AgentsSection visible={setting => showSetting(setting)} shown={showSection("agents")} />
           </section>}
           {cardTransfers.length > 0 && <section id="settings-section-import-export" aria-labelledby="settings-nav-import-export"
             tabIndex={-1} hidden={!showSection("import-export")}>

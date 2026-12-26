@@ -29,6 +29,14 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
+# Set up downloads and unpacks Node for the agent chat.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "system-proxy"] }
+sha2 = "0.10"
+tar = "0.4"
+xz2 = "0.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+ruzstd = "0.9"
+tokio = { version = "1", features = ["macros", "time"] }
 rfd = "0.15"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 
@@ -39,6 +47,8 @@ libc = "0.2"
 windows = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Com"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Library validation rejects Homebrew's liblzma in the signed app.
+xz2 = { version = "0.1", features = ["static"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
