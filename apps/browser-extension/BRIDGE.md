@@ -19,7 +19,8 @@ pastes it into the extension once. Every request carries
 The app must also:
 
 - reject a `Host` header other than `127.0.0.1:<port>` (DNS rebinding);
-- reject an `Origin` that starts with `http:` or `https:` (web pages);
+- reject an `Origin` that starts with `http:` or `https:` (web pages;
+  `chrome-extension://` and `safari-web-extension://` are allowed);
 - send no `Access-Control-Allow-*` headers. The extension has host permission
   and does not need CORS.
 

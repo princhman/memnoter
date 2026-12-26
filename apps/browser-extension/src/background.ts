@@ -235,7 +235,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.type === "bubble:reference" || message?.type === "bubble:highlight") return reply(bubbleSave(tabId, message));
     if (message?.type === "bubble:undo") return reply(bubbleUndo(tabId));
     // Fails where the browser only opens it from the toolbar.
-    if (message?.type === "bubble:change") return reply(chrome.action.openPopup().then(() => ({})));
+    if (message?.type === "bubble:change") return reply(Promise.resolve().then(() => chrome.action.openPopup()).then(() => ({})));
     return;
   }
   // Saving what the form says is for the popup only.

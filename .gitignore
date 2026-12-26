@@ -39,6 +39,9 @@ plan.md
 
 /apps/ios/Version.xcconfig
 /apps/desktop/native/*.dylib
+# Safari extension build (apps/browser-extension/scripts/build-safari.sh)
+/apps/browser-extension/dist-safari/
+/apps/desktop/safari/
 /apps/ios/MemnoterCore/.build/
 .tanstack/tmp/
 

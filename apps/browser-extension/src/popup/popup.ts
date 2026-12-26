@@ -91,8 +91,15 @@ async function createGroup() {
   }
 }
 
+// Safari grants no site, the app's address included, until the person says so;
+// without it a request to the app fails as if it weren't running.
+const ALL_SITES = { origins: ["<all_urls>"] };
+const siteAccessMissing = async () =>
+  chrome.runtime.getURL("").startsWith("safari") && !(await chrome.permissions.contains(ALL_SITES));
+
 async function connect() {
   connected = false;
+  $("allow").hidden = true;
   notice();
   updateButtons();
   const stored = await chrome.storage.local.get<{ token?: string; port?: number; moduleId?: string; groupId?: string }>(null);
@@ -112,6 +119,10 @@ async function connect() {
   } catch (error) {
     notice((error as Error).message);
     if (error instanceof BridgeError && error.code === "unauthorized") showPairing(true);
+    if (error instanceof BridgeError && error.code === "not_running" && (await siteAccessMissing())) {
+      notice("Safari hasn't let Memnoter reach the app yet. Allow access to websites, then try again.");
+      $("allow").hidden = false;
+    }
   }
   updateButtons();
 }
@@ -273,6 +284,9 @@ moduleSelect.addEventListener("change", () => {
   updateButtons();
 });
 $("retry").addEventListener("click", () => void connect());
+$("allow").addEventListener("click", async () => {
+  if (await chrome.permissions.request(ALL_SITES)) await connect();
+});
 $("settings").addEventListener("click", () => showPairing(pairing.hidden === true));
 const bubble = $<HTMLInputElement>("bubble");
 void chrome.storage.local.get<{ bubble?: boolean }>("bubble").then((stored) => (bubble.checked = !!stored.bubble));

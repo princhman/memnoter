@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:safari": "./scripts/build-safari.sh",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "test:browser": "node scripts/build.mjs && node --experimental-strip-types --test tests/e2e/*.e2e.mjs",

@@ -1,1 +1,16 @@
-{"bundle":{"macOS":{"minimumSystemVersion":"14.0","frameworks":["native/libMemnoterDrawing.dylib"]}}}
+{
+  "build": {
+    "beforeBundleCommand": "pnpm --filter memnoter-browser-extension build:safari"
+  },
+  "bundle": {
+    "macOS": {
+      "minimumSystemVersion": "14.0",
+      "frameworks": [
+        "native/libMemnoterDrawing.dylib"
+      ],
+      "files": {
+        "PlugIns/Memnoter Safari.appex": "safari/Memnoter Safari.appex"
+      }
+    }
+  }
+}

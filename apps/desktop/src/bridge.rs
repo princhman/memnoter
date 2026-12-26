@@ -524,10 +524,9 @@ mod tests {
         assert_eq!(status, 200);
         assert!(reply.contains(r#""referencesEnabled":true"#));
         assert!(!reply.to_ascii_lowercase().contains("access-control"));
-        assert_eq!(
-            send(port, "GET /v1/status", &with(("Origin", "chrome-extension://abc")), "").0,
-            200
-        );
+        for origin in ["chrome-extension://abc", "safari-web-extension://0F2A-41"] {
+            assert_eq!(send(port, "GET /v1/status", &with(("Origin", origin)), "").0, 200, "{origin}");
+        }
 
         // A rebound name, a web page, and a missing or wrong token.
         let rebound = format!("evil.test:{port}");
