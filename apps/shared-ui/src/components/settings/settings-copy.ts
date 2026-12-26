@@ -14,6 +14,8 @@ function setting(id: string, label: string, description?: string, keywords?: str
 const syncActions = "Sign in Sign out Email Send code Send new code Forgot your passphrase Turn on sync Retry Delete cloud data Delete account Delete sync account Enable PDF moves between modules Resume PDF move upgrade";
 
 export const settingsCopy = {
+  lecture: setting("lecture", "Lecture recording",
+    "Record lectures from a note and transcribe them on this computer.", "audio transcript transcription microphone speech model"),
   agentChat: setting("agent-chat", "Agent chat", "Chat with Claude Code or Codex about your notes, cards and files, using your own login. What the agent reads is sent to Anthropic or OpenAI.", "AI assistant ACP"),
   agentDefault: setting("agent-default", "Agent", undefined, "default Claude Codex"),
   agentAccount: setting("agent-account", "Account", undefined, "sign in login Claude Codex"),

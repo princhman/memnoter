@@ -41,6 +41,7 @@ import Darwin
 @MainActor @Observable final class AppStore {
     var client: CoreClient?
     var sync: SyncClient?
+    var lecture: LectureRecorder?
     var modules: [NoteModule] = []
     var savedSidebar: [SidebarItem] = []
     var sidebarItems: [SidebarItem] { SidebarLayout.items(modules: modules, saved: savedSidebar) }
@@ -101,6 +102,11 @@ import Darwin
             #endif
             let opened = try await CoreClient.open(directory)
             client = opened
+            let recorder = LectureRecorder(root: directory.appendingPathComponent("lecture-recording", isDirectory: true),
+                                           host: .device(client: opened, directory: directory))
+            lecture = recorder
+            // Files a recording cut off by the app being killed.
+            Task { await recorder.recover() }
             await refresh()
             if !questionBankDevelopment, let client {
                 let keychain = uiTesting ? SyncKeychain(service: "com.memnoter.uitests.\(directory.lastPathComponent)") : SyncKeychain()

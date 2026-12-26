@@ -22,6 +22,8 @@ mod sync_credentials;
 mod development_data;
 #[cfg(target_os = "macos")]
 mod drawing;
+#[cfg(desktop)]
+mod recording;
 #[derive(Default)]
 struct ExitGate(AtomicBool);
 #[tauri::command]
@@ -42,6 +44,8 @@ fn confirm_restart(window: tauri::WebviewWindow) -> Result<(), String> {
     let app = window.app_handle();
     app.state::<ExitGate>().0.store(true, Ordering::SeqCst);
     app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+    #[cfg(desktop)]
+    recording::shutdown(app);
     app.state::<agents::Agents>().stop_all();
     app.restart();
 }
@@ -154,6 +158,10 @@ pub fn run() {
                     api.prevent_close();
                     #[cfg(target_os = "macos")]
                     drawing::close(window.app_handle(), Some(window.label()));
+                    #[cfg(any(windows, target_os = "linux"))]
+                    if recording::on_close(window) {
+                        return;
+                    }
                     windows::close_requested(window);
                 }
             }
@@ -203,6 +211,8 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(3600));
                 }
             });
+            #[cfg(desktop)]
+            recording::start(app.handle(), core.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -212,6 +222,36 @@ pub fn run() {
             drawing::drawing_committed,
             #[cfg(target_os = "macos")]
             menu::set_editor_history,
+            #[cfg(desktop)]
+            recording::recording_status,
+            #[cfg(desktop)]
+            recording::recording_configure,
+            #[cfg(desktop)]
+            recording::recording_download,
+            #[cfg(desktop)]
+            recording::recording_cancel_download,
+            #[cfg(desktop)]
+            recording::recording_delete_model,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_wav,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_seconds,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_close_asked,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::recording_stop_and_close,
+            #[cfg(desktop)]
+            recording::recording_start,
+            #[cfg(desktop)]
+            recording::recording_stop,
+            #[cfg(desktop)]
+            recording::recording_cut,
+            #[cfg(desktop)]
+            recording::recording_take_saved,
+            #[cfg(desktop)]
+            recording::recording_progress,
+            #[cfg(desktop)]
+            recording::recording_retry,
             windows::open_window,
             windows::show_main_settings,
             windows::request_desktop_file,
@@ -278,6 +318,8 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<std::sync::Arc<memnoter_latex::Compiler>>().shutdown();
+                #[cfg(desktop)]
+                recording::shutdown(app);
                 app.state::<agents::Agents>().stop_all();
             }
             #[cfg(target_os = "macos")]

@@ -116,3 +116,33 @@ test("pasting a saved block image leaves an empty paragraph with the caret below
   }));
   assert.deepEqual(result, { blocks: ["image", "paragraph"], caretParent: "paragraph", caretOffset: 0, empty: true });
 });
+
+test("a recording copied in Files pastes as its player, and as its name in code", async () => {
+  await page.evaluate(async () => {
+    const { copyRecording } = await import("/src/lib/lecture.ts");
+    const button = document.createElement("button");
+    button.id = "copy-recording";
+    button.textContent = "Copy";
+    button.style.cssText = "position:fixed;top:0;right:0;z-index:999";
+    button.onclick = () => copyRecording({ id: "3f6c1a52-0000-4000-8000-000000000001", name: "Lecture 23 Dec, 10:15" });
+    document.body.append(button);
+    window.copied = {};
+    const setData = DataTransfer.prototype.setData;
+    DataTransfer.prototype.setData = function (type, value) { window.copied[type] = value; setData.call(this, type, value); };
+    window.restoreSetData = () => { DataTransfer.prototype.setData = setData; button.remove(); };
+  });
+  await page.click("#copy-recording");
+  const copied = await page.evaluate(() => { window.restoreSetData(); return window.copied; });
+  assert.equal(copied["text/plain"], "Lecture 23 Dec, 10:15");
+  const paragraph = () => page.evaluate(() => editor.getJSON().content[0]);
+  await page.evaluate(() => editor.chain().setContent("<p>Before</p>").focus("end").run());
+  await paste(copied);
+  const pasted = await paragraph();
+  assert.deepEqual(pasted.content.map(node => [node.type, node.text ?? node.attrs.src]), [
+    ["text", "Before"], ["inlineImage", "memnoter-recording:3f6c1a52-0000-4000-8000-000000000001"], ["text", "⁣"],
+  ]);
+  assert.equal(pasted.content[1].attrs.alt, "memnoter-audio:mp4:Lecture 23 Dec, 10:15");
+  await page.evaluate(() => editor.chain().setContent("<pre><code>x </code></pre>").focus("end").run());
+  await paste(copied);
+  assert.deepEqual((await paragraph()).content, [{ type: "text", text: "x Lecture 23 Dec, 10:15" }]);
+});

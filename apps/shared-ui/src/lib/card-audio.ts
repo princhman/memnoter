@@ -70,6 +70,14 @@ export function audioLabel(alt: unknown) {
   return { mime: "audio/" + match[1], name: match[2] || "Audio" };
 }
 
+// A recording pasted into a note names its document in `src` and has no
+// `fileId`: released apps back such a note up instead of skipping it over a
+// file they cannot find.
+const RECORDING_SRC = "memnoter-recording:";
+export const recordingSrc = (documentId: string) => RECORDING_SRC + documentId;
+export const recordingId = (src: unknown) =>
+  typeof src === "string" && src.startsWith(RECORDING_SRC) ? src.slice(RECORDING_SRC.length) : undefined;
+
 // Keep existing node types and attributes so an older editor preserves the asset.
 export function audioInline(fileId: string | undefined, name: string, mime: string, backOnly = false): JSONContent[] {
   const alt = `${ALT_PREFIX}${mime.slice(6)}:${name}`;

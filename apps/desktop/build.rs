@@ -65,6 +65,7 @@ fn main() {
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.vladyslavnalyvaiko.memnoter.dev</string>
 <key>CFBundleName</key><string>Memnoter Dev</string>
+<key>NSMicrophoneUsageDescription</key><string>Memnoter records lectures and audio clips when you ask it to.</string>
 </dict></plist>
 "#,
             )

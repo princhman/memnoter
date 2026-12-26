@@ -15,6 +15,8 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
+import LectureSection from "@/components/settings/lecture-section";
+import { canRecordLectures } from "@/lib/lecture";
 import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
 import { IS_MAC } from "@/lib/platform";
 import { toast } from "sonner";
@@ -54,7 +56,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
-    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
+    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : []), ...(canRecordLectures() ? [copy.lecture] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     agents: isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : [],
     "import-export": cardTransfers.map(({ setting }) => setting),
@@ -198,6 +200,7 @@ function Settings() {
             {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
               {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
+              {canRecordLectures() && showSetting(settingsCopy.lecture) && <LectureSection />}
             </div>}
           </section>
           <section id="settings-section-review" aria-labelledby="settings-nav-review" tabIndex={-1} hidden={!showSection("review")}>
