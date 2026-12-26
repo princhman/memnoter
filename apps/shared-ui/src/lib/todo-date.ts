@@ -10,10 +10,13 @@ const months = ["january", "february", "march", "april", "may", "june", "july", 
 const alternatives = (names: string[]) => names.map(name => name.length === 3 ? name : `(?:${name}|${name.slice(0, 3)})`).join("|");
 const weekday = alternatives(weekdays);
 const month = alternatives(months);
-const dateSuffix = new RegExp(
-  `(?:^|\\s)((?:(by|on|due)\\s+)?(today|tod|tonight|tomorrow|tmrw|tmr|next week|(?:next\\s+)?(?:${weekday})|in\\s+\\d+\\s+(?:days?|weeks?)|(?:in\\s+)?\\d+[dw]|\\d{1,2}\\s+(?:${month})|(?:${month})\\s+\\d{1,2}|\\d{1,2}/\\d{1,2}|\\d{4}-\\d{2}-\\d{2}))$`,
-  "i",
-);
+const datePhrase = `((?:(by|on|due)\\s+)?(today|tod|tonight|tomorrow|tmrw|tmr|next week|(?:next\\s+)?(?:${weekday})|in\\s+\\d+\\s+(?:days?|weeks?)|(?:in\\s+)?\\d+[dw]|\\d{1,2}\\s+(?:${month})|(?:${month})\\s+\\d{1,2}|\\d{1,2}/\\d{1,2}|\\d{4}-\\d{2}-\\d{2}))`;
+const dateSuffix = new RegExp(`(?:^|\\s)${datePhrase}$`, "i");
+// The same phrases inside the text, followed by more words.
+const dateInside = new RegExp(`(?:^|\\s)${datePhrase}(?=\\s)`, "gi");
+// Short words that are usually just words ("sat on it", "tod"), unless "by", "on"
+// or "due" says they are a date.
+const ambiguousInside = new RegExp(`^(?:tod|${weekdays.map(day => day.slice(0, 3)).join("|")})$`, "i");
 
 function calendarDate(year: number, month: number, day: number) {
   const date = new Date(0);
@@ -72,24 +75,39 @@ function resolveDate(phrase: string, now: Date): Date | null {
   return null;
 }
 
+function readPhrase(prefix: string | undefined, phrase: string, now: Date) {
+  const duration = /^(in\s+)?\d+([dw])$/i.exec(phrase);
+  if (duration && (!/[dw]/.test(duration[2]) || (!duration[1] && prefix !== "by"))) return null;
+  if (!prefix && /^[A-Z]{3}$/.test(phrase) && weekdays.some(day => day.slice(0, 3) === phrase.toLowerCase())) return null;
+  const date = resolveDate(phrase, now);
+  if (!date || !Number.isFinite(date.getTime()) || date.getFullYear() > 9999) return null;
+  return dateKey(date);
+}
+
+// A date phrase at the end of the text, or else the last one inside it.
 export function parseTrailingDate(
   text: string,
   now: Date,
 ): { start: number; end: number; dueOn: string; title: string } | null {
   const trimmedEnd = text.trimEnd();
   const match = dateSuffix.exec(trimmedEnd);
-  if (!match) return null;
-  const start = trimmedEnd.length - match[1].length;
-  const title = text.slice(0, start).trim();
-  if (!title) return null;
-  const prefix = match[2]?.toLowerCase();
-  const phrase = match[3];
-  const duration = /^(in\s+)?\d+([dw])$/i.exec(phrase);
-  if (duration && (!/[dw]/.test(duration[2]) || (!duration[1] && prefix !== "by"))) return null;
-  if (!prefix && /^[A-Z]{3}$/.test(phrase) && weekdays.some(day => day.slice(0, 3) === phrase.toLowerCase())) return null;
-  const date = resolveDate(phrase, now);
-  if (!date || !Number.isFinite(date.getTime()) || date.getFullYear() > 9999) return null;
-  return { start, end: trimmedEnd.length, dueOn: dateKey(date), title };
+  if (match) {
+    const start = trimmedEnd.length - match[1].length;
+    const title = text.slice(0, start).trim();
+    const dueOn = title ? readPhrase(match[2]?.toLowerCase(), match[3], now) : null;
+    if (dueOn) return { start, end: trimmedEnd.length, dueOn, title };
+  }
+  const inside = Array.from(trimmedEnd.matchAll(dateInside)).reverse();
+  for (const found of inside) {
+    const prefix = found[2]?.toLowerCase();
+    if (!prefix && ambiguousInside.test(found[3])) continue;
+    const end = found.index + found[0].length;
+    const start = end - found[1].length;
+    const title = `${text.slice(0, start)} ${text.slice(end)}`.replace(/\s+/g, " ").trim();
+    const dueOn = title ? readPhrase(prefix, found[3], now) : null;
+    if (dueOn) return { start, end, dueOn, title };
+  }
+  return null;
 }
 
 const displayDate = (dueOn: string) => calendarDate(...dueOn.split("-").map(Number) as [number, number, number]);
