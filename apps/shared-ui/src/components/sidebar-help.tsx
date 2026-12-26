@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Bug, CircleQuestionMark, Download, Keyboard, LifeBuoy, Mail, Sparkles } from "lucide-react";
+import { Bug, CircleQuestionMark, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
@@ -79,7 +79,7 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
           <Keyboard /> Keyboard shortcuts <Kbd className="ml-auto" aria-hidden="true">?</Kbd>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/support")}>
-          <LifeBuoy /> Help and support
+          <MessageCircleQuestionMark /> Help and support
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openExternalLink(version ? `${changelog}#v${version}` : changelog)}>
           <Sparkles /> What's new
