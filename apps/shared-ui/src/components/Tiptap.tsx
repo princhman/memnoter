@@ -108,6 +108,15 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
       editor.view.dom.blur();
     }
   }, [editor, host.isNative]);
+  // Closing, TipTap redraws the outgoing note without its node views before it
+  // destroys it. Hidden, that redraw costs no layout of the whole document.
+  // Declared after the view is saved, which needs the note laid out.
+  useLayoutEffect(() => {
+    const note = element.current;
+    if (!note) return;
+    note.style.display = "";
+    return () => { note.style.display = "none"; };
+  }, []);
   useSearchIndexing(editor, moduleId, isSuccess && !newerVersion);
 
   useCardSync(editor, moduleId, isSuccess && !newerVersion);
