@@ -13,7 +13,7 @@ test.before(async () => {
     name: 'presentation-safety-host', enforce: 'pre',
     transform(code, id) {
       if (!id.endsWith('/presentation-editor/index.tsx')) return;
-      const entry = 'export default function PresentationEditor(props: Props) {';
+      const entry = 'export default function PresentationEditor(props: DocumentViewerProps) {';
       const session = '<PresentationSession key={props.doc.id} {...props} />';
       const host = 'const host = useRef';
       for (const anchor of [entry, session, host]) {
