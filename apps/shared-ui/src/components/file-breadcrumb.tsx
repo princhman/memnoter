@@ -93,9 +93,8 @@ export function FileBreadcrumb() {
         }
         break;
       case "todo":
-        if (todoSubview) { void navigate({ to: "/todo", search: scopedModuleId ? { module: scopedModuleId } : {} }); break; }
-      // falls through
       case "review":
+        if (todoSubview) { void navigate({ to: "/todo", search: scopedModuleId ? { module: scopedModuleId } : {} }); break; }
         if (reviewSubview) { backToReview(); break; }
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
