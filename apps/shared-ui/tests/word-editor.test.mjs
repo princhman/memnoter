@@ -386,7 +386,7 @@ test('Word lifecycle preserves drafts and composition during saves and navigatio
         await page.locator('.layout-page').getByText('Retained draft Original paragraph', { exact: true }).waitFor();
         await page.evaluate(async () => {
           window.lifecycle.fail = false;
-          await (await import('/src/lib/word-document-session.ts')).retryWordDocumentSaves();
+          await (await import('/src/lib/document-session.ts')).retryDocumentSaves();
         });
         assert.match(await xml(page), /Retained draft Original paragraph/);
       } finally { await page.close(); }
@@ -432,7 +432,7 @@ test('Word lifecycle preserves drafts and composition during saves and navigatio
         await page.locator('.layout-page').getByText('Original paragraph', { exact: true }).last().click();
         await page.waitForFunction(() => document.querySelector('.word-editor [contenteditable=true]')?.contains(document.activeElement));
         await page.keyboard.press('Home'); await page.keyboard.type('After remote ');
-        await page.evaluate(async () => { await (await import('/src/lib/word-document-session.ts')).retryWordDocumentSaves(); });
+        await page.evaluate(async () => { await (await import('/src/lib/document-session.ts')).retryDocumentSaves(); });
         assert.match(await xml(page), /After remote Original paragraph/);
       } finally { await page.close(); }
     });
@@ -449,7 +449,7 @@ test('Word lifecycle preserves drafts and composition during saves and navigatio
         if (action === 'leave') await page.getByRole('button', { name: 'Files', exact: true }).first().click();
         else await page.evaluate(async action => {
           if (action === 'quit') await (await import('/src/lib/write-lifecycle.ts')).exclusiveWrite(async () => {}, { kind: 'close' });
-          else await (await import('/src/lib/word-document-session.ts')).retryWordDocumentSaves();
+          else await (await import('/src/lib/document-session.ts')).retryDocumentSaves();
         }, action);
         await page.waitForFunction(() => window.lifecycle.saves > 0);
         assert.match(await xml(page), /日本Original paragraph/);

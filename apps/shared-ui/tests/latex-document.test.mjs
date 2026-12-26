@@ -293,7 +293,7 @@ test('typing through own saves survives every document-list receipt before, duri
       if(stage==='after-ack')await flush(); // A read that captured old bytes may complete after our next save.
       await page.evaluate(()=>{window.holdReceiptReads=false;for(const release of receiptReads)release();if(latexApp.holdSaves){latexApp.holdSaves=false;releaseLatexSave();}});
       if(stage==='in-flight')await page.evaluate(()=>pendingReceiptSave);
-      await page.evaluate(async()=>{const {openWordDocument}=await import('/src/lib/word-document-session.ts');await openWordDocument(latexApp.records[0]).loading;});
+      await page.evaluate(async()=>{const {openDocumentSession}=await import('/src/lib/document-session.ts');await openDocumentSession(latexApp.records[0]).loading;});
       await type(`[${stage}/${receipt}/after-read]`);
       await flush();
       const stored=await JSZip.loadAsync(await page.evaluate(()=>JSON.parse(localStorage.getItem('latex-app')).content['latex-0']),{base64:true});
@@ -338,7 +338,7 @@ test('a delayed read of a deleted project cannot replace the recovered LaTeX dra
     await page.evaluate(async()=>{const {flushAll}=await import('/src/lib/write-lifecycle.ts');await flushAll();});
     const {text:initial,head}=await sourceState(page);
     await page.evaluate(async()=>{
-      const {openWordDocument}=await import('/src/lib/word-document-session.ts');window.recoveringSession=openWordDocument(latexApp.records[0]);
+      const {openDocumentSession}=await import('/src/lib/document-session.ts');window.recoveringSession=openDocumentSession(latexApp.records[0]);
       const invoke=window.__TAURI_INTERNALS__.invoke;let holdRead=true;
       window.__TAURI_INTERNALS__.invoke=async(command,args,...rest)=>{
         // Query delivery can lag behind recovery. Keep the old host mounted
@@ -401,9 +401,9 @@ test('a clean remote revision retires the old editable view before its replaceme
     await page.evaluate(async zipUrl => {
       const {default:JSZip} = await import(zipUrl), load = JSZip.loadAsync;
       JSZip.loadAsync = async (...args) => { const archive = await load(...args); await new Promise(resolve => {window.releaseRemoteZip = resolve;}); return archive; };
-      const {openWordDocument} = await import('/src/lib/word-document-session.ts');
+      const {openDocumentSession} = await import('/src/lib/document-session.ts');
       const record = window.latexApp.records[0]; record.contentId = 'remote';
-      window.remoteRefresh = openWordDocument(record).refresh({...record});
+      window.remoteRefresh = openDocumentSession(record).refresh({...record});
     }, zipModules[0]);
     await page.waitForFunction(() => typeof window.releaseRemoteZip === 'function');
     assert.equal(await page.locator('.cm-content[contenteditable=true]').count(), 0);

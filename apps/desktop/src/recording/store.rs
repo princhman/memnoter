@@ -248,11 +248,7 @@ fn decode(path: &Path, dir: &Path) -> Result<Vec<u8>, String> {
     super::codec::decode(path)
 }
 
-#[cfg(target_os = "macos")]
-fn encode(dir: &Path) -> Result<Vec<u8>, String> {
-    let pcm = captured(dir)?;
-    let wav = dir.join("audio.wav");
-    let size = pcm.len() as u32;
+pub(super) fn wav_header(size: u32) -> Vec<u8> {
     let mut header = Vec::with_capacity(44);
     header.extend_from_slice(b"RIFF");
     header.extend_from_slice(&(36 + size).to_le_bytes());
@@ -262,6 +258,14 @@ fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     }
     header.extend_from_slice(b"data");
     header.extend_from_slice(&size.to_le_bytes());
+    header
+}
+
+#[cfg(target_os = "macos")]
+fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+    let pcm = captured(dir)?;
+    let wav = dir.join("audio.wav");
+    let header = wav_header(pcm.len() as u32);
     let written = File::create(&wav).and_then(|mut file| {
         file.write_all(&header)?;
         file.write_all(&pcm)
@@ -632,13 +636,13 @@ pub fn add_missing_voices(core: &Core, root: &Path, turns: &mut Diarize) -> Resu
         }
         skip.push(next.audio.content_id);
     };
-    let before = serde_json::to_vec(&tried).map_err(text)?;
-    // Marked first, so that audio which crashes the model is not tried again.
-    tried.push(next.audio.content_id.clone());
-    write_json(&marks, &tried)?;
     let dir = work_dir(root).join(uuid::Uuid::new_v4().to_string());
     let result = (|| -> Result<bool, String> {
         let pcm = samples(&decode(&next.audio.path, &dir)?);
+        let before = serde_json::to_vec(&tried).map_err(text)?;
+        // Marked first, so that audio which crashes the model is not tried again.
+        tried.push(next.audio.content_id.clone());
+        write_json(&marks, &tried)?;
         let Some(turns) = guarded(&marks, before, || turns(&pcm))? else { return Ok(false) };
         let mut transcript = next.transcript;
         let length = (pcm.len() * 1000 / RATE) as i64;
@@ -1111,6 +1115,12 @@ mod tests {
         let words = || transcript().lines.iter().map(|line| (line.t, line.text.clone())).collect::<Vec<_>>();
         let before = words();
         let turns = vec![Turn { t: 0, end: 19_000, speaker: 3 }, Turn { t: 25_000, end: 35_000, speaker: 5 }, Turn { t: 40_000, end: 60_000, speaker: 3 }];
+
+        let scratch = work_dir(&root);
+        fs::remove_dir_all(&scratch).ok();
+        fs::write(&scratch, b"").unwrap();
+        assert!(add_missing_voices(&core, &root, &mut |_| panic!("decode failed")).is_err());
+        fs::remove_file(&scratch).unwrap();
 
         // Giving way to other work leaves it to be tried again.
         assert!(!add_missing_voices(&core, &root, &mut |_| Ok(None)).unwrap());

@@ -1,3 +1,4 @@
+import type { DocumentViewerProps } from "@/lib/file-viewer";
 import { ArrowLeft, FolderOpen, Pencil, Search } from "lucide-react";
 import type { Transaction } from "@tiptap/pm/state";
 import { getSchema, type Editor, type JSONContent } from "@tiptap/core";
@@ -5,13 +6,12 @@ import { prosemirrorJSONToYDoc } from "@tiptap/y-tiptap";
 import { Doc } from "yjs";
 import { useNavigate } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { DesktopNoteEditor, useNoteEditor } from "@/components/Tiptap";
 import { FindBar } from "@/components/find-bar";
 import { ProjectName } from "@/components/latex-editor/project-name";
 import { PDF_TOOLBAR_ID } from "@/components/pdf-header-actions";
-import type { PdfViewer } from "@/components/pdf-viewer";
 import { FilesContext } from "@/components/saved-image";
 import { createTocStore } from "@/components/table-of-contents";
 import { ToolButton } from "@/components/ui/tool-button";
@@ -29,11 +29,11 @@ import { IMAGE_TYPES } from "@/lib/editor-schema/images";
 import { jsonToMarkdown } from "@/lib/markdown-export";
 import { markdownToJSON } from "@/lib/markdown-paste";
 import { queryClient } from "@/lib/query-client";
-import { openWordDocument } from "@/lib/word-document-session";
+import { openDocumentSession } from "@/lib/document-session";
 import { noteInsertCommands } from "@/components/note-shortcuts";
 import "./markdown-document.css";
 
-type Session = ReturnType<typeof openWordDocument>;
+type Session = ReturnType<typeof openDocumentSession>;
 type Model = ReturnType<typeof openMarkdown>;
 const format = { file: true };
 const noAssetPath = () => "";
@@ -53,20 +53,25 @@ function openMarkdown(bytes: Uint8Array, revision: number, session: Session) {
   const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
   const lineEnding = source.includes("\r\n") ? "\r\n" : "\n";
+  const leading = source.slice(bom.length).match(/^(?:[ \t]*\r?\n)+(?=[^\s]|[ \t]+\S)/)?.[0] ?? "";
   const ending = source.match(/(?:\r?\n)+$/)?.[0] ?? "";
   // Reuse a block's own text while it still says the same thing. The id is on
   // the node, so equal-looking blocks can't swap text when one is deleted.
   // The prefix keeps a block pasted from another file from matching here.
   const prefix = crypto.randomUUID();
-  const originalBlocks = new Map<string, { key: string; source: string }>();
+  const originalBlocks = new Map<string, {
+    key: string; source: string; type?: string; previousId?: string; separator?: string;
+  }>();
+  let previousId: string | undefined;
   const json = markdownToJSON(source.slice(bom.length), undefined, {
     ...format,
-    onSourceBlock(node, original) {
+    onSourceBlock(node, original, separator) {
       const normalized = schema.nodeFromJSON(node).toJSON();
       const key = jsonToMarkdown({ type: "doc", content: [normalized] }, noAssetPath, format);
       const id = `${prefix}:${originalBlocks.size}`;
       node.attrs = { ...node.attrs, sourceBlock: id };
-      originalBlocks.set(id, { key, source: original });
+      originalBlocks.set(id, { key, source: original, type: node.type, previousId, separator });
+      previousId = id;
     },
   });
   const initial = schema.nodeFromJSON(json);
@@ -116,8 +121,18 @@ function openMarkdown(bytes: Uint8Array, revision: number, session: Session) {
         const block = originalBlocks.get(String(node.attrs?.sourceBlock));
         return block?.key === markdown ? block.source : undefined;
       },
+      separatorForBlocks(previous, next) {
+        const block = originalBlocks.get(String(next.attrs?.sourceBlock));
+        if (!block?.previousId || block.previousId !== previous.attrs?.sourceBlock) return undefined;
+        // A single newline may merge blocks if an edit changed their type.
+        if (block.separator === "\n" && (
+          originalBlocks.get(block.previousId)?.type !== previous.type ||
+          block.type !== next.type
+        )) return undefined;
+        return block.separator;
+      },
     });
-    return new TextEncoder().encode(bom + result.replace(/\r?\n/g, lineEnding) + ending).buffer as ArrayBuffer;
+    return new TextEncoder().encode(bom + leading + result.replace(/\r?\n/g, lineEnding) + ending).buffer as ArrayBuffer;
   };
   return {
     bytes, revision, yDoc, save,
@@ -222,10 +237,10 @@ function MarkdownEditor({ model, editable, root, path, fullscreen, id, onEditor 
   </FilesContext.Provider>;
 }
 
-export function MarkdownDocument({ doc, leading, trailing, fullscreen = false }: ComponentProps<typeof PdfViewer>) {
+export function MarkdownDocument({ doc, leading, trailing, fullscreen = false }: DocumentViewerProps) {
   const navigate = useNavigate();
   const root = useRef<HTMLDivElement>(null);
-  const [session] = useState(() => openWordDocument(doc));
+  const [session] = useState(() => openDocumentSession(doc));
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [model, setModel] = useState<Model>();
   const [editor, setEditor] = useState<Editor | null>(null);

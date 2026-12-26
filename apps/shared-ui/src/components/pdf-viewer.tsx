@@ -1,3 +1,5 @@
+import type { DocumentViewerProps } from "@/lib/file-viewer";
+import { clampZoom, pinchRenderers, usePdfZoom } from "./use-pdf-zoom";
 import { DocumentZoom } from "./document-zoom";
 import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
 import { PDF_CANVAS_MARGIN, PdfCanvasLayer, writingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
@@ -32,13 +34,12 @@ import "pdfjs-dist/web/pdf_viewer.css";
 import { Pen, Eraser, Type, Hand, Undo2, Redo2, SquareDashedMousePointer, Highlighter, MessageSquare, Quote, ChevronDown, X } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { setDocumentPageCount, type DocumentRecord } from "@/lib/documents";
+import { setDocumentPageCount } from "@/lib/documents";
 import { capabilities, isNativeHost, listen, postNativeEvent } from "@/lib/backend";
 import { parsePage, readPdfView, writePdfView, visiblePages } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
 import { pdfPageRequest } from "@/lib/pdf-pane";
-import type { PdfPaneOrigin } from "@/lib/pdf-destinations";
 import { setNativeEditorHistory } from "@/lib/native-history";
 import { registerCommand } from "@/lib/commands";
 import { ToolButton } from "./ui/tool-button";
@@ -69,14 +70,11 @@ const pdfShortcutFields = 'input, textarea, select, [contenteditable]:not([conte
 function pdfShortcutOverlayOpen() {
   return Array.from(document.querySelectorAll(pdfShortcutOverlays)).some(element => element.getClientRects().length > 0);
 }
-type ZoomAnchor = { page: number; x: number; y: number; clientX: number; clientY: number };
 const minimumPdfZoom = (viewportWidth: number, pageWidth: number) => IS_IOS && !IS_IPAD ? 0.25
   : Math.max(0.25, Math.min(3, viewportWidth / (pageWidth + 2 * writingMargin(pageWidth))));
-const clampZoom = (value: number, minimum: number) => Math.max(minimum, Math.min(3, Math.round(value * 1e6) / 1e6));
 type PageText = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 type Size = { width: number; height: number };
 
-const pinchRenderers = new WeakMap<HTMLCanvasElement, (scale: number) => void>();
 
 // Memoized: scrolling re-renders the viewer, but a page only redraws when it
 // arrives, the zoom changes, or it enters or leaves the render window.
@@ -223,7 +221,7 @@ function PdfToolGroup({ children, divided = false }: { children: ReactNode; divi
 const sameList = (a: number[], b: number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
 /** With `nativeTools`, the host draws the reader's tools (pdfReaderControls). */
-export function PdfViewer({ doc, fullscreen = false, filesPreview = false, notePane = false, quoteInNote: showQuoteNavigation, leading, trailing, initialPage, paneModuleId, originPane, nativeTools = false, worksheetReference = false }: { doc: DocumentRecord; fullscreen?: boolean; filesPreview?: boolean; notePane?: boolean; quoteInNote?: boolean; leading?: ReactNode; trailing?: ReactNode; initialPage?: number; paneModuleId?: string; originPane?: PdfPaneOrigin; nativeTools?: boolean; worksheetReference?: boolean }) {
+export function PdfViewer({ doc, fullscreen = false, filesPreview = false, notePane = false, quoteInNote: showQuoteNavigation, leading, trailing, initialPage, paneModuleId, originPane, nativeTools = false, worksheetReference = false }: DocumentViewerProps) {
   const moduleId = doc.moduleId;
   const quoteModuleId = paneModuleId ?? moduleId;
   const questionsEnabled = useBankGate();
@@ -246,8 +244,6 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const annotations = usePdfAnnotations(doc.id);
   const [canvasTool, setCanvasTool] = useState<PdfCanvasTool>("read");
   const showAnnotationSaving = !IS_IPAD && annotations.saving && canvasTool !== "text";
-  const ipadDrawing = useRef(false);
-  ipadDrawing.current = IS_IPAD && (canvasTool === "pen" || canvasTool === "eraser");
   const [inkColor, setInkColor] = useState(COLORS[0].value);
   const [inkWidth, setInkWidth] = useState(2.5);
   type CanvasEdit = { id: string; input: PdfCanvasMarkInput; kind: "create" | "remove" }
@@ -343,12 +339,11 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     if (!quoteModuleId || cropBusy.current || pendingPdfQuote.state) return;
     cropBusy.current = true; setCropping(true); setQuoteError(""); setSelecting(false);
     try {
-      const blob = await cropPdfCanvas(canvas, region);
+      const { blob, pixelSize } = await cropPdfCanvas(canvas, region);
       if (questionCropping && bankEnabled) {
-        const header = new DataView(await blob.arrayBuffer());
         if (!mounted.current || documentIdentity.current !== doc.id) return;
         setQuestionDraft({ blob, url: URL.createObjectURL(blob), sourcePdfFileId: doc.id, pageIndex: page - 1,
-          rect: [region.x, region.y, region.width, region.height], rotation: ((rotation % 360 + 360) % 360) as CropDraft["rotation"], pixelSize: [header.getUint32(16), header.getUint32(20)] });
+          rect: [region.x, region.y, region.width, region.height], rotation: ((rotation % 360 + 360) % 360) as CropDraft["rotation"], pixelSize });
         setQuestionCropping(false); return;
       }
       if (!mounted.current || documentIdentity.current !== doc.id) return;
@@ -364,19 +359,10 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const followPane = useRef(IS_IPAD && nativeTools && (!fullscreen || filesPreview) && !saved.hasZoom);
   const [visibleWidth, setVisibleWidth] = useState(0);
   const [minimumZoom, setMinimumZoom] = useState(0.25);
-  const zoomFloor = useRef(minimumZoom);
-  zoomFloor.current = minimumZoom;
-  const [pinching, setPinching] = useState(false);
-  const zoomValue = useRef(zoom);
-  zoomValue.current = zoom;
   // Set while a narrower pane shows the page smaller than the saved zoom. That
   // zoom stays saved for its own pane, until another one is picked here.
   const fitting = useRef(false);
   const content = useRef<HTMLDivElement>(null);
-  const previewPages = useRef<{ element: HTMLElement; gapOffset: number }[]>([]);
-  const pinchActive = useRef(false);
-  const zoomAnchor = useRef<ZoomAnchor | null>(null);
-  const finishPinch = useRef<(() => number) | null>(null);
   const [current, setCurrent] = useState(saved.page);
   const [input, setInput] = useState(String(saved.page));
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -601,244 +587,14 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     if (!pdf || !restored.current || current !== shownPage.current) return;
     saveView();
   }, [doc.id, current, zoom, pdf]);
-  function anchorAt(clientX?: number, clientY?: number): ZoomAnchor | null {
-    const element = container.current;
-    if (!element || !content.current) return null;
-    const viewport = element.getBoundingClientRect();
-    const x = clientX ?? viewport.left + element.clientWidth / 2;
-    const y = clientY ?? viewport.top + element.clientHeight / 2;
-    const pageElements = Array.from(content.current.children);
-    const page = pageElements.findIndex(element => element.getBoundingClientRect().bottom >= y);
-    const index = page < 0 ? pageElements.length - 1 : page;
-    const bounds = pageElements[index]?.getBoundingClientRect();
-    return bounds ? { page: index, x: (x - bounds.left) / bounds.width, y: (y - bounds.top) / bounds.height, clientX: x, clientY: y } : null;
-  }
-  function clearPreview() {
-    for (const { element } of previewPages.current) { element.style.transform = ""; element.style.transformOrigin = ""; element.style.willChange = ""; }
-    previewPages.current = [];
-    if (content.current) {
-      content.current.style.pointerEvents = "";
-      content.current.style.overflow = "";
-    }
-  }
-  function restoreZoomAnchor(anchor: ZoomAnchor | null) {
-    const element = container.current;
-    const page = anchor && content.current?.children[anchor.page];
-    if (element && anchor && page) {
-      const bounds = page.getBoundingClientRect();
-      element.scrollLeft += bounds.left + bounds.width * anchor.x - anchor.clientX;
-      element.scrollTop += bounds.top + bounds.height * anchor.y - anchor.clientY;
-      measure();
-    }
-  }
-  useLayoutEffect(() => {
-    clearPreview();
-    restoreZoomAnchor(zoomAnchor.current);
-    zoomAnchor.current = null;
-  }, [zoom]);
-  function changeZoom(next: number) {
-    const value = clampZoom(next, zoomFloor.current);
-    if (value === zoomValue.current) return;
-    followPane.current = fitting.current = false;
-    clearPreview();
-    zoomAnchor.current = anchorAt();
-    setZoom(value);
-  }
-  // Wheel pinch is Chromium's desktop trackpad protocol; WebKit also emits
-  // gesture events. Only this viewport cancels browser zoom, never ordinary scroll.
-  const captureAnchor = useRef(anchorAt);
-  captureAnchor.current = anchorAt;
-  useEffect(() => {
-    const element = container.current;
-    const grid = content.current;
-    if (!element || !grid) return;
-    const viewportHeight = () => element.clientHeight;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let previewFrame = 0;
-    let preview = zoomValue.current;
-    let anchor: ZoomAnchor | null = null;
-    let native = false;
-    let nativeBase = preview;
-    let ignoreWheelUntil = 0;
-    let ignoreNativeUntil = 0;
-    let suppressNativeGesture = false;
-    let panX = 0, panY = 0;
-    let touch: { ids: [number, number]; distance: number; base: number; x: number; y: number } | null = null;
-    let touchBlocked = false;
-    let releaseTouchTargets: (() => void)[] = [];
-    const clearTouchTargets = () => { releaseTouchTargets.forEach(release => release()); releaseTouchTargets = []; };
-    function finish() {
-      if (native) { native = false; ignoreWheelUntil = performance.now() + 250; }
-      if (!anchor) return zoomValue.current;
-      clearTimeout(timer);
-      cancelAnimationFrame(previewFrame); previewFrame = 0;
-      pinchActive.current = false;
-      if (touch) {
-        touch = null; touchBlocked = true;
-        ignoreNativeUntil = ignoreWheelUntil = performance.now() + 250;
-      }
-      preview = Math.max(preview, zoomFloor.current);
-      if (preview !== zoomValue.current) {
-        followPane.current = fitting.current = false;
-        zoomAnchor.current = anchor;
-        setZoom(preview);
-      } else { clearPreview(); restoreZoomAnchor(anchor); }
-      anchor = null;
-      setPinching(false);
-      return preview;
-    }
-    finishPinch.current = finish;
-    const show = (value: number, point: { clientX?: number; clientY?: number }) => {
-      if (!anchor) {
-        panX = 0; panY = 0;
-        anchor = captureAnchor.current(point.clientX, point.clientY);
-        if (!anchor) return;
-        const selection = window.getSelection();
-        if (selection?.anchorNode && grid.contains(selection.anchorNode)) selection.removeAllRanges();
-        pinchActive.current = true;
-        setPinching(true);
-        // Promote only the rendered pages, rather than the entire long document.
-        // Cache geometry once; incoming events only update the latest scale.
-        const origin = anchor;
-        previewPages.current = Array.from(grid.querySelectorAll<HTMLElement>("[data-pdf-page]:has(canvas)"), page => {
-          const bounds = page.getBoundingClientRect();
-          page.style.transformOrigin = `${origin.clientX - bounds.left}px ${origin.clientY - bounds.top}px`;
-          page.style.willChange = "transform";
-          return { element: page, gapOffset: (Number(page.dataset.pdfPage) - 1 - origin.page) * PAGE_GAP };
-        });
-        grid.style.pointerEvents = "none";
-        // Transforms can otherwise grow the scrollable overflow and introduce
-        // a scrollbar (and a narrower viewport) before the zoom commits.
-        if (!touch) grid.style.overflow = "clip";
-      }
-      preview = clampZoom(value, zoomFloor.current);
-      if (!previewFrame) previewFrame = requestAnimationFrame(() => {
-        previewFrame = 0;
-        const scale = preview / zoomValue.current;
-        // Scale page content around the gesture anchor while keeping each gap in CSS pixels.
-        for (const { element, gapOffset } of previewPages.current) {
-          if (IS_IPAD && gapOffset === 0) {
-            const canvas = element.querySelector("canvas");
-            if (canvas) pinchRenderers.get(canvas)?.(preview);
-          }
-          element.style.transform = `translate3d(${panX}px, ${panY + gapOffset * (1 - scale)}px, 0) scale(${scale})`;
-        }
-      });
-      clearTimeout(timer);
-      // A pause is not the end of a native gesture. Keep its preview until
-      // gestureend; a longer watchdog recovers a lost end event.
-      timer = touch ? undefined : setTimeout(finish, native ? 2000 : 240);
-    };
-    function wheel(event: WheelEvent) {
-      if (!event.ctrlKey) return;
-      event.preventDefault();
-      if (touch || touchBlocked || native || performance.now() < ignoreWheelUntil) return;
-      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportHeight() : 1);
-      show((anchor ? preview : zoomValue.current) * Math.exp(-delta * 0.01), event);
-    }
-    function gesture(event: Event) {
-      event.preventDefault();
-      if (ipadDrawing.current && element?.querySelector("[data-pdf-pencil-active]")) return;
-      if (event.type === "gesturestart") suppressNativeGesture = !!touch || touchBlocked || performance.now() < ignoreNativeUntil;
-      if (suppressNativeGesture) { if (event.type === "gestureend") suppressNativeGesture = false; return; }
-      if (touch || touchBlocked || performance.now() < ignoreNativeUntil) return;
-      if (event.type === "gesturestart") {
-        native = true;
-        // Continue a leading wheel preview if WebKit sends both protocols.
-        nativeBase = anchor ? preview : zoomValue.current;
-      }
-      if (!native) return;
-      const ending = event.type === "gestureend";
-      const { scale = ending ? undefined : 1, clientX, clientY } = event as Event & Partial<Pick<MouseEvent, "clientX" | "clientY">> & { scale?: number };
-      const validScale = typeof scale === "number" && Number.isFinite(scale) && scale > 0;
-      if (!validScale && !ending) return;
-      const hasPoint = typeof clientX === "number" && Number.isFinite(clientX) && typeof clientY === "number" && Number.isFinite(clientY);
-      if (anchor && hasPoint) {
-        panX += clientX - anchor.clientX;
-        panY += clientY - anchor.clientY;
-        anchor = { ...anchor, clientX, clientY };
-      }
-      if (validScale) show(nativeBase * scale, hasPoint ? { clientX, clientY } : {});
-      if (ending) finish();
-    }
-    const ownTouch = (contact: Touch) => contact.target instanceof Node && element.contains(contact.target);
-    const pencilTouch = (event: TouchEvent) => IS_IPAD && Array.from(event.changedTouches).some(contact => "touchType" in contact && contact.touchType === "stylus");
-    const drawingTouch = (event: TouchEvent) => {
-      if (!ipadDrawing.current) return false;
-      if (pencilTouch(event) || element.querySelector("[data-pdf-pencil-active]")) { event.preventDefault(); return true; }
-      return false;
-    };
-    const beginTouch = (event: TouchEvent) => {
-      if (drawingTouch(event)) return;
-      if (touchBlocked || event.touches.length < 2) return;
-      if (event.touches.length !== 2) {
-        if (touch) { event.preventDefault(); finish(); touch = null; touchBlocked = true; }
-        return;
-      }
-      const first = event.touches[0], second = event.touches[1];
-      if (touch || !ownTouch(first) || !ownTouch(second)) return;
-      const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
-      if (!distance) return;
-      event.preventDefault();
-      clearTimeout(timer); cancelAnimationFrame(previewFrame); previewFrame = 0; clearPreview(); anchor = null; native = false; suppressNativeGesture = true;
-      touch = { ids: [first.identifier, second.identifier], distance, base: zoomValue.current,
-        x: (first.clientX + second.clientX) / 2, y: (first.clientY + second.clientY) / 2 };
-      show(touch.base, { clientX: touch.x, clientY: touch.y });
-      clearTouchTargets();
-      // TouchEvents retain their original target. Cancelling a crop removes
-      // that overlay, so also track its remaining events on the detached node.
-      for (const target of new Set([first.target, second.target])) {
-        const forward = (event: Event) => {
-          if (!(target instanceof Node) || target.isConnected || !(event instanceof TouchEvent)) return;
-          if (event.type === "touchmove") moveTouch(event); else endTouch(event);
-        };
-        for (const type of ["touchmove", "touchend", "touchcancel"]) target.addEventListener(type, forward, { passive: false });
-        releaseTouchTargets.push(() => { for (const type of ["touchmove", "touchend", "touchcancel"]) target.removeEventListener(type, forward); });
-      }
-    };
-    const moveTouch = (event: TouchEvent) => {
-      if (drawingTouch(event)) return;
-      if (touchBlocked) { event.preventDefault(); return; }
-      if (!touch) return;
-      event.preventDefault();
-      const contacts = Array.from(event.touches);
-      const first = contacts.find(contact => contact.identifier === touch?.ids[0]);
-      const second = contacts.find(contact => contact.identifier === touch?.ids[1]);
-      if (!first || !second || contacts.length !== 2) return;
-      const x = (first.clientX + second.clientX) / 2, y = (first.clientY + second.clientY) / 2;
-      const value = touch.base * Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) / touch.distance;
-      show(value, { clientX: x, clientY: y });
-      panX = x - touch.x; panY = y - touch.y;
-      if (anchor) anchor = { ...anchor, clientX: x, clientY: y };
-    };
-    const endTouch = (event: TouchEvent) => {
-      if (!touch && !touchBlocked) return;
-      event.preventDefault();
-      if (event.touches.length >= 2 && event.type !== "touchcancel") return;
-      if (event.type === "touchcancel") {
-        clearTimeout(timer); cancelAnimationFrame(previewFrame); previewFrame = 0;
-        clearPreview(); anchor = null; pinchActive.current = false; setPinching(false);
-      } else finish();
-      touch = null; touchBlocked = event.touches.length > 0;
-      if (!touchBlocked) clearTouchTargets();
-      ignoreNativeUntil = ignoreWheelUntil = performance.now() + 250;
-    };
-    element.addEventListener("touchstart", beginTouch, { capture: true, passive: false });
-    element.addEventListener("touchmove", moveTouch, { capture: true, passive: false });
-    element.addEventListener("touchend", endTouch, { capture: true, passive: false });
-    element.addEventListener("touchcancel", endTouch, { capture: true, passive: false });
-    element.addEventListener("wheel", wheel, { passive: false });
-    for (const type of ["gesturestart", "gesturechange", "gestureend"]) element.addEventListener(type, gesture, { passive: false });
-    return () => {
-      clearTimeout(timer); cancelAnimationFrame(previewFrame); clearTouchTargets(); pinchActive.current = false; finishPinch.current = null; clearPreview();
-      element.removeEventListener("touchstart", beginTouch, true);
-      element.removeEventListener("touchmove", moveTouch, true);
-      element.removeEventListener("touchend", endTouch, true);
-      element.removeEventListener("touchcancel", endTouch, true);
-      element.removeEventListener("wheel", wheel);
-      for (const type of ["gesturestart", "gesturechange", "gestureend"]) element.removeEventListener(type, gesture);
-    };
-  }, [doc.available, error]);
+  const { zoomValue, zoomFloor, zoomAnchor, anchorAt, changeZoom, pinching, pinchActive, finishPinch } = usePdfZoom({
+    container, content, zoom, minimumZoom, fixedGap: PAGE_GAP, enabled: doc.available && !error,
+    drawing: IS_IPAD && (canvasTool === "pen" || canvasTool === "eraser"),
+    measure, onZoom(value) {
+      followPane.current = fitting.current = false;
+      setZoom(value);
+    },
+  });
   const textMenu = useRef<HTMLDivElement>(null);
   const scrollingContent = useRef<HTMLDivElement>(null);
   type TextAnchor = { left: number; top: number; bottom: number };

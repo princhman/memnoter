@@ -39,7 +39,8 @@ export async function cropPdfCanvas(canvas: HTMLCanvasElement, region: PdfRegion
   const context = crop.getContext("2d");
   if (!context || !canvas.width || !canvas.height) throw new Error("PDF page is not ready. Select the region again.");
   context.drawImage(canvas, x, y, crop.width, crop.height, 0, 0, crop.width, crop.height);
-  return new Promise<Blob>((resolve, reject) => crop.toBlob(blob => blob ? resolve(blob) : reject(new Error("Could not create quote PNG")), "image/png"));
+  const blob = await new Promise<Blob>((resolve, reject) => crop.toBlob(blob => blob ? resolve(blob) : reject(new Error("Could not create quote PNG")), "image/png"));
+  return { blob, pixelSize: [crop.width, crop.height] as [number, number] };
 }
 // A cursor maps through edits while saving; a section resolves by identity after saving.
 export function quoteTarget(editor: Editor, target: { position: number } | { headingId: string | null }) {

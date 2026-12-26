@@ -1,3 +1,4 @@
+import type { DocumentViewerProps } from "@/lib/file-viewer";
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { previewMetafiles, preparePrintImages } from "./metafiles";
 import { wordKeys, matchesWordShortcut } from "./shortcuts";
@@ -7,10 +8,10 @@ import { DocxEditor, loadFolioMessages, type DocxEditorProps, type EditorMode, t
 import { computePanelLayout, PANEL_METRICS } from "@stll/folio-core/panel-layout";
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
 import { IntlProvider } from "use-intl";
-import { revealOrDownloadDocument, printDocument, printSheets, type DocumentRecord, type PrintLayout } from "@/lib/documents";
+import { revealOrDownloadDocument, printDocument, printSheets, type PrintLayout } from "@/lib/documents";
 import { isNativeHost } from "@/lib/backend";
 import { backgroundWordSave } from "@/lib/word-background-save";
-import { openWordDocument } from "@/lib/word-document-session";
+import { openDocumentSession } from "@/lib/document-session";
 import { isWriteAdmitted, watchWriteAdmission } from "@/lib/write-lifecycle";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
 import "@stll/folio-react/editor.css";
@@ -78,12 +79,11 @@ function Chrome({ store, controls, header, tools, beside, fullscreen, title }: {
     <WordToolbar {...props} setZoomInMenu={setZoomInMenu} leading={leading} />
   </>;
 }
-type WordEditorProps = { doc: DocumentRecord; fullscreen?: boolean; nativeTools?: boolean; leading?: ReactNode; trailing?: ReactNode };
-export function WordEditor(props: WordEditorProps) { return <WordEditorSession key={props.doc.id} {...props} />; }
-function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: WordEditorProps) {
+export function WordEditor(props: DocumentViewerProps) { return <WordEditorSession key={props.doc.id} {...props} />; }
+function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: DocumentViewerProps) {
   const [header, setHeader] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setHeader(fullscreen && !IS_IOS ? document.getElementById("pdf-toolbar") : null); }, [fullscreen]);
-  const session = useMemo(() => openWordDocument(doc), [doc.id]);
+  const session = useMemo(() => openDocumentSession(doc), [doc.id]);
   // Saves replace reopening bytes; this mounted editor changes input on revision.
   const readDisplayState = useMemo(() => {
     let previous = session.getSnapshot();

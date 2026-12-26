@@ -16,8 +16,8 @@ import { Heading, Heading1, Heading2, Heading3, Table, Link, Quote, BookMarked, 
 import { Menu, WordFocus } from "@/components/word-editor/toolbar/shared";
 import { ToolButton } from "@/components/ui/tool-button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
-import { PdfViewer } from "@/components/latex-pdf-viewer";
-import { canRevealDocument, revealDocumentLabel, type DocumentRecord } from "@/lib/documents";
+import { LatexPdfPreview } from "@/components/latex-pdf-viewer";
+import { canRevealDocument, revealDocumentLabel } from "@/lib/documents";
 import { packProject, validateProject, validPath, markerName } from "@/lib/latex/archive";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from "@/components/ui/dialog";
@@ -47,7 +47,6 @@ function DiagnosticDetails({ diagnostic }: { diagnostic: LatexDiagnostic }) {
   );
 }
 
-const previewRecord: DocumentRecord = { id: "latex-preview", name: "Preview.pdf", moduleId: null, moduleName: null, size: 0, pageCount: 0, createdAt: 0, available: true, kind: "pdf", contentId: "sample" };
 type Layout = "source" | "both" | "pdf";
 function download(name: string, content: BlobPart) {
   const url = URL.createObjectURL(new Blob([content])); const anchor = document.createElement("a"); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -448,7 +447,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
           {!pdfSource && availability.kind !== "ready" && <div className="mx-auto flex max-h-full max-w-sm flex-col gap-3 overflow-y-auto p-4 text-sm text-muted-foreground [overflow-wrap:anywhere]" role="status">
             {availability.kind === "installing" || availability.kind === "checking" ? <><span>Setting up LaTeX</span><progress className="latex-setup-progress h-1 w-full" max={availability.kind === "installing" && availability.progress ? availability.progress.total : undefined} value={availability.kind === "installing" && availability.progress ? availability.progress.bytes : undefined} />{availability.kind === "installing" && availability.progress && <span className="text-xs tabular-nums">{(availability.progress.bytes / 1048576).toFixed(1)} / {(availability.progress.total / 1048576).toFixed(1)} MB</span>}</> : <><span>{availability.message}</span>{availability.kind === "failed" && <Button size="sm" variant="ghost" onClick={retry}>Retry</Button>}</>}
           </div>}
-          {pdfSource && <PdfViewer doc={previewRecord} fullscreen nativeTools worksheetReference preview={{ source: pdfSource, provisional: state.compiling && state.result.finalPass !== true, onPresented: presented, zoom, onZoom: setManualZoom, onPageWidth: setPageWidth, onPoint: sync ? point => { void showSource(point); } : undefined, highlight: pdfHighlight }} />}
+          {pdfSource && <LatexPdfPreview id="latex-preview" source={pdfSource} provisional={state.compiling && state.result.finalPass !== true} onPresented={presented} zoom={zoom} onZoom={setManualZoom} onPageWidth={setPageWidth} onPoint={sync ? point => { void showSource(point); } : undefined} highlight={pdfHighlight} />}
         </section>
       </div>
     </div>
@@ -460,5 +459,5 @@ function BinaryPreview({ project, path }: { project: LatexProject; path: string 
   const url = useMemo(() => value instanceof Uint8Array ? URL.createObjectURL(new Blob([value], { type: path.toLowerCase().endsWith(".pdf") ? "application/pdf" : path.toLowerCase().endsWith(".svg") ? "image/svg+xml" : path.toLowerCase().endsWith(".jpg") ? "image/jpeg" : "image/" + path.split(".").pop()?.toLowerCase() })) : null, [value, path]);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   if (!url || !source) return null;
-  return path.toLowerCase().endsWith(".pdf") ? <PdfViewer doc={{ ...previewRecord, id: `latex-${path}` }} fullscreen nativeTools worksheetReference preview={{ source }} /> : <img src={url} alt={path} className="h-full w-full object-contain p-8" />;
+  return path.toLowerCase().endsWith(".pdf") ? <LatexPdfPreview id={`latex-${path}`} source={source} /> : <img src={url} alt={path} className="h-full w-full object-contain p-8" />;
 }

@@ -188,13 +188,7 @@ fn delete_module_data_inner(
     // Their audio goes below. With ownership moves another computer can still
     // bring a recording back, so it keeps its words as it keeps its bytes.
     if !ownership {
-        for table in ["recording_transcripts", "recording_views", "recording_cuts", "recording_audio"] {
-            tx.execute(
-                &format!("delete from {table} where document_id in (select id from documents where module_id=?1 and kind='recording')"),
-                [module_id],
-            )
-            .map_err(db_err)?;
-        }
+        crate::recordings::remove_module_metadata(&tx, module_id)?;
     }
     let files = {
         let mut stmt = tx

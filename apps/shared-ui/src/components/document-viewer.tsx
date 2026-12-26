@@ -1,6 +1,7 @@
-import { preloadPresentationBytes } from "@/lib/presentation/preload";
-import { openWordDocument } from "@/lib/word-document-session";
-import { Suspense, useEffect, useRef, type ComponentProps } from "react";
+import type { DocumentViewerProps } from "@/lib/file-viewer";
+import { preparePresentation } from "@/lib/presentation/preload";
+import { openDocumentSession } from "@/lib/document-session";
+import { Suspense, useEffect, useRef } from "react";
 import { isNativeHost } from "@/lib/backend";
 import { documentKinds } from "@/lib/document-kinds";
 import { IS_IOS } from "@/lib/platform";
@@ -8,22 +9,20 @@ import { useBankGate } from "@/lib/question-bank";
 import { toast } from "sonner";
 import { PdfViewDestination } from "./pdf-view-destination";
 import { useDocumentDestinations } from "./use-document-destinations";
-import type { PdfViewer } from "./pdf-viewer";
 
-export function DocumentViewer(props: ComponentProps<typeof PdfViewer>) {
+export function DocumentViewer(props: DocumentViewerProps) {
   const kind = documentKinds[props.doc.kind ?? "pdf"];
   useEffect(() => {
     if (isNativeHost()) return;
-    // Start the cold read alongside the lazy editor import. A mounted Word
-    // editor owns revision changes, conflict handling and retries.
-    if ((props.doc.kind === "docx" || props.doc.kind === "markdown") && props.doc.available) {
-      const session = openWordDocument(props.doc);
-      if (!session.getSnapshot().bytes && !session.loading && !session.getSnapshot().error) void session.refresh(props.doc);
-      return () => session.release();
+    const { doc } = props;
+    if (doc.kind !== "pptx" && !(doc.available && (doc.kind === "docx" || doc.kind === "markdown"))) return;
+    const session = openDocumentSession(doc);
+    if (doc.kind === "pptx") void preparePresentation(session, doc);
+    else {
+      // A mounted editor owns revision changes, conflict handling and retries.
+      const { bytes, error } = session.getSnapshot();
+      if (!bytes && !session.loading && !error) void session.refresh(doc);
     }
-    if (props.doc.kind !== "pptx") return;
-    const session = openWordDocument(props.doc);
-    void session.refresh(props.doc).then(() => { const bytes = session.getSnapshot().bytes; if (bytes) preloadPresentationBytes(bytes); });
     return () => session.release();
   }, [props.doc]);
   const Viewer = kind.viewer;
@@ -34,7 +33,7 @@ export function DocumentViewer(props: ComponentProps<typeof PdfViewer>) {
 
 const showMoveError = (error: unknown) => toast.error(String(error));
 
-function EditableDocumentViewer(props: ComponentProps<typeof PdfViewer>) {
+function EditableDocumentViewer(props: DocumentViewerProps) {
   const root = useRef<HTMLDivElement>(null);
   const questionsEnabled = useBankGate();
   const { destinations, showOpenBeside, besideQuestions, worksheetId } = useDocumentDestinations({

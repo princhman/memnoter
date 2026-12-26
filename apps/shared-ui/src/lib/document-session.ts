@@ -8,13 +8,13 @@ import { queryClient } from "./query-client";
 type Snapshot = { bytes: Uint8Array | null; revision: number; downloading: boolean; pending: boolean; error: string | null };
 type SaveMode = "background" | "immediate";
 type Serializer = (mode: SaveMode) => Promise<ArrayBuffer | null>;
-const sessions = new Map<string, WordDocumentSession>();
-export const wordDocumentSaveStatusStore = createStore<{ pending: number; failing: boolean; lastError: string | null; attemptStartedAt: number | null }>({ pending: 0, failing: false, lastError: null, attemptStartedAt: null });
-function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); wordDocumentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null, attemptStartedAt: [...sessions.values()].reduce<number | null>((first, session) => session.attemptStartedAt === null ? first : first === null ? session.attemptStartedAt : Math.min(first, session.attemptStartedAt), null) })); }
-export async function retryWordDocumentSaves() { await Promise.all([...sessions.values()].map(session => session.flush(true))); }
+const sessions = new Map<string, DocumentSession>();
+export const documentSaveStatusStore = createStore<{ pending: number; failing: boolean; lastError: string | null; attemptStartedAt: number | null }>({ pending: 0, failing: false, lastError: null, attemptStartedAt: null });
+function status() { const pending = [...sessions.values()].filter(session => session.snapshot.pending); documentSaveStatusStore.setState(() => ({ pending: pending.length, failing: pending.some(session => session.snapshot.error !== null), lastError: pending.find(session => session.snapshot.error)?.snapshot.error ?? null, attemptStartedAt: [...sessions.values()].reduce<number | null>((first, session) => session.attemptStartedAt === null ? first : first === null ? session.attemptStartedAt : Math.min(first, session.attemptStartedAt), null) })); }
+export async function retryDocumentSaves() { await Promise.all([...sessions.values()].map(session => session.flush(true))); }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 let suspended = false;
-class WordDocumentSession {
+class DocumentSession {
   snapshot: Snapshot = { bytes: null, revision: 0, downloading: true, pending: false, error: null };
   bytesContentId: string | null = null;
   supersededContentIds = new Set<string>();
@@ -246,7 +246,7 @@ class WordDocumentSession {
           } catch (error) {
             if (!message(error).includes(STALE_DOCUMENT_CONTENT)) throw error;
             saved = await persist(() => resolveDocumentConflict({ id: target.id, bytesBase64, expectedContentId: target.contentId }));
-            toast("Your edits were kept in a conflicted copy", { id: `word-conflict-${this.originalId}` });
+            toast("Your edits were kept in a conflicted copy", { id: `document-conflict-${this.originalId}` });
           } finally {
             // Publishing may wait on the network; keep only binary bytes for retry.
             bytesBase64 = "";
@@ -332,8 +332,8 @@ const persist = registerWriteParticipant({
   resume: () => { suspended = false; },
   discard: () => { sessions.forEach(session => session.discard()); },
 });
-export function openWordDocument(record: DocumentRecord) {
+export function openDocumentSession(record: DocumentRecord) {
   let session = sessions.get(record.id);
-  if (!session) { session = new WordDocumentSession(record); sessions.set(record.id, session); }
+  if (!session) { session = new DocumentSession(record); sessions.set(record.id, session); }
   return session;
 }

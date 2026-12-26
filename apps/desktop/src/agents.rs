@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -143,7 +143,7 @@ fn output_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool) 
         let _ = stdout.read_to_string(&mut text);
         let _ = send.send(text);
     });
-    let status = wait_until(&mut child, limit, stop)?;
+    let status = wait_until(&mut child, limit, stop).ok()??;
     // A child it left behind can hold the pipe open.
     let text = receive.recv_timeout(limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1)));
     if text.is_err() {
@@ -160,23 +160,22 @@ fn spawn_quiet(mut command: Command) -> Option<Child> {
 
 /// How a command ended, or nothing, and no process, if it took too long.
 fn wait_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
-    wait_until(child, limit, &|| false)
+    wait_until(child, limit, &|| false).ok().flatten()
 }
 
-/// As `wait_within`, and `stop` ends it too.
-fn wait_until(child: &mut Child, limit: Duration, stop: &dyn Fn() -> bool) -> Option<ExitStatus> {
+/// Waits for exit, killing and reaping the process tree on early return.
+fn wait_until(child: &mut Child, limit: Duration, stop: &dyn Fn() -> bool) -> std::io::Result<Option<ExitStatus>> {
     let started = Instant::now();
-    loop {
+    let result = loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
+            Ok(Some(status)) => return Ok(Some(status)),
             Ok(None) if started.elapsed() < limit && !stop() => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                kill_tree(child.id());
-                let _ = child.wait();
-                return None;
-            }
+            result => break result,
         }
-    }
+    };
+    kill_tree(child.id());
+    let _ = child.wait();
+    result
 }
 
 fn version(text: &str) -> Option<[u64; 3]> {
@@ -470,24 +469,16 @@ fn codex_mcp_servers(cli: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The agent starts in an empty directory that only Memnoter writes. It is
-/// emptied only while no agent is running in it.
-fn workspace(data: &Path, in_use: bool) -> Result<PathBuf, String> {
-    let path = data.join("agents").join("workspace");
-    if !in_use {
-        let _ = std::fs::remove_dir_all(&path);
-    }
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    Ok(path)
-}
+/// The path is also a guard that keeps the workspace from being cleared.
+type WorkspaceCommand = (Command, Arc<PathBuf>);
 
-/// A command in the empty work folder, with our PATH and no parent session.
-fn isolated(program: &Path, data: &Path, in_use: bool) -> Result<Command, String> {
+/// A command in the shared work folder, with our PATH and no parent session.
+fn isolated(program: &Path, workspace: Arc<PathBuf>) -> WorkspaceCommand {
     let mut command = Command::new(program);
-    command.current_dir(workspace(data, in_use)?);
+    command.current_dir(workspace.as_path());
     leave_parent_session(&mut command);
     command.env("PATH", search_path());
-    Ok(command)
+    (command, workspace)
 }
 
 /// A terminal launched from inside an agent session would mark the child as nested.
@@ -505,8 +496,8 @@ fn leave_parent_session(command: &mut Command) {
     }
 }
 
-fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Command, String> {
-    let mut command = isolated(&tools.node, data, in_use)?;
+fn command(agent: Agent, tools: &Tools, data: &Path, workspace: Arc<PathBuf>) -> Result<WorkspaceCommand, String> {
+    let (mut command, workspace) = isolated(&tools.node, workspace);
     command.arg(agent.install_dir(data).join(agent.entry()));
     match agent {
         Agent::Claude => {
@@ -525,7 +516,7 @@ fn command(agent: Agent, tools: &Tools, data: &Path, in_use: bool) -> Result<Com
                 .env("NO_BROWSER", "1");
         }
     }
-    Ok(command)
+    Ok((command, workspace))
 }
 
 /// The CLI's own sign-in. Fixed lists only; `method` picks one of them.
@@ -541,7 +532,7 @@ fn sign_in_args(agent: Agent, method: &str) -> Result<&'static [&'static str], S
 }
 
 /// Asks the CLI's status command, and reads only its exit code.
-fn account(agent: Agent, mut command: Command, limit: Duration) -> &'static str {
+fn account(agent: Agent, (mut command, _workspace): WorkspaceCommand, limit: Duration) -> &'static str {
     command.args(match agent {
         Agent::Claude => ["auth", "status"],
         Agent::Codex => ["login", "status"],
@@ -718,6 +709,7 @@ fn end(running: &mut HashMap<u64, Running>, matches: impl Fn(u64, &Running) -> b
 #[derive(Default)]
 pub struct Agents {
     next: AtomicU64,
+    workspace: Mutex<Weak<PathBuf>>,
     running: Mutex<HashMap<u64, Running>>,
     /// The one set up at work.
     setup: Mutex<Option<SetupRun>>,
@@ -844,18 +836,28 @@ impl Agents {
     fn replace(&self, window: &str) {
         self.stop_where(|_, agent| agent.window == window && agent.job == Job::Chat);
     }
-    fn busy(&self) -> bool {
-        self.running.lock().unwrap_or_else(|e| e.into_inner())
-            .values().any(|agent| !agent.exited.load(Ordering::SeqCst))
+    /// Reserve the directory before preparing a command and keep it through exit.
+    fn workspace(&self, data: &Path) -> Result<Arc<PathBuf>, String> {
+        let mut active = self.workspace.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = active.upgrade() {
+            return Ok(path);
+        }
+        let path = data.join("agents").join("workspace");
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        let path = Arc::new(path);
+        *active = Arc::downgrade(&path);
+        Ok(path)
     }
     /// `since` is `stops(window)` from when this start began.
-    fn add(&self, window: &str, job: Job, since: Stops, mut command: Command, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
+    fn add(&self, window: &str, job: Job, since: Stops, (mut command, workspace): WorkspaceCommand, send: impl Fn(Event) + Send + Sync + 'static) -> Result<u64, String> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         own_group(&mut command);
         let mut child: Child = command.spawn().map_err(|e| e.to_string())?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (Some(stdin), Some(stdout), Some(mut stderr)) = pipes else {
             kill_tree(child.id());
+            let _ = child.wait();
             return Err("Could not connect to the agent.".into());
         };
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
@@ -922,6 +924,7 @@ impl Agents {
             exited.store(true, Ordering::SeqCst);
             // An adapter that crashed can leave the CLI running, holding its pipes.
             kill_group(pid);
+            drop(workspace);
             // A child that left the group can hold either pipe open.
             let _ = read.recv_timeout(Duration::from_secs(5));
             let _ = errors_read.recv_timeout(Duration::from_secs(5));
@@ -1024,8 +1027,9 @@ pub async fn agent_start(window: WebviewWindow, agent: String, aside: bool, even
         }
         let (report, tools) = probe(agent, &data);
         let tools = tools.filter(|_| report.state == "ready").ok_or(report.state)?;
-        let command = command(agent, &tools, &data, agents.busy())?;
-        let cwd = data.join("agents").join("workspace").to_string_lossy().into_owned();
+        let workspace = agents.workspace(&data)?;
+        let cwd = workspace.to_string_lossy().into_owned();
+        let command = command(agent, &tools, &data, workspace)?;
         let job = if aside { Job::Aside } else { Job::Chat };
         let id = agents.add(&label, job, since, command, move |event| {
             let _ = events.send(event);
@@ -1044,7 +1048,7 @@ pub async fn agent_account(window: WebviewWindow, agent: String) -> Result<&'sta
         let Some(cli) = cli_path(agent) else {
             return Ok("missing");
         };
-        let command = isolated(&cli, &data, window.state::<Agents>().busy())?;
+        let command = isolated(&cli, window.state::<Agents>().workspace(&data)?);
         Ok(account(agent, command, Duration::from_secs(20)))
     })
     .await
@@ -1069,10 +1073,10 @@ pub async fn agent_sign_in(window: WebviewWindow, agent: String, method: String,
     blocking(move || {
         let agents = window.state::<Agents>();
         let cli = cli_path(agent).ok_or("cli-missing")?;
-        let mut command = isolated(&cli, &data, agents.busy())?;
+        let (mut command, workspace) = isolated(&cli, agents.workspace(&data)?);
         command.args(args);
         let job = Job::SignIn { limit: Duration::from_secs(10 * 60) };
-        agents.add(&label, job, since, command, move |event| {
+        agents.add(&label, job, since, (command, workspace), move |event| {
             let event = match event {
                 Event::Line { line } => match sign_in_link(agent, &line) {
                     Some(url) => SignInEvent::Link { url },
@@ -1160,7 +1164,7 @@ mod tests {
         // A child in the group and one that leaves it with its own session.
         let mut shell = Command::new("sh");
         shell.args(["-c", "sleep 60 & echo $!; setsid sleep 60 & echo $!; wait"]);
-        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), without_workspace(shell), move |event| {
             if let Event::Line { line } = event {
                 let _ = sender.lock().unwrap().send(line);
             }
@@ -1181,10 +1185,15 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn sleeper() -> Command {
+    fn without_workspace(command: Command) -> WorkspaceCommand {
+        (command, Arc::default())
+    }
+
+    #[cfg(unix)]
+    fn sleeper() -> WorkspaceCommand {
         let mut command = Command::new("sleep");
         command.arg("60");
-        command
+        without_workspace(command)
     }
 
     #[cfg(unix)]
@@ -1209,7 +1218,7 @@ mod tests {
             let since = agents.stops("main");
             stop(&agents);
             assert!(agents.add("main", Job::Chat, since, sleeper(), |_| {}).is_err());
-            assert!(!agents.busy());
+            assert!(agents.running.lock().unwrap().is_empty());
         }
     }
 
@@ -1222,7 +1231,7 @@ mod tests {
         let mut shell = Command::new("sh");
         // In its own session, so ending the group does not reach it.
         shell.args(["-c", "echo why >&2; setsid sleep 30 & echo $!; sleep 0.2; exit 3"]);
-        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), without_workspace(shell), move |event| {
             let _ = sender.lock().unwrap().send(event);
         }).unwrap();
         let mut stray = 0;
@@ -1247,7 +1256,7 @@ mod tests {
         let agents = Agents::default();
         let mut shell = Command::new("sh");
         shell.args(["-c", "sleep 60 & echo $!; exit 3"]);
-        agents.add("main", Job::Chat, agents.stops("main"), shell, move |event| {
+        agents.add("main", Job::Chat, agents.stops("main"), without_workspace(shell), move |event| {
             let _ = sender.lock().unwrap().send(event);
         }).unwrap();
         let mut child = 0;
@@ -1341,7 +1350,7 @@ mod tests {
         let mut shell = Command::new("sh");
         shell.args(["-c", "echo https://auth.openai.com/x >&2; read code; [ \"$code\" = right ]"]);
         let job = Job::SignIn { limit: Duration::from_secs(60) };
-        let id = agents.add("main", job, agents.stops("main"), shell, move |event| {
+        let id = agents.add("main", job, agents.stops("main"), without_workspace(shell), move |event| {
             let _ = sender.lock().unwrap().send(event);
         }).unwrap();
         let next = || receiver.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1357,7 +1366,7 @@ mod tests {
             let mut command = Command::new("sh");
             // The status arguments land in $0 and $1.
             command.args(["-c", script]);
-            account(Agent::Claude, command, Duration::from_millis(500))
+            account(Agent::Claude, without_workspace(command), Duration::from_millis(500))
         };
         assert_eq!(ask("echo someone@example.com; [ \"$0 $1\" = 'auth status' ]"), "signed-in");
         assert_eq!(ask("exit 1"), "signed-out");
@@ -1474,15 +1483,39 @@ mod tests {
         assert_eq!(work.join().unwrap(), Err(Failure::Cancelled));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn the_work_folder_is_only_emptied_when_nothing_runs_in_it() {
+    fn the_work_folder_is_only_emptied_after_the_last_use_exits() {
         let data = std::env::temp_dir().join(format!("memnoter-agents-test-{}", std::process::id()));
-        let path = workspace(&data, false).unwrap();
-        std::fs::write(path.join("note"), "x").unwrap();
-        workspace(&data, true).unwrap();
-        assert!(path.join("note").exists());
-        workspace(&data, false).unwrap();
-        assert!(!path.join("note").exists());
+        let agents = Agents::default();
+        let first = agents.workspace(&data).unwrap();
+        let note = first.join("note");
+        std::fs::write(&note, "x").unwrap();
+
+        // A second command can prepare its workspace before the first has spawned.
+        let second = agents.workspace(&data).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(note.exists());
+
+        drop(first);
+        assert!(Arc::ptr_eq(&second, &agents.workspace(&data).unwrap()));
+        assert!(note.exists());
+
+        let (send, receive) = std::sync::mpsc::channel();
+        let (mut chat, workspace) = isolated(Path::new("sh"), second);
+        chat.args(["-c", "read reply; test -f note"]);
+        let id = agents.add("main", Job::Chat, agents.stops("main"), (chat, workspace), move |event| {
+            let _ = send.send(event);
+        }).unwrap();
+
+        let (mut check, workspace) = isolated(Path::new("sh"), agents.workspace(&data).unwrap());
+        check.args(["-c", "test -f note"]);
+        assert_eq!(account(Agent::Claude, (check, workspace), Duration::from_secs(5)), "signed-in");
+
+        agents.write(id, "exit").unwrap();
+        assert!(matches!(receive.recv_timeout(Duration::from_secs(5)), Ok(Event::Exit { code: Some(0), .. })));
+        let _next = agents.workspace(&data).unwrap();
+        assert!(!note.exists());
         let _ = std::fs::remove_dir_all(&data);
     }
 }
