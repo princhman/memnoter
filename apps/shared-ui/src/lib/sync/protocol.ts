@@ -13,7 +13,7 @@ export const SYNC_CONTRACT = { ...contract, ...ownership, paths: { ...contract.p
 // Frames are JSON text; `data` fields are base64.
 
 export const PROTOCOL_VERSION = contract.version;
-// The server goes live on merge, before the matching app release reaches
+// The server goes live before the matching app release reaches
 // users, so it keeps accepting every version from this one up. When
 // PROTOCOL_VERSION goes up, leave this alone; raise it only after a release
 // with the new version has shipped.

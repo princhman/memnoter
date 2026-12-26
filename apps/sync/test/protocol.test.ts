@@ -13,7 +13,7 @@ it("preserves the shared encrypted protocol contract", async () => {
   await expect(decryptBlob(key, "wrong-doc", fromBase64(v.check))).rejects.toThrow();
 });
 
-// The server deploys on merge, ahead of the app release, so it must keep
+// The server deploys before the released apps reach users, so it must keep
 // accepting the released app's protocol (AGENTS.md, Data safety).
 it("accepts every protocol version from the oldest supported to the current", () => {
   expect(contract.oldestVersion).toBeLessThanOrEqual(contract.ownershipMovesVersion);
