@@ -25,8 +25,15 @@ function pdfLabel(doc: DocumentRecord, page: number) {
   return `${documentDownloadName(doc.name, "pdf")}, page ${page}`;
 }
 
+// "Module > Section", or "Module > … / Section" for one under another.
+function sectionLabel(moduleName: string, path: string[]) {
+  return `${moduleName} > ${path.length > 1 ? "… / " : ""}${path[path.length - 1]}`;
+}
+
 export type TodoSourceView = {
   label: string;
+  // The whole path, where the label leaves out the sections in between.
+  fullLabel?: string;
   icon: "heading" | "pdf" | "question";
   missing: boolean;
   open: (() => void) | null;
@@ -59,7 +66,7 @@ export function useTodoSources(todos: Todo[]): (todo: Todo) => TodoSourceView | 
   const open = activeEditor?.isReady && headingModules.includes(activeEditor.moduleId) ? activeEditor : null;
   const liveTitles = useEditorState({
     editor: open?.editor ?? null,
-    selector: ({ editor }) => editor ? Object.fromEntries(outline(editor.state.doc).map(heading => [heading.id, heading.title])) : null,
+    selector: ({ editor }) => editor ? Object.fromEntries(outline(editor.state.doc).map(heading => [heading.id, [...heading.ancestors.map(item => item.title), heading.title]])) : null,
   });
   const storedModules = headingModules.filter(id => id !== open?.moduleId);
   const notes = useQueries({ queries: storedModules.map(noteQuery) });
@@ -68,7 +75,7 @@ export function useTodoSources(todos: Todo[]): (todo: Todo) => TodoSourceView | 
 
   const noteTitles = new Map(storedModules.map((id, index) => [id, {
     fetching: notes[index].isFetching,
-    titles: notes[index].data && new Map(notes[index].data.headings.map(heading => [heading.id, heading.title])),
+    titles: notes[index].data && new Map(notes[index].data.headings.map(heading => [heading.id, [...heading.path, heading.title]])),
   }]));
   const questionTitles = new Map(questionModules.map((id, index) => {
     const bank = banks[index].data;
@@ -101,16 +108,19 @@ export function useTodoSources(todos: Todo[]): (todo: Todo) => TodoSourceView | 
     const note = module && noteTitles.get(module.id);
     const bank = module && questionTitles.get(module.id);
     if (source.type === "heading" && module) {
-      const title = live ? liveTitles?.[source.headingId] : note?.titles?.get(source.headingId);
-      if (title) return {
-        label: `${module.name} / ${title}`, icon: "heading", missing: false,
+      const path = live ? liveTitles?.[source.headingId] : note?.titles?.get(source.headingId);
+      if (path) return {
+        // A section under another names its module and itself, with the rest on hover.
+        label: sectionLabel(module.name, path),
+        fullLabel: path.length > 1 ? `${module.name} > ${path.join(" / ")}` : undefined,
+        icon: "heading", missing: false,
         open: () => openSidebarSection(module.id, { kind: "heading", id: source.headingId }, router),
       };
     }
     if (source.type === "question" && module) {
       const title = bank?.titles?.get(source.questionId);
       if (title !== undefined) return {
-        label: `${module.name} / ${/^\d+$/.test(title) ? `Question ${title}` : title}`, icon: "question", missing: false,
+        label: `${module.name} > ${/^\d+$/.test(title) ? `Question ${title}` : title}`, icon: "question", missing: false,
         open: () => { void router.navigate({ to: "/questions", search: { module: module.id, question: source.questionId } }); },
       };
     }
@@ -200,7 +210,7 @@ export function captureTodoPlace(origin = focusOrigin().element): {
     const heading = headings[headings.length - 1];
     const title = selection.empty ? undefined : doc.textBetween(from, to, " ").replace(/\s+/g, " ").trim() || undefined;
     if (heading?.id) {
-      const label = `${scope.name} / ${heading.title}`;
+      const label = sectionLabel(scope.name, [...heading.ancestors.map(item => item.title), heading.title]);
       return { moduleId: scope.id, source: { type: "heading", moduleId: scope.id, headingId: heading.id, label }, label, title };
     }
     return { moduleId: scope.id, label: scope.name, title };

@@ -267,13 +267,13 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
           const canOpen = !!source?.open;
           // Everything the row is drawn from.
           const overdue = !!todo.dueOn && todo.dueOn < todayKey;
-          const values = [todo, group, overdue, entering, leaving, today, moduleId, modules, source?.label, source?.icon, canOpen, editable, caret, selected];
+          const values = [todo, group, overdue, entering, leaving, today, moduleId, modules, source?.label, source?.fullLabel, source?.icon, canOpen, editable, caret, selected];
           const last = drawn.current.get(key);
           if (last && values.every((value, index) => value === last.values[index])) return last.element;
           const element = (
             <Collapse key={key} entering={entering} leaving={leaving} onExited={() => removeShown(key)}>
               <TodoRow todo={todo} today={today} overdue={overdue} hideDate={group === "today" && !overdue}
-                showModule={!moduleId} modules={modules} sourceLabel={source?.label} sourceIcon={source?.icon} canOpen={canOpen}
+                showModule={!moduleId} modules={modules} sourceLabel={source?.label} sourceFullLabel={source?.fullLabel} sourceIcon={source?.icon} canOpen={canOpen}
                 editing={editable} caret={caret} current={selected} actions={actions} />
             </Collapse>
           );

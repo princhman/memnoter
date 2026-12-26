@@ -2,6 +2,7 @@ import { BookOpen, Calendar, CircleHelp, Ellipsis, FileText, NotebookText, Penci
 import { Link } from "@tanstack/react-router";
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { isComposingKey } from "@/lib/shortcuts";
@@ -39,6 +40,7 @@ type Props = {
   modules: Module[];
   // The source as plain values, so an unchanged row is not drawn again.
   sourceLabel?: string;
+  sourceFullLabel?: string;
   sourceIcon?: TodoSourceView["icon"];
   canOpen: boolean;
   editing: boolean;
@@ -55,7 +57,7 @@ export function liveRow(id: string) {
 
 const titleClass = "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] leading-5";
 
-export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, showModule, modules, sourceLabel, sourceIcon, canOpen, editing, caret, current, actions }: Props) {
+export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, showModule, modules, sourceLabel, sourceFullLabel, sourceIcon, canOpen, editing, caret, current, actions }: Props) {
   const checked = todo.completedAt != null;
   const module = modules.find(item => item.id === todo.moduleId);
   // The row may have moved to another group by the time a popup closes.
@@ -135,9 +137,9 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
     actions.edit(todo.id);
   };
 
-  const SourceIcon = sourceIcon && sourceIcons[sourceIcon];
-  const moduleName = showModule && !SourceIcon && module ? module.name || "Untitled module" : undefined;
-  const meta = !!SourceIcon || !!moduleName;
+  const hasSource = !!sourceIcon;
+  const moduleName = showModule && !hasSource && module ? module.name || "Untitled module" : undefined;
+  const meta = hasSource || !!moduleName;
 
   return (
     <ContextMenu onOpenChangeComplete={menuClosed}>
@@ -162,19 +164,20 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
                 </div>}
             {meta && (
               <div className="col-start-1 row-start-2 flex min-w-0 max-w-full text-xs leading-5 text-muted-foreground @lg:col-start-2 @lg:row-start-1 @lg:justify-self-end @lg:pl-1.5">
-                {SourceIcon
-                  ? <button type="button" tabIndex={-1} disabled={!canOpen} onClick={() => actions.open(todo)}
-                      className="flex min-w-0 items-center gap-1 rounded-sm outline-none enabled:hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60">
-                      <SourceIcon className="size-3 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{sourceLabel}</span>
-                    </button>
+                {hasSource
+                  ? <IconTooltip label={sourceFullLabel ?? ""} disabled={!sourceFullLabel}>
+                      <button type="button" tabIndex={-1} disabled={!canOpen} onClick={() => actions.open(todo)}
+                        className="flex min-w-0 items-center rounded-sm outline-none enabled:hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60">
+                        <span className="truncate">{sourceLabel}</span>
+                      </button>
+                    </IconTooltip>
                   : <Link to="/$moduleId" params={{ moduleId: module!.id }} tabIndex={-1}
                       className="min-w-0 truncate rounded-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                       {moduleName}
                     </Link>}
               </div>
             )}
-            <div className={cn("col-start-2 row-start-1 -my-0.5 flex w-20 justify-end", meta && "@lg:col-start-3")}>
+            <div className={cn("col-start-2 row-start-1 -my-0.5 flex justify-end", meta && "@lg:col-start-3")}>
               <DateControl value={todo.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} tabIndex={-1} finalFocus={row}
                 onChange={dueOn => todoActions.update(todo.id, { dueOn: dueOn ?? undefined })}
                 className={cn("tabular-nums", overdue && !checked && "text-destructive hover:text-destructive aria-expanded:text-destructive",
