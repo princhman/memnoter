@@ -26,8 +26,6 @@ export const settingsCopy = {
     "Keep each module’s sources, and import and export them as BibTeX.", "citations bibliography bibtex doi apa"),
   pairing: setting("pairing", "Browser extension",
     "Paste this pairing token into the Memnoter extension to save pages from your browser. Regenerate it to disconnect.", "token pair references save page"),
-  referencesPlace: setting("references-place", "Show references in",
-    "A section of each module in Files, or a page of their own in the sidebar."),
   savedPagesPlace: setting("saved-pages-place", "Show saved pages in",
     "Among the files, or in a list under each module’s references."),
   citationStyle: setting("citation-style", "Citation style",

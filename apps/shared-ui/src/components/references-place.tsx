@@ -49,8 +49,8 @@ type Dialogs =
 const report = (error: unknown) => toast.error(error instanceof Error ? error.message : String(error));
 
 /**
- * A module's References row, in Files or on the References page: its groups,
- * the ungrouped references and, when they are kept here, its saved pages.
+ * A module's References row in the Files view: its groups, the ungrouped
+ * references and, when they are kept here, its saved pages.
  */
 export function ReferencesPlace({ moduleId, moduleName, onOpenPage }: {
   moduleId: string; moduleName: string; onOpenPage: (doc: DocumentRecord) => void;

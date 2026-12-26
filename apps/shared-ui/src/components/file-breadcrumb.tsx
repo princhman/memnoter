@@ -41,7 +41,6 @@ export function FileBreadcrumb() {
   const search = useSearch({ strict: false });
   // These pages also match the module id pattern.
   const isSettings = !!matchRoute({ to: "/settings" });
-  const isReferences = !!matchRoute({ to: "/references" });
   const isQuestions = !!matchRoute({ to: "/questions" });
   const isReview = !!matchRoute({ to: "/review" });
   const session = isReview && inReviewSession(search);
@@ -57,7 +56,7 @@ export function FileBreadcrumb() {
   const pdf = reader ? documents.find(doc => doc.id === reader.documentId) : undefined;
   const match = matchRoute({ to: "/$moduleId" });
   const sharedSection = isFiles || isQuestions || isReview || isCards || isStatistics || isTodo;
-  const moduleId = match && !isSettings && !isReferences && !sharedSection ? match.moduleId : null;
+  const moduleId = match && !isSettings && !sharedSection ? match.moduleId : null;
   const modulePage = useModulePage(moduleId);
   const { data: modules } = useModules();
   const studyTitle = session ? (
@@ -140,9 +139,9 @@ export function FileBreadcrumb() {
                   </BreadcrumbItem>
                 </>}
               </>
-            ) : (isSettings || isReferences) && (
+            ) : isSettings && (
               <BreadcrumbItem className="shrink-0">
-                <BreadcrumbPage data-tauri-drag-region="deep">{isSettings ? "Settings" : "References"}</BreadcrumbPage>
+                <BreadcrumbPage data-tauri-drag-region="deep">Settings</BreadcrumbPage>
               </BreadcrumbItem>
             )}
             <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} moduleName={modules?.find(item => item.id === moduleId)?.name} windowDragRegion />

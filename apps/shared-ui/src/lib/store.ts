@@ -45,8 +45,6 @@ type appState = {
   references: boolean;
   // How this device writes citations and bibliographies.
   citationStyle: CitationStyle;
-  // References gets its own sidebar item and page, not a row in Files.
-  referencesInSidebar: boolean;
   // Saved pages are listed under References rather than among the files.
   savedPagesInReferences: boolean;
 };
@@ -61,7 +59,7 @@ const STORAGE_KEY = "app-state";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const CITATION_STYLE_KEY = "app-preference:citationStyle";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "references", "referencesInSidebar", "savedPagesInReferences"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "references", "savedPagesInReferences"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -82,7 +80,6 @@ const defaultState: appState = {
   swipeToNavigate: true,
   references: false,
   citationStyle: "apa",
-  referencesInSidebar: false,
   savedPagesInReferences: false,
 };
 
@@ -270,10 +267,6 @@ export function setSwipeToNavigate(enabled: boolean) {
 
 export function setReferences(enabled: boolean) {
   setPreference("references", enabled);
-}
-
-export function setReferencesInSidebar(inSidebar: boolean) {
-  setPreference("referencesInSidebar", inSidebar);
 }
 
 export function setSavedPagesInReferences(inReferences: boolean) {
