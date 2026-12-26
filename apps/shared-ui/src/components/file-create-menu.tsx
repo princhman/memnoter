@@ -1,4 +1,4 @@
-import { FilePlus, Move, PenLine, Upload } from "lucide-react";
+import { FilePlus, PenLine, Shapes, Upload } from "lucide-react";
 import { isNativeHost, isTauri } from "@/lib/backend";
 import type { DocumentRecord } from "@/lib/documents";
 import { DocumentIcon } from "@/lib/document-kinds";
@@ -25,7 +25,7 @@ export function FileCreateMenuItems({ item: Item, separator: Separator, moduleId
     </Item>)}
     {!isNativeHost() && <>
       <Item onClick={() => newDocument(moduleId, "handwriting")}><PenLine />{newDocumentLabels.handwriting}</Item>
-      <Item onClick={() => newDocument(moduleId, "whiteboard")}><Move />{newDocumentLabels.whiteboard}</Item>
+      <Item onClick={() => newDocument(moduleId, "whiteboard")}><Shapes />{newDocumentLabels.whiteboard}</Item>
     </>}
     {canUpload && <><Separator /><Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item></>}
   </>;
