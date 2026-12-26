@@ -5,7 +5,7 @@ import { createStore, useSelector } from "@tanstack/react-store";
 import { agentPanel, agentSettings, chatShowing, hideChat, setAgentPanel } from "./agent/settings.ts";
 import { windowViewStorage } from "./backend.ts";
 
-export type PageTab = "note" | "files";
+export type PageTab = "note" | "files" | "preview";
 export type SideTab = PageTab | "chat";
 export type PageSide = {
   /** Names the page, to remember its last tab. */
