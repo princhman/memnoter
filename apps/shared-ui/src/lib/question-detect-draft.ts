@@ -67,7 +67,7 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
     if (!page.usable || page.cover) { running = null; return; }
     const columns = [...new Set([...page.rows.map(r => r.col), ...page.parts.map(p => p.col)])].sort();
     // A copyright line above the footer margin stays out of the crops.
-    const floor = Math.min(page.bottom, ...page.rows.filter(r => r.y0 > 0.85 && /©|copyright/i.test(r.t)).map(r => r.y0 - PAD));
+    const floor = Math.min(page.bottom, ...page.rows.filter(r => r.y0 > 0.85 && (/©|copyright/i.test(r.t) || (r.y0 > 0.88 && repeated(r) && !/marks?/i.test(r.t)))).map(r => r.y0 - PAD));
     for (const col of columns) {
       const rows = page.rows.filter(r => r.col === col && !repeated(r));
       let own: Extent | undefined;

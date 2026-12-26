@@ -1,35 +1,53 @@
 // Runs question detection on an open PDF and renders the crops it proposes.
 // Parsing happens in the pdf.js worker; pages are handled one at a time so the
 // window stays responsive.
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import { OPS, type PDFDocumentProxy } from "pdfjs-dist";
 import { detectQuestionLabels, type PageWords } from "./question-detect.ts";
 import { readPageWords } from "./question-detect-words.ts";
 import { draftQuestions, type CropBox, type DraftNode } from "./question-detect-draft.ts";
+import { answerSpace, contentSpans, Ink, pageGraphics, type AnswerSpace } from "./question-detect-space.ts";
 import { cropPdfCanvas } from "./pdf-quote";
 import type { CropDraft } from "./question-bank";
 
 export type DetectedCrop = Omit<CropDraft, "sourcePdfFileId">;
 export type Detection = { questions: DraftNode[]; skipped: number; pageCount: number; crops: Map<string, DetectedCrop[]> };
 
-/** The rows of a crop that have ink, so trailing blank space is left out. */
-function inkBounds(canvas: HTMLCanvasElement, { x, y, width, height }: CropBox["rect"]) {
+/** The parts of a crop that hold printed content: answer space and blank paper are left out. */
+function contentRegions(canvas: HTMLCanvasElement, { x, y, width, height }: CropBox["rect"], space: AnswerSpace) {
   const left = Math.floor(x * canvas.width), top = Math.floor(y * canvas.height);
   const w = Math.max(1, Math.floor(width * canvas.width)), h = Math.max(1, Math.floor(height * canvas.height));
   const { data } = canvas.getContext("2d")!.getImageData(left, top, w, h);
-  const inked = (row: number) => {
-    for (let column = 0; column < w; column++) {
-      const i = (row * w + column) * 4;
-      if (data[i] + data[i + 1] + data[i + 2] < 600) return true;
+  const dark = (i: number) => data[i] + data[i + 1] + data[i + 2] < 600;
+  const rows = new Uint8Array(h);
+  // Paint over the answer space, noting which rows only had that; marks labels are noted apart.
+  const erase = (boxes: AnswerSpace["hidden"], visit: (row: number, i: number) => void) => {
+    for (const [x0, y0, x1, y1] of boxes) {
+      const from = Math.max(0, Math.floor(y0 * canvas.height) - top - 2), to = Math.min(h, Math.ceil(y1 * canvas.height) - top + 2);
+      const first = Math.max(0, Math.floor(x0 * canvas.width) - left - 2), end = Math.min(w, Math.ceil(x1 * canvas.width) - left + 2);
+      for (let row = from; row < to; row++) for (let column = first; column < end; column++) visit(row, (row * w + column) * 4);
     }
-    return false;
   };
-  let first = 0, last = h - 1;
-  while (first < h && !inked(first)) first++;
-  if (first === h) return null;
-  while (!inked(last)) last--;
+  const paint = (_: number, i: number) => { data[i] = data[i + 1] = data[i + 2] = 255; };
+  erase(space.ignored, paint);
+  const inked: boolean[] = [];
+  for (let row = 0; row < h; row++) for (let column = 0; column < w && !inked[row]; column++) inked[row] = dark((row * w + column) * 4);
+  erase(space.hidden, paint);
+  const marked = new Uint8Array(h);
+  erase(space.weak, (row, i) => { if (dark(i)) { marked[row] = 1; data[i] = data[i + 1] = data[i + 2] = 255; } });
+  for (let row = 0; row < h; row++) {
+    let content = false;
+    for (let column = 0; column < w && !content; column++) content = dark((row * w + column) * 4);
+    rows[row] = content ? Ink.Content : marked[row] ? Ink.Weak : inked[row] ? Ink.Answer : Ink.Blank;
+  }
+  const spans = contentSpans(rows as Uint8Array & ArrayLike<Ink>, canvas.height);
   const margin = Math.round(canvas.width / 100);
-  const from = Math.max(0, first - margin), to = Math.min(h, last + 1 + margin);
-  return { x, y: (top + from) / canvas.height, width, height: Math.min((to - from) / canvas.height, 1 - (top + from) / canvas.height) };
+  return spans.map(([first, end]) => {
+    // The margin never reaches back into the answer space just cut off.
+    let from = first, to = end;
+    while (from > 0 && first - from < margin && rows[from - 1] === Ink.Blank) from--;
+    while (to < h && to - end < margin && rows[to] === Ink.Blank) to++;
+    return { x, y: (top + from) / canvas.height, width, height: Math.min((to - from) / canvas.height, 1 - (top + from) / canvas.height) };
+  });
 }
 
 export async function detectPdfQuestions(pdf: PDFDocumentProxy, signal: AbortSignal, onPage: (page: number, of: number) => void): Promise<Detection> {
@@ -49,7 +67,7 @@ export async function detectPdfQuestions(pdf: PDFDocumentProxy, signal: AbortSig
   };
   questions.forEach(visit);
 
-  const rendered = new Map<string, (DetectedCrop | undefined)[]>();
+  const rendered = new Map<string, DetectedCrop[][]>();
   const pageIndexes = [...new Set(wanted.map(w => w.box.pageIndex))].sort((a, b) => a - b);
   for (const pageIndex of pageIndexes) {
     signal.throwIfAborted();
@@ -60,21 +78,29 @@ export async function detectPdfQuestions(pdf: PDFDocumentProxy, signal: AbortSig
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
     await page.render({ canvas, viewport }).promise;
+    const list = await page.getOperatorList();
+    const space = answerSpace(words[pageIndex].words, pageGraphics(list.fnArray, list.argsArray, OPS, page.getViewport({ scale: 1 })));
     const rotation = (((page.rotate % 360) + 360) % 360) as CropDraft["rotation"];
     for (const { id, order, box } of wanted.filter(w => w.box.pageIndex === pageIndex)) {
-      const region = inkBounds(canvas, box.rect);
-      if (!region) continue;
-      const blob = await cropPdfCanvas(canvas, region);
-      const header = new DataView(await blob.arrayBuffer());
+      const parts: DetectedCrop[] = [];
+      for (const region of contentRegions(canvas, box.rect, space)) {
+        const blob = await cropPdfCanvas(canvas, region);
+        const header = new DataView(await blob.arrayBuffer());
+        parts.push({ pageIndex, rect: [region.x, region.y, region.width, region.height], rotation,
+          pixelSize: [header.getUint32(16), header.getUint32(20)], blob, url: "" });
+      }
       const list = rendered.get(id) ?? [];
-      list[order] = { pageIndex, rect: [region.x, region.y, region.width, region.height], rotation,
-        pixelSize: [header.getUint32(16), header.getUint32(20)], blob, url: "" };
+      list[order] = parts;
       rendered.set(id, list);
     }
     canvas.width = canvas.height = 0;
   }
   signal.throwIfAborted();
-  const crops = new Map([...rendered].map(([id, list]) => [id, list.filter(crop => !!crop)
-    .map(crop => ({ ...crop, url: URL.createObjectURL(crop.blob) }))]));
-  return { questions, skipped, pageCount: pdf.numPages, crops };
+  const crops = new Map([...rendered].map(([id, list]) => [id, list.flat().map(crop => ({ ...crop, url: URL.createObjectURL(crop.blob) }))]));
+  // A label whose region held nothing but answer space has nothing to add.
+  const kept = (nodes: DraftNode[]): DraftNode[] => nodes.flatMap(node => {
+    node.children = kept(node.children);
+    return crops.get(node.id)?.length || node.children.length ? [node] : [];
+  });
+  return { questions: kept(questions), skipped, pageCount: pdf.numPages, crops };
 }

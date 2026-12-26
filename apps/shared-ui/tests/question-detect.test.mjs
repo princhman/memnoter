@@ -3,6 +3,7 @@ import test from 'node:test';
 import { detectQuestionLabels } from '../src/lib/question-detect.ts';
 import { draftQuestions } from '../src/lib/question-detect-draft.ts';
 import { pageWords } from '../src/lib/question-detect-words.ts';
+import { answerSpace, contentSpans, Ink, pageGraphics } from '../src/lib/question-detect-space.ts';
 
 // A page from [x, y, text] lines; every word is 0.008 wide per character.
 function page(...lines) {
@@ -119,4 +120,35 @@ test('splits pdf.js items into words and joins touching pieces', () => {
   assert.deepEqual(words.map(word => word[4]), ['Question', '1']);
   assert.equal(bold.length, 1);
   assert.ok(Math.abs(words[0][1] - 0.49) < 1e-9);
+});
+
+const ops = Object.fromEntries(['save', 'restore', 'transform', 'paintFormXObjectBegin', 'paintFormXObjectEnd', 'constructPath', 'endPath', 'setFillRGBColor', 'setStrokeRGBColor', 'stroke', 'closeStroke', 'fill', 'eoFill', 'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask'].map((name, i) => [name, i + 1]));
+const viewport = { width: 1000, height: 1000, transform: [1, 0, 0, 1, 0, 0] };
+const rule = (x0, y, x1) => [ops.constructPath, [ops.stroke, [[0, x0, y, 1, x1, y]]]];
+const rectangle = (x0, y0, x1, y1) => [ops.constructPath, [ops.stroke, [[0, x0, y0, 1, x1, y0, 1, x1, y1, 1, x0, y1, 4]]]];
+
+test('treats dotted and ruled lines and empty boxes as answer space, not tables', () => {
+  const { words } = page(
+    [0.1, 0.1, 'State what the register holds.'],
+    [0.1, 0.2, '.................................................. [2]'],
+    [0.1, 0.3, 'Answer'],
+    [0.2, 0.62, 'Register Value'],
+  );
+  const drawn = [rule(200, 314, 800), rectangle(100, 400, 900, 550), rectangle(100, 600, 900, 660), rule(100, 630, 900)];
+  const graphics = pageGraphics(drawn.map(d => d[0]), drawn.map(d => d[1]), ops, viewport);
+  const top = box => Math.round(box[1] * 100) / 100;
+  // The dotted line, the ruled line, the empty box and the "Answer" beside its line. The table stays.
+  assert.deepEqual([...new Set(answerSpace(words, graphics).hidden.map(top))].sort(), [0.2, 0.3, 0.31, 0.4]);
+});
+
+test('ends a crop at the last content and splits it around answer space', () => {
+  const rows = new Uint8Array(1000);
+  const paint = (from, to, ink) => rows.fill(ink, from, to);
+  paint(10, 100, Ink.Content);
+  paint(110, 125, Ink.Weak); // marks right under the question
+  paint(150, 300, Ink.Answer);
+  paint(320, 400, Ink.Content);
+  paint(450, 700, Ink.Answer);
+  paint(720, 735, Ink.Weak); // marks on an answer line
+  assert.deepEqual(contentSpans(rows, 1000), [[10, 125], [320, 400]]);
 });

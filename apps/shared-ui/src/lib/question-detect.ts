@@ -46,7 +46,7 @@ function mostCommon(values: number[]): [value: number, count: number] | undefine
   return best;
 }
 
-function makeRows(words: Word[], tolerance?: number): Row[] {
+export function makeRows(words: Word[], tolerance?: number): Row[] {
   const groups: Word[][] = [];
   for (const word of [...words].sort((a, b) => center(a) - center(b))) {
     const c = center(word), first = groups[groups.length - 1]?.[0];
