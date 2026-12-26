@@ -1,7 +1,7 @@
 //! Audio on disk while recording, and the steps that turn it into a recording
 //! document with a transcript. Every step can be repeated after a crash.
 use super::voices::{self, Turn};
-use memnoter_core::{Core, Transcript, TranscriptLine};
+use memnoter_core::{Core, RecordingAudio, Transcript, TranscriptLine};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use std::fs::{self, File, OpenOptions};
@@ -296,13 +296,15 @@ fn work_dir(root: &Path) -> PathBuf {
     root.with_file_name("recording-work")
 }
 
-/// Removes `ranges`, in the audio's own time, from a finished recording and its
-/// transcript. The new file is checked before it replaces the old one.
-pub fn cut_recording(core: &Core, root: &Path, id: &str, ranges: &[[i64; 2]]) -> Result<(), String> {
+const CHANGED: &str = "The recording changed. Try again.";
+
+/// Removes `ranges`, in the time of `audio`, from a finished recording and its
+/// transcript. The new file is checked before it replaces the old one, and only
+/// replaces the audio the times were chosen in.
+pub fn cut_recording(core: &Core, root: &Path, id: &str, audio: &RecordingAudio, ranges: &[[i64; 2]]) -> Result<(), String> {
     if root.join(id).exists() {
         return Err("This recording is still being transcribed".into());
     }
-    let audio = memnoter_core::recording_audio(core.data_dir(), &core.db, id)?.ok_or("The audio is not on this computer yet")?;
     let ranges = memnoter_core::merge_ranges(ranges.to_vec());
     if ranges.is_empty() {
         return Ok(());
@@ -329,7 +331,29 @@ pub fn cut_recording(core: &Core, root: &Path, id: &str, ranges: &[[i64; 2]]) ->
         memnoter_core::replace_recording_audio(core.data_dir(), &core.db, id, &audio.content_id, bytes, &ranges)
     })();
     let _ = fs::remove_dir_all(&dir);
-    result
+    // The old file may be gone by now, which fails in its own way.
+    result.map_err(|error| match memnoter_core::recording_audio(core.data_dir(), &core.db, id) {
+        Ok(Some(now)) if now.content_id != audio.content_id => CHANGED.into(),
+        _ => error,
+    })
+}
+
+/// A finished recording as a WAV file, unless part of it has been deleted
+/// elsewhere and is still in the audio here.
+#[cfg(not(target_os = "macos"))]
+pub fn wav(core: &Core, id: &str) -> Result<Vec<u8>, String> {
+    let audio = || memnoter_core::recording_audio(core.data_dir(), &core.db, id)?.ok_or_else(|| String::from("The audio is not on this computer yet"));
+    let before = audio()?;
+    if !before.missing.is_empty() {
+        return Err(CHANGED.into());
+    }
+    let wav = super::codec::decode_wav(&before.path);
+    // Decoding takes a while, and a part may be deleted during it.
+    let after = audio()?;
+    if after.content_id != before.content_id || !after.missing.is_empty() {
+        return Err(CHANGED.into());
+    }
+    wav
 }
 
 /// Where to cut a chunk of this size: the quietest moment in its last third.
@@ -654,7 +678,7 @@ pub fn apply_cuts(core: &Core, root: &Path, live: &Live, retry: &mut HashMap<Str
             continue;
         }
         let Some(audio) = memnoter_core::recording_audio(core.data_dir(), &core.db, &id)? else { continue };
-        if let Err(error) = cut_recording(core, root, &id, &audio.missing) {
+        if let Err(error) = cut_recording(core, root, &id, &audio, &audio.missing) {
             eprintln!("Deleting from {id}: {error}");
             retry.insert(id, Instant::now() + CUT_RETRY);
         }
@@ -962,10 +986,13 @@ mod tests {
         let old = memnoter_core::recording_transcript(&core.db, id.clone()).unwrap().unwrap();
         // Busy recordings are refused and keep their audio.
         fs::create_dir_all(root.join(&id)).unwrap();
-        assert!(cut_recording(&core, &root, &id, &[[0, 10_000]]).is_err());
+        assert!(cut_recording(&core, &root, &id, &before, &[[0, 10_000]]).is_err());
         fs::remove_dir(root.join(&id)).unwrap();
 
-        cut_recording(&core, &root, &id, &[[0, 10_000]]).unwrap();
+        cut_recording(&core, &root, &id, &before, &[[0, 10_000]]).unwrap();
+        // A second window that chose its times in the old audio deletes nothing.
+        let again = cut_recording(&core, &root, &id, &before, &[[0, 10_000]]);
+        assert_eq!(again.unwrap_err(), CHANGED);
         assert!(samples("after").abs_diff(30 * RATE) < RATE / 10);
         assert!(!before.path.exists());
         assert!(fs::read_dir(work_dir(&root)).unwrap().next().is_none());
@@ -1037,6 +1064,9 @@ mod tests {
         core.db.lock().unwrap().execute("insert into recording_cuts(document_id,start_ms,end_ms) values (?1,0,5000)", [&id]).unwrap();
         // Nowhere to work, as on a full disk.
         fs::write(work_dir(&root), b"").unwrap();
+        // Until it is trimmed it is not handed out to be played.
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(wav(&core, &id).unwrap_err(), CHANGED);
         let mut retry = HashMap::new();
         let apply = |retry: &mut HashMap<String, Instant>| apply_cuts(&core, &root, &Live::default(), retry).unwrap();
         assert!(apply(&mut retry));
@@ -1062,7 +1092,7 @@ mod tests {
         assert!(!add_missing_voices(&core, &root, &mut |_| Ok(None)).unwrap());
         // Part is deleted while the model runs: its labels are thrown away.
         let deleted = add_missing_voices(&core, &root, &mut |_| {
-            cut_recording(&core, &root, &id, &[[0, 10_000]])?;
+            cut_recording(&core, &root, &id, &memnoter_core::recording_audio(core.data_dir(), &core.db, &id).unwrap().unwrap(), &[[0, 10_000]])?;
             Ok(Some(turns.clone()))
         });
         assert!(deleted.unwrap());

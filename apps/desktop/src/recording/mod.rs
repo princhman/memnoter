@@ -41,6 +41,20 @@ struct Download {
     model: Option<&'static str>,
     child: Option<model::Fetch>,
     error: Option<(&'static str, String)>,
+    /// Which try this is: a cancelled one may still be running.
+    attempt: u64,
+}
+
+/// Installs what an attempt downloaded, unless it has since been cancelled.
+/// Held under the lock, so that a cancel cannot fall between the two.
+fn finish(download: &Mutex<Download>, attempt: u64, spec: &'static model::Spec, dir: &std::path::Path, checked: Result<bool, String>) -> bool {
+    let mut download = download.lock().unwrap();
+    if download.attempt != attempt || download.model != Some(spec.id) {
+        return false;
+    }
+    let result = checked.and_then(|intact| spec.install(dir, intact));
+    *download = Download { error: result.err().map(|error| (spec.id, error)), attempt, ..Default::default() };
+    true
 }
 
 pub struct Recorder {
@@ -173,13 +187,14 @@ impl Recorder {
         // A partial file of the full size only needs checking.
         let complete = std::fs::metadata(spec.partial(&dir)).is_ok_and(|m| m.len() == spec.size);
         let child = if complete { None } else { Some(spec.fetch(&dir)?) };
-        *download = Download { model: Some(spec.id), child, error: None };
+        let attempt = download.attempt + 1;
+        *download = Download { model: Some(spec.id), child, error: None, attempt };
         drop(download);
         let (recorder, app) = (self.clone(), app.clone());
         std::thread::spawn(move || {
             let result = loop {
                 let mut download = recorder.download.lock().unwrap();
-                if download.model != Some(spec.id) {
+                if download.attempt != attempt || download.model != Some(spec.id) {
                     return;
                 }
                 let Some(child) = download.child.as_mut() else { break Ok(()) };
@@ -192,12 +207,11 @@ impl Recorder {
                 drop(download);
                 std::thread::sleep(Duration::from_millis(300));
             };
-            let result = result.and_then(|()| spec.verify(&recorder.models()));
-            let mut download = recorder.download.lock().unwrap();
-            if download.model == Some(spec.id) {
-                *download = Download { error: result.err().map(|error| (spec.id, error)), ..Default::default() };
+            let dir = recorder.models();
+            let checked = result.and_then(|()| spec.check(&dir));
+            if !finish(&recorder.download, attempt, spec, &dir, checked) {
+                return;
             }
-            drop(download);
             recorder.fetch_voices(&app);
             let _ = app.emit("recording-changed", ());
         });
@@ -251,14 +265,15 @@ impl Recorder {
         if self.live.lock().unwrap().as_deref() == Some(id) {
             return Err("This recording is still being recorded".into());
         }
-        let shown = memnoter_core::recording_transcript(&self.core.db, id.into())?.ok_or("The transcript is not ready")?;
+        // The audio first: one that changes after this is refused, not cut.
         let audio = memnoter_core::recording_audio(self.core.data_dir(), &self.core.db, id)?.ok_or("The audio is not on this computer yet")?;
+        let shown = memnoter_core::recording_transcript(&self.core.db, id.into())?.ok_or("The transcript is not ready")?;
         // The times chosen on screen have to be the times in this audio.
         if shown.cuts != cuts || !audio.missing.is_empty() {
             return Err("The recording changed. Try again.".into());
         }
         let _awake = Awake::new("Deleting part of a lecture");
-        store::cut_recording(&self.core, &self.root(), id, ranges)
+        store::cut_recording(&self.core, &self.root(), id, &audio, ranges)
     }
 
     /// Voices for a recording transcribed before the speaker model was here.
@@ -354,47 +369,44 @@ impl Recorder {
     }
 }
 
-/// What to do with a press of a window's close button.
-#[cfg(any(windows, target_os = "linux"))]
-pub enum Close {
-    Proceed,
-    /// The window is asking whether to stop the lecture.
-    Wait,
-    /// The window has not answered, so quit, which saves the lecture.
-    Quit,
-}
-
-/// How long a window has to say it is asking before another press quits.
+/// How long a window has to say it is asking before another press gives up on
+/// the question.
 #[cfg(any(windows, target_os = "linux"))]
 const UNANSWERED: Duration = Duration::from_secs(3);
 
 /// Asks before a close that would quit the app in the middle of a lecture.
+/// Returns whether the close waits for the answer.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn on_close(window: &tauri::Window) -> Close {
+pub fn on_close(window: &tauri::Window) -> bool {
     let app = window.app_handle();
-    let Some(recorder) = app.try_state::<Arc<Recorder>>() else { return Close::Proceed };
+    let Some(recorder) = app.try_state::<Arc<Recorder>>() else { return false };
     if recorder.recording.lock().unwrap().is_none() || !crate::windows::closes_app(window) {
-        return Close::Proceed;
+        return false;
     }
     let mut asked = recorder.close_asked.lock().unwrap();
-    if asked.is_some_and(|at| at.elapsed() >= UNANSWERED) {
-        return Close::Quit;
-    }
-    asked.get_or_insert_with(Instant::now);
-    match crate::windows::request(app, window.label(), "confirm-recording-close") {
-        Ok(()) => Close::Wait,
-        Err(error) => {
-            eprintln!("Unable to ask about closing: {error}");
-            Close::Quit
+    if asked.is_none_or(|at| at.elapsed() < UNANSWERED) {
+        asked.get_or_insert_with(Instant::now);
+        match crate::windows::request(app, window.label(), "confirm-recording-close") {
+            Ok(()) => return true,
+            Err(error) => eprintln!("Unable to ask about closing: {error}"),
         }
     }
+    // No answer: the lecture is saved, and the close goes on as it would
+    // without one, which still waits for the window to save its notes.
+    *asked = None;
+    drop(asked);
+    recorder.stop();
+    let _ = app.emit("recording-changed", ());
+    false
 }
 
-/// The window is showing the question, so it is alive.
+/// The window is about to show the question, so it is alive. Returns whether
+/// there is still a lecture to ask about.
 #[cfg(any(windows, target_os = "linux"))]
 #[tauri::command]
-pub fn recording_close_asked(recorder: tauri::State<'_, Arc<Recorder>>) {
+pub fn recording_close_asked(recorder: tauri::State<'_, Arc<Recorder>>) -> bool {
     *recorder.close_asked.lock().unwrap() = None;
+    recorder.recording.lock().unwrap().is_some()
 }
 
 /// Saves the lecture, then closes the window as it would have without one.
@@ -501,8 +513,23 @@ pub fn recording_delete_model(recorder: tauri::State<'_, Arc<Recorder>>, model: 
 pub async fn recording_wav(recorder: tauri::State<'_, Arc<Recorder>>, document_id: String) -> Result<tauri::ipc::Response, String> {
     let core = recorder.core.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let audio = memnoter_core::recording_audio(core.data_dir(), &core.db, &document_id)?.ok_or("The audio is not on this computer yet")?;
-        Ok(tauri::ipc::Response::new(codec::wav(&codec::decode(&audio.path)?)))
+        // One at a time: a long lecture takes hundreds of megabytes.
+        static DECODING: Mutex<()> = Mutex::new(());
+        let _one = DECODING.lock().unwrap_or_else(|held| held.into_inner());
+        store::wav(&core, &document_id).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// How long a recording is, for a player that decodes it only when asked to.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub async fn recording_seconds(recorder: tauri::State<'_, Arc<Recorder>>, document_id: String) -> Result<Option<f64>, String> {
+    let core = recorder.core.clone();
+    tauri::async_runtime::spawn_blocking(move || match memnoter_core::recording_audio(core.data_dir(), &core.db, &document_id)? {
+        Some(audio) => codec::seconds(&audio.path),
+        None => Ok(None),
     })
     .await
     .map_err(|e| e.to_string())?
@@ -554,4 +581,28 @@ pub async fn recording_stop(app: tauri::AppHandle, recorder: tauri::State<'_, Ar
     recorder.stop();
     let _ = app.emit("recording-changed", ());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_download_is_not_installed_after_all() {
+        let dir = std::env::temp_dir().join(format!("memnoter-download-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = &model::VOICES;
+        std::fs::write(spec.partial(&dir), "model").unwrap();
+        // The first attempt was cancelled and a second one started.
+        let download = Mutex::new(Download { model: Some(spec.id), attempt: 2, ..Default::default() });
+        assert!(!finish(&download, 1, spec, &dir, Ok(true)));
+        assert!(!spec.downloaded(&dir) && spec.partial(&dir).is_file());
+        download.lock().unwrap().model = None;
+        assert!(!finish(&download, 2, spec, &dir, Ok(true)));
+        assert!(!spec.downloaded(&dir));
+        download.lock().unwrap().model = Some(spec.id);
+        assert!(finish(&download, 2, spec, &dir, Ok(true)));
+        assert!(spec.downloaded(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

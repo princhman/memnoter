@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatLabel, deletion, showEverything, skippedRanges, transcriptRows } from "../src/lib/lecture-transcript.ts";
+import { chatLabel, deletion, keptPosition, showEverything, skippedRanges, transcriptRows } from "../src/lib/lecture-transcript.ts";
 
 const line = (t, end, voice) => ({ t: t * 1000, end: end * 1000, text: `${t}`, voice });
 const transcript = {
@@ -36,4 +36,13 @@ test("a deletion stops at its neighbours and says when the lecturer is in it", (
   assert.deepEqual(deletion(transcript, 1, 1), { range: [10_700, 13_300], lecturer: false });
   assert.deepEqual(deletion(transcript, 4, 5), { range: [23_700, 30_300], lecturer: true });
   assert.deepEqual(deletion(transcript, 3, 4, transcript.chats[0]), { range: [19_700, 27_000], lecturer: false });
+});
+
+test("deleting a part keeps the position at the same words", () => {
+  // Removed before the position, after it, and around it.
+  assert.equal(keptPosition(30_000, [], [[5000, 10_000]]), 25_000);
+  assert.equal(keptPosition(3000, [], [[5000, 10_000]]), 3000);
+  assert.equal(keptPosition(7000, [], [[5000, 10_000]]), 5000);
+  // Only what was deleted since moves it.
+  assert.equal(keptPosition(25_000, [[5000, 10_000]], [[5000, 10_000], [12_000, 14_000]]), 23_000);
 });

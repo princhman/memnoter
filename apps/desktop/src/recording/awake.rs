@@ -74,7 +74,11 @@ impl Awake {
             Reason: REASON_CONTEXT_0 { SimpleReasonString: PWSTR(reason.as_mut_ptr()) },
         };
         let request = unsafe { PowerCreateRequest(&context) }.ok().filter(|&request| {
-            unsafe { PowerSetRequest(request, PowerRequestSystemRequired) }.is_ok()
+            let set = unsafe { PowerSetRequest(request, PowerRequestSystemRequired) }.is_ok();
+            if !set {
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(request) };
+            }
+            set
         });
         if request.is_none() {
             eprintln!("The computer could not be kept awake");

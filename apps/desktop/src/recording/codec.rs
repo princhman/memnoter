@@ -173,11 +173,15 @@ fn trim(file: &[u8]) -> (usize, Option<usize>) {
     edit().or_else(note).unwrap_or((0, None))
 }
 
-/// The same samples as a WAV file, for a webview that cannot play AAC.
-pub fn wav(pcm: &[u8]) -> Vec<u8> {
-    let size = pcm.len() as u32;
+/// The samples in an .m4a file as a WAV file, for a webview that cannot play
+/// AAC.
+pub fn decode_wav(path: &Path) -> Result<Vec<u8>, String> {
+    let mut wav = decode_after(path, 44)?;
+    let size = (wav.len() - 44) as u32;
     let format = words_le(&[16, 0x0001_0001, RATE as u32, 2 * RATE as u32, 0x0010_0002]);
-    [&b"RIFF"[..], &(36 + size).to_le_bytes(), b"WAVEfmt ", &format, b"data", &size.to_le_bytes(), pcm].concat()
+    let header = [&b"RIFF"[..], &(36 + size).to_le_bytes(), b"WAVEfmt ", &format, b"data", &size.to_le_bytes()].concat();
+    wav[..44].copy_from_slice(&header);
+    Ok(wav)
 }
 
 fn words_le(values: &[u32]) -> Vec<u8> {
@@ -186,20 +190,48 @@ fn words_le(values: &[u32]) -> Vec<u8> {
 
 /// Reads an .m4a file, with or without the extension, as 16-bit 16 kHz mono.
 pub fn decode(path: &Path) -> Result<Vec<u8>, String> {
+    decode_after(path, 0)
+}
+
+/// How long an .m4a file plays, as it says itself, without decoding it.
+pub fn seconds(path: &Path) -> Result<Option<f64>, String> {
     let file = std::fs::read(path).map_err(text)?;
-    let (skip, length) = trim(&file);
+    Ok(length(&file).map(|samples| samples as f64 / RATE as f64))
+}
+
+/// The number of samples the file says it holds.
+fn length(file: &[u8]) -> Option<usize> {
+    let movie = || {
+        let movie = child(child(file, b"moov")?, b"mvhd")?;
+        let wide = *movie.first()? == 1;
+        let rate = number(movie, if wide { 20 } else { 12 }, 4)?;
+        let duration = if wide { number(movie, 24, 8)? } else { number(movie, 16, 4)? };
+        Some((duration.checked_mul(RATE as u64)? / rate.max(1)) as usize)
+    };
+    trim(file).1.or_else(movie).filter(|&samples| samples > 0)
+}
+
+/// The decoded samples after `lead` empty bytes, held only once.
+fn decode_after(path: &Path, lead: usize) -> Result<Vec<u8>, String> {
+    let file = std::fs::read(path).map_err(text)?;
+    let (mut skip, mut left) = trim(&file);
+    // Room for all of it at once, so that a long lecture is not copied while
+    // it grows. A damaged file cannot ask for more than its size allows.
+    let expected = length(&file).unwrap_or(0).min(file.len().saturating_mul(32));
+    let mut out = Vec::with_capacity(lead + 2 * expected);
+    out.resize(lead, 0);
     let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(file)), Default::default());
     let mut format = symphonia::default::get_probe()
         .format(Hint::new().with_extension("m4a"), source, &FormatOptions::default(), &MetadataOptions::default())
         .map_err(text)?
         .format;
     let track = format.default_track().ok_or_else(|| text("there is no audio in the file"))?;
-    let (id, mut rate) = (track.id, track.codec_params.sample_rate.unwrap_or(RATE as u32));
+    let id = track.id;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(text)?;
-    let mut mono = Vec::new();
-    loop {
+    let (mut mono, mut samples, mut resampler) = (Vec::new(), Vec::new(), None);
+    while left != Some(0) {
         let packet = match format.next_packet() {
             Ok(packet) => packet,
             Err(Symphonia::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
@@ -210,22 +242,25 @@ pub fn decode(path: &Path) -> Result<Vec<u8>, String> {
         }
         let audio = decoder.decode(&packet).map_err(text)?;
         let spec = *audio.spec();
-        rate = spec.rate;
         let mut buffer = SampleBuffer::<f32>::new(audio.capacity() as u64, spec);
         buffer.copy_interleaved_ref(audio);
         let channels = spec.channels.count().max(1);
+        mono.clear();
         mono.extend(buffer.samples().chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+        samples.clear();
+        if spec.rate == RATE as u32 {
+            samples.extend(mono.iter().map(|&s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16));
+        } else {
+            resampler.get_or_insert_with(|| super::capture::Resampler::new(spec.rate)).push(&mono, &mut samples);
+        }
+        let skipped = skip.min(samples.len());
+        skip -= skipped;
+        let kept = &samples[skipped..];
+        let kept = &kept[..left.map_or(kept.len(), |n| n.min(kept.len()))];
+        left = left.map(|n| n - kept.len());
+        out.extend(kept.iter().flat_map(|s| s.to_le_bytes()));
     }
-    let samples: Vec<i16> = if rate == RATE as u32 {
-        mono.iter().map(|&s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16).collect()
-    } else {
-        let mut out = Vec::new();
-        super::capture::Resampler::new(rate).push(&mono, &mut out);
-        out
-    };
-    let start = skip.min(samples.len());
-    let end = length.map_or(samples.len(), |n| (start + n).min(samples.len()));
-    Ok(samples[start..end].iter().flat_map(|s| s.to_le_bytes()).collect())
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -245,6 +280,8 @@ mod tests {
         encode(&pcm, &path).unwrap();
         let back = decode(&path).unwrap();
         assert_eq!(back.len(), pcm.len());
+        assert_eq!(seconds(&path).unwrap(), Some(3.0));
+        assert_eq!(decode_wav(&path).unwrap()[44..], back);
         let loud = back.as_chunks::<2>().0.iter().position(|&b| i16::from_le_bytes(b).unsigned_abs() > 3000).unwrap();
         assert!((loud as i64 - RATE as i64).abs() < 160, "{loud}");
         // 32 kbps, so three hours stays under the file limit.

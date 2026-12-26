@@ -14,9 +14,9 @@ export default function CloseWhileRecording() {
     let disposed = false;
     let stop: (() => void) | undefined;
     void listen("confirm-recording-close", () => {
-      setOpen(true);
-      // Without this answer, the next press of close quits.
-      void call("recording_close_asked").catch(console.error);
+      // Without this answer, the next press of close stops the lecture and
+      // closes. A window too slow for that has nothing left to ask about.
+      void call<boolean>("recording_close_asked").then(setOpen).catch(console.error);
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; }).catch(console.error);
     return () => { disposed = true; stop?.(); };
   }, []);

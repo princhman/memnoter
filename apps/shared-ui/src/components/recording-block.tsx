@@ -5,7 +5,7 @@ import { ToolButton } from "@/components/ui/tool-button";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { TranscriptLines } from "@/components/recording-transcript";
-import { canFilter, showEverything, skippedRanges, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
+import { canFilter, keptPosition, showEverything, skippedRanges, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
 import { call, fileUrl, isNativeHost, isTauri } from "@/lib/backend";
 import { IS_IOS, IS_MAC } from "@/lib/platform";
 import { documentDisplayName } from "@/lib/document-kinds";
@@ -28,10 +28,21 @@ async function readRecording(documentId: string, contentId: string) {
   return (await response.blob()).slice(0, undefined, "audio/mp4");
 }
 
+/** The timer's last value for each recording stopped here, its length until the
+ *  audio can be read. */
+const recorded = new Map<string, number>();
+
 export function Recording({ doc, open: initiallyOpen = false, named = true }: { doc: DocumentRecord; open?: boolean; named?: boolean }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [open, setOpen] = useState(initiallyOpen);
-  const [url, setUrl] = useState<string>();
+  // Decoding a long lecture takes a lot of memory, so it waits to be played.
+  const [lazy] = useState(needsDecoding);
+  const [asked, setAsked] = useState<string>();
+  const wantsPlay = useRef(false);
+  const content = doc.contentId ?? doc.id;
+  const [source, setSource] = useState<{ content: string; url: string }>();
+  const url = source?.content === content ? source.url : undefined;
+  const load = !lazy || asked === content;
   const [failed, setFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [at, setAt] = useState(0);
@@ -41,6 +52,14 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
   // Until it is saved to Files there is nothing to play.
   const filed = !docs || docs.some(other => other.id === doc.id);
   const recording = status?.active?.id === doc.id ? status.active : null;
+  if (recording) recorded.set(doc.id, recording.seconds);
+  const ready = doc.available && filed;
+  const stated = useQuery({
+    queryKey: ["recording-seconds", doc.id, content],
+    queryFn: () => call<number | null>("recording_seconds", { documentId: doc.id }),
+    enabled: lazy && ready,
+  }).data;
+  const total = (lazy && !url ? stated : length) || recorded.get(doc.id) || 0;
   const transcript = useQuery({
     queryKey: ["recording-transcript", doc.id],
     queryFn: () => call<Transcript | null>("recording_transcript", { documentId: doc.id }),
@@ -83,17 +102,36 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
     return () => window.clearInterval(timer);
   });
 
+  // Deleting a part moves what follows it, and the position with it.
+  const cuts = transcript ? JSON.stringify(transcript.cuts ?? []) : undefined;
+  const seen = useRef(cuts);
   useEffect(() => {
-    if (!doc.available || !filed) return;
+    const before = seen.current;
+    if (cuts === undefined) return;
+    seen.current = cuts;
+    if (before === undefined || before === cuts) return;
+    const next = keptPosition(at * 1000, JSON.parse(before), JSON.parse(cuts)) / 1000;
+    setAt(next);
+    if (audio.current?.readyState) audio.current.currentTime = next;
+  }, [cuts]);
+
+  useEffect(() => {
+    if (!ready || !load) return;
     let mounted = true;
     let created: string | undefined;
     setFailed(false);
-    void readRecording(doc.id, doc.contentId ?? doc.id).then(blob => {
+    void readRecording(doc.id, content).then(blob => {
       if (!mounted) return;
-      setUrl(created = URL.createObjectURL(blob));
+      setSource({ content, url: created = URL.createObjectURL(blob) });
     }).catch(() => { if (mounted) setFailed(true); });
-    return () => { mounted = false; if (created) URL.revokeObjectURL(created); };
-  }, [doc.available, doc.contentId, doc.id, filed]);
+    return () => {
+      mounted = false;
+      setPlaying(false);
+      if (!created) return;
+      setSource(undefined);
+      URL.revokeObjectURL(created);
+    };
+  }, [ready, load, content, doc.id]);
 
   const downloaded = status?.models.some(model => model.id === status.model && model.downloaded);
   const waiting = !status ? (isNativeHost() ? "The transcript appears after your desktop syncs" : "No transcript yet")
@@ -102,11 +140,19 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
     : recording ? "The transcript appears as you speak."
     : progress ? null : "Transcribing…";
   const state = !transcript && status?.enabled && downloaded ? progress?.state : undefined;
+  const playWhenLoaded = () => {
+    wantsPlay.current = true;
+    setAsked(content);
+  };
   const play = (ms: number) => {
     const element = audio.current;
-    if (!element || !url) return;
-    element.currentTime = ms / 1000;
-    void element.play();
+    if (element && url) {
+      element.currentTime = ms / 1000;
+      void element.play();
+    } else if (lazy && ready) {
+      setAt(ms / 1000);
+      playWhenLoaded();
+    }
   };
   // Cutting waits until nothing is still reading the recording.
   const canDelete = canRecordLectures() && !!status && !recording && !status.pending.includes(doc.id) && doc.available;
@@ -117,19 +163,28 @@ export function Recording({ doc, open: initiallyOpen = false, named = true }: { 
       {!doc.available ? <span className="text-sm text-muted-foreground">{doc.updating ? "Updating…" : "Downloading…"}</span>
         : failed ? <span className="text-sm text-muted-foreground">This recording could not be played.</span>
         : <div className="flex w-full max-w-md items-center gap-2">
-            <audio ref={audio} preload="metadata" src={url}
+            <audio key={content} ref={audio} preload="metadata" src={url}
+              onLoadedMetadata={event => {
+                const element = event.currentTarget;
+                if (at && at < element.duration) element.currentTime = at;
+                if (wantsPlay.current) { wantsPlay.current = false; void element.play(); }
+              }}
               onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
               onTimeUpdate={event => { skip(); setAt(event.currentTarget.currentTime); }}
-              onDurationChange={event => setLength(event.currentTarget.duration || 0)} />
-            <ToolButton type="button" label={playing ? "Pause" : "Play"} disabled={!url} onClick={() => {
+              onDurationChange={event => {
+                setLength(event.currentTarget.duration || 0);
+                if (event.currentTarget.duration) recorded.delete(doc.id);
+              }} />
+            <ToolButton type="button" label={playing ? "Pause" : "Play"} disabled={!url && !(lazy && ready && !load)} onClick={() => {
+              if (!url) return playWhenLoaded();
               const element = audio.current!;
               if (element.paused) void element.play(); else element.pause();
             }}>{playing ? <Pause /> : <Play />}</ToolButton>
-            <input type="range" aria-label="Position" min={0} max={length} step="any" value={at} disabled={!length}
+            <input type="range" aria-label="Position" min={0} max={total} step="any" value={at} disabled={!url || !length}
               onChange={event => { audio.current!.currentTime = Number(event.target.value); }}
               className="recording-position min-w-0 flex-1 cursor-pointer"
-              style={{ "--played": `${length ? (at / length) * 100 : 0}%` } as CSSProperties} />
-            <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{clock(at)} / {clock(recording?.seconds ?? length)}</span>
+              style={{ "--played": `${total ? (at / total) * 100 : 0}%` } as CSSProperties} />
+            <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{clock(at)} / {clock(recording?.seconds ?? total)}</span>
           </div>}
       {/* The progress shares the toggle's row, so it never moves the lines. */}
       <div className="flex h-7 flex-wrap items-center gap-x-3 text-sm text-muted-foreground">

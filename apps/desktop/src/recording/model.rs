@@ -68,12 +68,17 @@ impl Spec {
         Ok(Fetch::start(self.url(), self.partial(dir)))
     }
 
-    /// Moves a finished download into place if it is the pinned file.
-    pub fn verify(&self, dir: &Path) -> Result<(), String> {
+    /// Whether a finished download is the pinned file. This takes a while.
+    pub fn check(&self, dir: &Path) -> Result<bool, String> {
         let mut file = std::fs::File::open(self.partial(dir)).map_err(|e| e.to_string())?;
         let mut hash = sha2::Sha256::new();
         std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
-        if format!("{:x}", hash.finalize()) != self.sha256 {
+        Ok(format!("{:x}", hash.finalize()) == self.sha256)
+    }
+
+    /// Moves a checked download into place, or throws a damaged one away.
+    pub fn install(&self, dir: &Path, intact: bool) -> Result<(), String> {
+        if !intact {
             std::fs::remove_file(self.partial(dir)).map_err(|e| e.to_string())?;
             return Err("The download was damaged. Try again.".into());
         }
@@ -142,7 +147,14 @@ fn download(url: &str, partial: &Path, cancelled: &std::sync::Mutex<bool>) -> Re
     let response = request.call().map_err(|e| text(&e))?;
     let resumed = response.status() == 206;
     let mut body = response.into_body().into_reader();
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(partial).map_err(|e| text(&e))?;
+    // The answer may come after a cancel, when a retry owns the file.
+    let mut file = {
+        let cancelled = cancelled.lock().unwrap();
+        if *cancelled {
+            return Ok(());
+        }
+        std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(partial).map_err(|e| text(&e))?
+    };
     let mut buffer = vec![0; 1 << 16];
     loop {
         let read = body.read(&mut buffer).map_err(|e| text(&e))?;
@@ -255,5 +267,25 @@ mod tests {
         let got = spread(1000, 2000, " ab cd. fghij ");
         assert_eq!(got.iter().map(|w| (w.t, w.end, w.text.as_str())).collect::<Vec<_>>(), [(1000, 1200, "ab"), (1200, 1500, "cd."), (1500, 2000, "fghij")]);
         assert!(spread(0, 0, "  ").is_empty());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn an_answer_after_a_cancel_leaves_the_partial_file_alone() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model", server.local_addr().unwrap());
+        let partial = std::env::temp_dir().join(format!("memnoter-model-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&partial, "kept").unwrap();
+        let answer = std::thread::spawn(move || {
+            let mut stream = server.accept().unwrap().0;
+            let _ = stream.read(&mut [0; 1024]);
+            // A 200 to a range request would start the file again.
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew").unwrap();
+        });
+        download(&url, &partial, &std::sync::Mutex::new(true)).unwrap();
+        answer.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&partial).unwrap(), "kept");
+        std::fs::remove_file(partial).unwrap();
     }
 }

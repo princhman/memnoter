@@ -105,3 +105,12 @@ export function chatLabel([start, end]: Range) {
   const seconds = Math.round((end - start) / 1000);
   return `Chat hidden, ${seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`}`;
 }
+
+/** Where the words at `ms` are once the deleted parts change from `before` to
+ *  `after`, both in the time of the whole recording. A position inside a newly
+ *  deleted part moves to where it was cut. */
+export function keptPosition(ms: number, before: Range[], after: Range[]) {
+  let original = ms;
+  for (const [start, end] of before) if (start <= original) original += end - start;
+  return after.reduce((left, [start, end]) => left - Math.max(0, Math.min(end, original) - start), original);
+}
