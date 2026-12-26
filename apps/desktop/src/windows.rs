@@ -17,7 +17,7 @@ struct Exit {
     waiting: Vec<String>,
 }
 
-fn request(app: &AppHandle, label: &str, event: &str) -> tauri::Result<()> {
+pub(crate) fn request(app: &AppHandle, label: &str, event: &str) -> tauri::Result<()> {
     app.emit_to(EventTarget::webview_window(label), event, ())
 }
 
@@ -174,6 +174,15 @@ pub fn confirm_window_close(window: WebviewWindow) -> Result<(), String> {
         advance_exit(app, pending.as_ref().unwrap()).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Whether closing this window ends the app: see `confirm_window_close`.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn closes_app(window: &tauri::Window) -> bool {
+    let app = window.app_handle();
+    let others = app.webview_windows().keys().any(|label| label.starts_with("note-") && label != window.label());
+    let main_hidden = || app.get_webview_window("main").is_none_or(|main| !main.is_visible().unwrap_or(true));
+    !others && (window.label() == "main" || main_hidden())
 }
 
 pub fn close_requested(window: &tauri::Window) {

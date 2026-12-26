@@ -1,5 +1,6 @@
 import { AudioControl } from "./audio-control";
-import { audioLabel, backMediaAlt, isBackMedia, mediaAlt } from "@/lib/card-audio";
+import { NoteRecording } from "./recording-block";
+import { audioLabel, backMediaAlt, isBackMedia, mediaAlt, recordingId } from "@/lib/card-audio";
 import { MENU_PANEL_OVERLAP } from "./ui/surface";
 import { TAP_DURATION_MS, TAP_MOVEMENT_PX, DOUBLE_TAP_MS, DOUBLE_TAP_DISTANCE_PX } from "@/lib/pointer-gestures";
 import { useEditorHost } from "@/lib/editor-host-context";
@@ -23,7 +24,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { NodeViewWrapper, useEditorState, type NodeViewProps } from "@tiptap/react";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { NodeSelection } from "@tiptap/pm/state";
-import { call as invoke, fileUrl as convertFileSrc, isTauri, postNativeEvent } from "../lib/backend.ts";
+import { call as invoke, fileUrl as convertFileSrc, isNativeHost, isTauri, postNativeEvent } from "../lib/backend.ts";
 import { AlignLeft, AlignCenter, AlignRight, BetweenHorizontalStart, Captions, Subtitles, Scan, Scaling, Contrast, Crop, Maximize2, LoaderCircle, Pencil, TextCursorInput, Trash2, WrapText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
@@ -792,9 +793,11 @@ export const SavedImage = ImageSchema.extend({
 function InlineMediaView(props: NodeViewProps) {
   const { fileId, alt } = props.node.attrs;
   const audio = audioLabel(alt);
-  if (!audio || !fileId) return <SavedImageView {...props} />;
+  const recording = recordingId(props.node.attrs.src);
+  if (!audio || !(fileId || recording)) return <SavedImageView {...props} />;
   return <NodeViewWrapper as="span" contentEditable={false}>
-    <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />
+    {recording ? (isTauri() || isNativeHost() ? <NoteRecording documentId={recording} name={audio.name} /> : audio.name)
+      : <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />}
   </NodeViewWrapper>;
 }
 

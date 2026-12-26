@@ -36,7 +36,7 @@
 
   <main id="main" class="page">
     <h1>Privacy policy</h1>
-    <p class="description">Last updated <time datetime="2026-11-26">26 November 2026</time></p>
+    <p class="description">Last updated <time datetime="2026-12-24">24 December 2026</time></p>
 
     <div class="policy" style="margin-top: 28px; padding-top: 0">
       <section>
@@ -51,7 +51,15 @@
 
       <section>
         <h2>Data on your device</h2>
-        <p>Notes, flashcards, images, review history, imported PDFs and annotations are stored on your device. Memnoter uploads them only when sync is on.</p>
+        <p>Notes, flashcards, images, lecture recordings, transcripts, review history, imported PDFs and annotations are stored on your device. Memnoter uploads them only when sync is on.</p>
+      </section>
+
+      <section>
+        <h2>Lecture recording</h2>
+        <p>Lecture recording is off until you turn it on in Settings. Memnoter uses the microphone only while you are recording. Recording continues in the background until you stop it, though a call can pause it and low storage can stop it.</p>
+        <p>iPhone and iPad record but do not transcribe. Your desktop makes the transcript and tells speakers apart on the device. We do not send audio or transcripts to a transcription service. With sync on, your device encrypts them before upload, like your other content. Your device’s own backups, such as iCloud Backup on iPhone and iPad or Time Machine on Mac, and a backup folder you choose in Memnoter can also include recordings.</p>
+        <p>Speakers are told apart within a single recording. Memnoter does not identify people by voice or keep voiceprints.</p>
+        <p>Recordings can include other people. Ask for permission where the law or your university requires it.</p>
       </section>
 
       <section>
@@ -67,12 +75,14 @@
         <p>On iPhone and iPad, Settings → Sync → <strong>Delete account</strong> removes your sync account and encrypted server data. Your local data stays on your devices.</p>
         <p>On Mac, Windows and Linux, Settings → Sync → <strong>Delete cloud data…</strong> removes the encrypted cloud copy and keeps your account. Email us for help deleting the account.</p>
         <p>We keep a deletion record tied to an account ID to block old sign-ins. Cloudflare retains recovery copies of deleted sync data for up to 30 days and technical logs for a few days before removing them.</p>
+        <p>Deleting part of a recording removes its audio and words on that device, and on your other devices when they next sync. Earlier copies can remain in daily backups on your devices, in files you exported and in the encrypted sync history.</p>
       </section>
 
       <section>
         <h2>Service providers and updates</h2>
         <p>Cloudflare hosts this site and sync, stores synced data and sends sign-in emails. It receives your IP address when you connect to the site or sync. Sync keeps technical logs to diagnose problems.</p>
         <p>While in use, the app checks for releases up to once a day. The App Store version checks Apple’s App Store. TestFlight and desktop versions check GitHub. The desktop updater also checks GitHub at startup or on request and downloads updates there. Apple and GitHub receive your IP address when your device connects.</p>
+        <p>On desktop, turning on lecture recording downloads speech models from Hugging Face, which receives your IP address.</p>
         <p><strong>No ads, tracking or product analytics.</strong> Memnoter uses no third-party SDKs for these purposes.</p>
       </section>
 

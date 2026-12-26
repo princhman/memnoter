@@ -12,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { ChevronLeft } from "lucide-react";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
+import { useUnfiledRecording } from "@/lib/lecture";
 import { updatePdfPane, usePdfPane, useWorksheetOpen } from "@/lib/pdf-pane";
 import { acceptsPanelShortcut, action, matchesShortcut } from "@/lib/shortcuts";
 import { registerCommand } from "@/lib/commands";
@@ -40,7 +41,8 @@ export function NoteWithPdfs({ moduleId, children, showModulePage = true }: { mo
   const root = useRef<HTMLDivElement>(null);
   const setPaneWidth = useCallback((width: number) => updatePdfPane(moduleId, { width }), [moduleId]);
   // A remembered file that was since deleted falls back to the list.
-  const active = docs.find(doc => doc.id === pane.active);
+  const unfiled = useUnfiledRecording(pane.active, docs);
+  const active = docs.find(doc => doc.id === pane.active) ?? unfiled;
   const open = pane.open;
   const chat = useChatShowing();
   const shown = open && !chat;

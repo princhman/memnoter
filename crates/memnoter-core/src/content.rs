@@ -185,6 +185,17 @@ fn delete_module_data_inner(
     // Other devices learn the new owner, or a new device would look for the
     // image under the deleted note and never download it.
     sync::publish_file_owners(&tx)?;
+    // Their audio goes below. With ownership moves another computer can still
+    // bring a recording back, so it keeps its words as it keeps its bytes.
+    if !ownership {
+        for table in ["recording_transcripts", "recording_views", "recording_cuts", "recording_audio"] {
+            tx.execute(
+                &format!("delete from {table} where document_id in (select id from documents where module_id=?1 and kind='recording')"),
+                [module_id],
+            )
+            .map_err(db_err)?;
+        }
+    }
     let files = {
         let mut stmt = tx
             .prepare("select id from files where module_id = ?1 union select id from documents where module_id = ?1")

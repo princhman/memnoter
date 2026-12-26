@@ -1,6 +1,8 @@
 import { changedRanges, isImageNode } from "../cards.ts";
 import { NodeSelection, Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
-import type { NodeType } from "@tiptap/pm/model";
+import type { NodeType, Slice } from "@tiptap/pm/model";
+import { chainCommands, splitBlock } from "@tiptap/pm/commands";
+import { splitListItem } from "@tiptap/pm/schema-list";
 import type { EditorView } from "@tiptap/pm/view";
 import { changesOutsideSection, getFocusedSectionRange } from "../section-focus";
 
@@ -23,6 +25,19 @@ export function addLineAfterPastedImage(tr: Transaction, sectionEnd?: number) {
   if (!after.parent.canReplaceWith(after.index(), after.index(), paragraph)) return false;
   tr.insert(imageEnd, paragraph.create());
   tr.setSelection(TextSelection.create(tr.doc, imageEnd + 1)).scrollIntoView();
+  return true;
+}
+
+// A recording's player fills its line, so carry on writing under it.
+function pasteRecording(view: EditorView, slice: Slice) {
+  if (view.state.selection.$from.parent.type.spec.code) return false;
+  const range = getFocusedSectionRange(view.state);
+  const tr = view.state.tr.replaceSelection(slice);
+  if (range && changesOutsideSection(tr, range)) return false;
+  view.dispatch(tr.setMeta("paste", true).setMeta("uiEvent", "paste"));
+  const { listItem, taskItem } = view.state.schema.nodes;
+  chainCommands(...[listItem, taskItem].filter(Boolean).map(type => splitListItem(type)), splitBlock)(
+    view.state, split => view.dispatch(split.scrollIntoView()));
   return true;
 }
 
@@ -83,6 +98,7 @@ export function imageTextPlugin(type: NodeType) {
     key: new PluginKey("image-text"),
     props: {
       handlePaste(view, event, slice) {
+        if (event.clipboardData?.getData("text/html").includes("data-memnoter-recording")) return pasteRecording(view, slice);
         if (event.clipboardData?.files.length || !slice.content.childCount ||
             !slice.content.content.every(node => node.type === type)) return false;
         const range = getFocusedSectionRange(view.state);

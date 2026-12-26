@@ -43,7 +43,7 @@ pub(crate) async fn pick_documents(
     let results: Vec<Result<serde_json::Value, String>> = tauri::async_runtime::spawn_blocking(move || {
         // Unassigned files can only be PDFs; other kinds need a module.
         let extensions: Vec<&str> = if module_id.is_none() { vec!["pdf"] } else {
-            std::iter::once("zip").chain(std::iter::once("pdf")).chain(std::iter::once("doc")).chain(std::iter::once("ppt")).chain(memnoter_core::documents::EDITABLE_KINDS.iter().map(|kind| kind.extension)).collect()
+            std::iter::once("zip").chain(std::iter::once("pdf")).chain(std::iter::once("doc")).chain(std::iter::once("ppt")).chain(memnoter_core::documents::EDITABLE_KINDS.iter().filter(|kind| kind.kind != "recording").map(|kind| kind.extension)).collect()
         };
         rfd::FileDialog::new().set_title("Add documents")
             .add_filter("Documents", &extensions).pick_files().unwrap_or_default()

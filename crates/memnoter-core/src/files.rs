@@ -246,9 +246,36 @@ pub fn read_file(
             |r| r.get(0),
         )
         .map_err(db_err)?;
+    refuse_deleted_audio(&conn, &file_id)?;
 
     let bytes = std::fs::read(expected_path).map_err(db_err)?;
     Ok(FileContents { bytes, file_type })
+}
+
+/// Refuses recording audio that can still hold a deleted part: the current
+/// audio until it is trimmed, and any it has moved on from until it is swept.
+fn refuse_deleted_audio(conn: &Connection, file_id: &str) -> CommandResult<()> {
+    let recording: Option<String> = conn
+        .query_row("select id from documents where content_id=?1 and kind='recording'", [file_id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    let replaced: bool = conn
+        .query_row(
+            "select exists(select 1 from document_assets a join documents d on d.id=a.document_id
+             where a.content_id=?1 and d.kind='recording')
+             and not exists(select 1 from documents where content_id=?1)",
+            [file_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let untrimmed = match recording {
+        Some(id) => crate::recordings::outdated(conn, &id, file_id)?,
+        None => false,
+    };
+    if replaced || untrimmed {
+        return Err("The recording is updating".into());
+    }
+    Ok(())
 }
 
 pub fn resolve_card_image(data_dir: &Path, db: &Db, file_id: String) -> CommandResult<String> {
@@ -258,6 +285,7 @@ pub fn resolve_card_image(data_dir: &Path, db: &Db, file_id: String) -> CommandR
         r.get::<_, String>(0)
     })
     .map_err(db_err)?;
+    refuse_deleted_audio(&conn, &file_id)?;
     if !expected.is_file() {
         return Err("Image is unavailable".into());
     }

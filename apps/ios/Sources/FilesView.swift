@@ -11,6 +11,8 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     let pageCount: Int?
     let createdAt: Int64
     let available: Bool
+    /// Held back until a part deleted elsewhere is out of the audio.
+    var updating: Bool? = nil
     var contentId: String? = nil
 
     var symbol: String {
@@ -19,6 +21,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         case "pptx": "rectangle.on.rectangle"
         case "latex": "function"
         case "handwriting": "signature"
+        case "recording": "waveform"
         default: "doc.text"
         }
     }
@@ -30,6 +33,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         case "pptx": "Presentation"
         case "latex": "LaTeX"
         case "handwriting": "Handwriting"
+        case "recording": "Recording"
         default: kind.uppercased()
         }
     }
@@ -38,6 +42,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         switch kind {
         case "docx", "pptx": typeLabel.lowercased()
         case "handwriting": "handwriting document"
+        case "recording": "recording"
         default: "\(typeLabel) file"
         }
     }
@@ -62,7 +67,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     }
 
     var metadata: String {
-        guard available else { return "Downloading" }
+        guard available else { return updating == true ? "Updating" : "Downloading" }
         if kind == "pdf", let pageCount { return pageCount == 1 ? "1 page" : "\(pageCount) pages" }
         return typeLabel
     }

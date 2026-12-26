@@ -41,6 +41,7 @@ struct SettingsView: View {
     @AppStorage("sidebarSectionsEnabled") private var sidebarSectionsEnabled = false
     @AppStorage("learnAhead") private var learnAhead = false
     @AppStorage("autoCorrectPastedImages") private var adaptImages = false
+    @AppStorage("lectureRecording") private var lectureRecording = false
     @AppStorage("foldableBlocksInOutline") private var defaultBlocks = false
     @AppStorage("moduleNavigation") private var navigation = ModuleNavigation()
     @State private var target: String?
@@ -128,6 +129,14 @@ struct SettingsView: View {
                         Toggle(isOn: $skipCardsCreatedToday) {
                             Text("Skip cards added to this device today")
                             Text("Wait until midnight to review newly indexed cards, including those from synced notes.")
+                        }
+                    }
+                }
+                if matches("Lecture recording record audio transcript microphone") {
+                    Section("Lecture recording") {
+                        Toggle(isOn: $lectureRecording) {
+                            Text("Lecture recording")
+                            Text("The transcript is made on your desktop.")
                         }
                     }
                 }

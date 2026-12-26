@@ -6,7 +6,9 @@ mkdir -p "$DERIVED_FILE_DIR"
 cat > "$plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict/></plist>
+<plist version="1.0"><dict>
+<key>UIBackgroundModes</key><array><string>audio</string></array>
+</dict></plist>
 PLIST
 if [ "$CONFIGURATION" != Debug ] || [ -z "${MEMNOTER_EDITOR_DEV_URL:-}" ]; then exit 0; fi
 url=${MEMNOTER_EDITOR_DEV_URL%/}

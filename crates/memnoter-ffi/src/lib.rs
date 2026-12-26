@@ -59,6 +59,22 @@ impl MemnoterCore {
     pub fn dispatch(&self, command: String, args_json: String) -> Result<String, MemnoterError> {
         memnoter_core::dispatch(&self.core, &command, &args_json).map_err(Into::into)
     }
+    /// Files a lecture recorded by the host. Repeating it for the same id is safe.
+    pub fn add_recording(
+        &self,
+        id: String,
+        module_id: Option<String>,
+        name: String,
+        path: String,
+    ) -> Result<(), MemnoterError> {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        memnoter_core::add_recording(self.core.data_dir(), &self.core.db, id, module_id, name, bytes)
+            .map_err(Into::into)
+    }
+    pub fn free_recording_name(&self, base: String) -> Result<String, MemnoterError> {
+        memnoter_core::free_recording_name(self.core.data_dir(), &self.core.db, base)
+            .map_err(Into::into)
+    }
     /// A synchronous launch-time check; the host owns the background executor.
     pub fn daily_backup(&self) -> Result<(), MemnoterError> {
         memnoter_core::backups::daily_backup(&self.core).map_err(Into::into)

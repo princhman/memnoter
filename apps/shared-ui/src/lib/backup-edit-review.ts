@@ -9,7 +9,7 @@ import { applySavedContent, readNoteContent } from "./content";
 import { listDocuments } from "./documents";
 import { isNoteFromNewerVersion, noteSchema } from "./editor-schema";
 import { isSchemaReadOnly } from "./guarded-collaboration";
-import { backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
+import { backupImageExtension, backupNoteRevision, backupPdfAppendix, backupRecordingPath, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
 import { applyPendingSaves, saveQueue } from "./saves";
 import type { Module } from "./types";
 import { assertWritable } from "./write-lifecycle";
@@ -101,7 +101,8 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
       const prefix = file.section == null ? "" : "../";
       const input: DiffInput = {
         edited: file.markdown,
-        imagePath: id => Object.prototype.hasOwnProperty.call(images, id) ? `${prefix}attachments/${id}.${backupImageExtension(images[id])}` : "",
+        imagePath: id => backupRecordingPath(pdfs, id, prefix)
+          ?? (Object.prototype.hasOwnProperty.call(images, id) ? `${prefix}attachments/${id}.${backupImageExtension(images[id])}` : ""),
         pdfAppendix: file.section == null ? backupPdfAppendix(pdfs, module.id) : "",
       };
       if (file.section != null) {

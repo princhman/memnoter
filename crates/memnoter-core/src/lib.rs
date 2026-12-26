@@ -146,6 +146,8 @@ pub struct FileType {
     pub file_type: String,
 }
 
+pub mod recordings;
+pub use recordings::*;
 pub mod documents;
 pub mod pdf_annotations;
 pub use documents::*;

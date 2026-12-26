@@ -222,6 +222,7 @@ struct TabletNoteTools: View {
     let actions: AnyView
     let contents: AnyView
     let hasPdf: Bool
+    var lecture: AnyView? = nil
 
     var body: some View {
         HStack(spacing: 16) {
@@ -234,6 +235,7 @@ struct TabletNoteTools: View {
                     .accessibilityLabel("Contents")
                     .popover(isPresented: $showingContents) { contents }
             }
+            lecture
             Menu {
                 if hasPdf {
                     Button("Undo", systemImage: "arrow.uturn.backward") { session.exec(.undo) }.disabled(!session.state.canUndo)

@@ -79,6 +79,10 @@ actor CoreClient {
         }
         return PdfChunkReply(offset: args.offset, total: Int(size), data: bytes.base64EncodedString())
     }
+    func addRecording(id: String, moduleId: String?, name: String, file: URL) throws {
+        try core.addRecording(id: id, moduleId: moduleId, name: name, path: file.path)
+    }
+    func freeRecordingName(_ base: String) throws -> String { try core.freeRecordingName(base: base) }
     func dailyBackup() throws { try core.dailyBackup() }
 }
 

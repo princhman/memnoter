@@ -181,6 +181,18 @@ pub fn retain_all(conn: &Connection, excluded_module: Option<&str>) -> CommandRe
 
 // PDFs can be source provenance for worksheets or unknown future roots.
 pub(crate) fn is_leased(conn: &Connection, id: &str) -> CommandResult<bool> {
+    // A recording pasted into a note only points at it; deleting it in Files
+    // wins, and the player left behind says it is unavailable.
+    let recording: bool = conn
+        .query_row(
+            "select exists(select 1 from documents where id=?1 and kind='recording')",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if recording {
+        return Ok(false);
+    }
     retain_all(conn, None)?;
     let modules = conn
         .prepare("select module_id from shared_image_refs where file_id=?1")

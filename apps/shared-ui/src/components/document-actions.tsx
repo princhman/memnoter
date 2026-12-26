@@ -1,10 +1,11 @@
 import { DocumentIcon, documentKinds, documentDownloadName } from "@/lib/document-kinds";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Ellipsis, FolderInput, FolderOpen, FolderPlus, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
+import { Copy, Ellipsis, FolderInput, FolderOpen, FolderPlus, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { deleteDocument, renameDocument, revealDocument, type DocumentRecord } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
+import { canRecordLectures, copyRecording } from "@/lib/lecture";
 import { isNativeHost, isTauri } from "@/lib/backend";
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { documentsKey } from "@/lib/use-documents";
@@ -91,6 +92,7 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
       {isTauri() && <Item disabled={!doc.available} onClick={() => {
         void revealDocument(doc.id).catch(error => toast.error(String(error instanceof Error ? error.message : error)));
       }}><FolderOpen />{IS_MAC ? "Show in Finder" : IS_WINDOWS ? "Show in File Explorer" : "Show in folder"}</Item>}
+      {doc.kind === "recording" && canRecordLectures() && <Item onClick={() => copyRecording(doc)}><Copy />Copy</Item>}
       <Item onClick={() => setAction("rename")}><Pencil />Rename</Item>
       {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
       {onNewFolder && <Item onClick={onNewFolder}><FolderPlus />New folder</Item>}
