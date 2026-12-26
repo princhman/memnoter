@@ -178,6 +178,12 @@ export function useNoteEditor({
   onChange?: (editor: Editor) => void;
 }) {
   const host = useEditorHost();
+  // The editor keeps the options from its first render. Publish the outline to
+  // the store this component renders now, and only from the editor it shows:
+  // an editor from a discarded render can publish an empty outline later.
+  const outline = useRef(tocStore);
+  outline.current = tocStore;
+  const shown = useRef<Editor | null>(null);
   const editor = useEditor(
     {
       editable: isSuccess,
@@ -206,7 +212,9 @@ export function useNoteEditor({
         insertImages: (currentEditor, files, position, transfer) => {
           void insertImages(currentEditor, files, position, transfer);
         },
-        onTocUpdate: (content) => tocStore.setState(() => content),
+        onTocUpdate: (content, from) => {
+          if (!shown.current || from === shown.current) outline.current.setState(() => content);
+        },
       }),
       editorProps: {
         handleClick: (view, pos, event) => {
@@ -283,7 +291,10 @@ export function useNoteEditor({
   );
 
   useLayoutEffect(() => {
-    if (editor) startInitialBinding(editor);
+    shown.current = editor;
+    if (!editor) return;
+    outline.current.setState(() => editor.storage.tableOfContents?.content ?? []);
+    startInitialBinding(editor);
   }, [editor]);
 
   useLayoutEffect(() => watchWriteAdmission(blocked => {

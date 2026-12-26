@@ -55,7 +55,7 @@ function publishOutline(editor: Editor, onUpdate: NonNullable<NoteExtensionOptio
   });
   editor.storage.tableOfContents.content = items;
   editor.storage.tableOfContents.anchors = items.map(item => item.dom);
-  onUpdate(items);
+  onUpdate(items, editor);
 }
 
 export type ImageTransfer = "paste" | "drop";
@@ -68,7 +68,7 @@ type NoteExtensionOptions = {
   ui?: { mention?: typeof Mention; pdfTextQuote?: typeof PdfTextQuote; mermaidView?: AnyExtension; inlineMath?: AnyExtension; mathBlock?: AnyExtension; savedImage?: typeof SavedImage; inlineImage?: typeof InlineImage; menus?: AnyExtension[] };
   insertImages?: (editor: Editor, files: File[], position: number, transfer?: ImageTransfer) => void;
   scrollContainer?: () => HTMLElement | null;
-  onTocUpdate?: (content: TableOfContentData) => void;
+  onTocUpdate?: (content: TableOfContentData, editor?: Editor) => void;
   onFirstRender?: () => void;
   sidebarSectionsEnabled?: () => boolean;
   withCardTransfers?: WithCardTransfers;
@@ -168,7 +168,7 @@ export function noteExtensions({
       onDestroy() {},
     }) : TableOfContents).configure({
       scrollParent: () => scrollContainer?.() ?? window,
-      onUpdate: onTocUpdate,
+      onUpdate: onTocUpdate && (content => onTocUpdate(content)),
     }),
     FindHighlights.configure({
       searchDebounceMs: 100,

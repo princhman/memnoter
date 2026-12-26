@@ -9,3 +9,9 @@
   top: 0.45em;
   accent-color: var(--primary);
 }
+
+/* A Markdown file beside a note sits at the window's right edge. Keep its
+   Contents rail there, clear of the note's rail beside the pane. */
+[data-markdown-document="pane"] nav.toc {
+  right: 1.25rem;
+}
