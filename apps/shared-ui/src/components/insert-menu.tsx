@@ -347,6 +347,8 @@ export function filterItems(query: string, editor: Editor, options?: InsertComma
   const q = query.toLowerCase().trim();
   const items: InsertItem[] = (options?.notesShortcuts || options?.allowedActions?.includes("Text")) ? [{
     group: "Blocks", title: "Text", notesShortcut: "block.text", icon: Type, keywords: ["text", "paragraph"], hint: "",
+    // Turns the block into text, so it is offered only where the block is something else.
+    when: editor => !editor.isActive("paragraph"),
     run: (editor, range) => { editor.chain().focus().deleteRange(range).setParagraph().run(); },
   }, ...ITEMS] : ITEMS;
   return items.filter(item => (options?.flashcards !== false || item.group !== "Flashcards") &&
