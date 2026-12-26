@@ -4,8 +4,11 @@
 import { makeRows, type Word } from "./question-detect.ts";
 
 export type Box = [x0: number, y0: number, x1: number, y1: number];
-/** One drawn subpath or image. `straight` means only horizontal and vertical edges. */
-export type Graphic = { box: Box; straight: boolean; image: boolean };
+/**
+ * One drawn subpath or image. `straight` means only horizontal and vertical
+ * edges. `pen` means stroked with a round cap and join, as handwriting is.
+ */
+export type Graphic = { box: Box; straight: boolean; image: boolean; pen?: boolean };
 /**
  * `hidden` is answer space, `ignored` is page furniture (frames, margin rules,
  * footers), and `weak` (a lone marks label) counts only right after content.
@@ -23,7 +26,7 @@ const CAPTION = /^(?:figure|fig\.|table|diagram|graph)\s*\d/i;
 const overlaps = (a: Box, b: Box, gap: number) => a[0] <= b[2] + gap && b[0] <= a[2] + gap && a[1] <= b[3] + gap && b[1] <= a[3] + gap;
 const union = (a: Box, b: Box): Box => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
 
-type Ops = Record<"save" | "restore" | "transform" | "paintFormXObjectBegin" | "paintFormXObjectEnd" | "constructPath" | "endPath" | "setFillRGBColor" | "setStrokeRGBColor" | "stroke" | "closeStroke" | "fill" | "eoFill" | "paintImageXObject" | "paintInlineImageXObject" | "paintImageMaskXObject" | "paintSolidColorImageMask", number>;
+type Ops = Record<"save" | "restore" | "transform" | "paintFormXObjectBegin" | "paintFormXObjectEnd" | "beginAnnotation" | "endAnnotation" | "constructPath" | "endPath" | "setFillRGBColor" | "setStrokeRGBColor" | "setFont" | "showText" | "setTextRenderingMode" | "setLineCap" | "setLineJoin" | "setGState" | "stroke" | "closeStroke" | "fill" | "eoFill" | "paintImageXObject" | "paintInlineImageXObject" | "paintImageMaskXObject" | "paintSolidColorImageMask", number>;
 
 const multiply = (a: number[], b: number[]) => [
   a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
@@ -34,19 +37,27 @@ const multiply = (a: number[], b: number[]) => [
 export function pageGraphics(fnArray: ArrayLike<number>, argsArray: ArrayLike<unknown>, ops: Ops, viewport: { width: number; height: number; transform: number[] }): Graphic[] {
   const { width: W, height: H } = viewport;
   const out: Graphic[] = [];
-  let state = { matrix: viewport.transform, fill: "#000000", stroke: "#000000" };
+  let state = { matrix: viewport.transform, fill: "#000000", stroke: "#000000", cap: 0, join: 0 };
   const saved: (typeof state)[] = [];
   const point = (x: number, y: number) => {
     const m = state.matrix;
     return [(m[0] * x + m[2] * y + m[4]) / W, (m[1] * x + m[3] * y + m[5]) / H];
   };
   const bounds = (points: number[][]): Box => [Math.min(...points.map(p => p[0])), Math.min(...points.map(p => p[1])), Math.max(...points.map(p => p[0])), Math.max(...points.map(p => p[1]))];
+  let annotation = 0;
   for (let i = 0; i < fnArray.length; i++) {
     const op = fnArray[i], args = argsArray[i] as unknown[];
-    if (op === ops.save) saved.push({ ...state });
+    // Annotations draw in their own coordinates; ink ones are passed in by their rectangles.
+    if (op === ops.beginAnnotation) annotation++;
+    else if (op === ops.endAnnotation) annotation--;
+    else if (annotation) continue;
+    else if (op === ops.save) saved.push({ ...state });
     else if (op === ops.restore || op === ops.paintFormXObjectEnd) state = saved.pop() ?? state;
     else if (op === ops.transform) state.matrix = multiply(state.matrix, args as number[]);
     else if (op === ops.paintFormXObjectBegin) { saved.push({ ...state }); if (args[0]) state.matrix = multiply(state.matrix, args[0] as number[]); }
+    else if (op === ops.setLineCap) state.cap = Number(args[0]);
+    else if (op === ops.setLineJoin) state.join = Number(args[0]);
+    else if (op === ops.setGState) for (const [key, value] of args[0] as [string, number][]) { if (key === "LC") state.cap = value; else if (key === "LJ") state.join = value; }
     else if (op === ops.setFillRGBColor) state.fill = String(args[0]).toLowerCase();
     else if (op === ops.setStrokeRGBColor) state.stroke = String(args[0]).toLowerCase();
     else if (op === ops.paintImageXObject || op === ops.paintInlineImageXObject || op === ops.paintImageMaskXObject || op === ops.paintSolidColorImageMask) {
@@ -60,7 +71,8 @@ export function pageGraphics(fnArray: ArrayLike<number>, argsArray: ArrayLike<un
       const white = stroked ? state.stroke === "#ffffff" : filled ? state.fill === "#ffffff" : state.fill === "#ffffff" && state.stroke === "#ffffff";
       if (paint === ops.endPath || white || !data) continue;
       let points: number[][] = [], straight = true;
-      const flush = () => { if (points.length > 1) out.push({ box: bounds(points), straight, image: false }); points = []; straight = true; };
+      const pen = stroked && state.cap === 1 && state.join === 1;
+      const flush = () => { if (points.length > 1) out.push({ box: bounds(points), straight, image: false, pen }); points = []; straight = true; };
       const to = (x: number, y: number) => {
         const next = point(x, y), last = points[points.length - 1];
         if (last && Math.abs(next[0] - last[0]) * W > 0.6 && Math.abs(next[1] - last[1]) * H > 0.6) straight = false;
@@ -82,6 +94,25 @@ export function pageGraphics(fnArray: ArrayLike<number>, argsArray: ArrayLike<un
   return out;
 }
 
+/**
+ * Fonts that are only ever painted invisibly: the text a scanner read from
+ * handwriting or an image, which is not on the page to be seen.
+ */
+export function invisibleFonts(fnArray: ArrayLike<number>, argsArray: ArrayLike<unknown>, ops: Ops): Set<string> {
+  const hidden = new Set<string>(), shown = new Set<string>();
+  let state = { font: "", mode: 0 };
+  const saved: (typeof state)[] = [];
+  for (let i = 0; i < fnArray.length; i++) {
+    const op = fnArray[i], args = argsArray[i] as unknown[];
+    if (op === ops.save) saved.push({ ...state });
+    else if (op === ops.restore) state = saved.pop() ?? state;
+    else if (op === ops.setFont) state.font = String(args[0]);
+    else if (op === ops.setTextRenderingMode) state.mode = Number(args[0]);
+    else if (op === ops.showText) (state.mode === 3 ? hidden : shown).add(state.font);
+  }
+  return new Set([...hidden].filter(font => !shown.has(font)));
+}
+
 /** Graphics that touch, gathered into one figure, table, box or line each. */
 function clusters(graphics: Graphic[]): Graphic[] {
   const sorted = [...graphics].sort((a, b) => a.box[1] - b.box[1]);
@@ -99,8 +130,38 @@ function clusters(graphics: Graphic[]): Graphic[] {
   return [...made.values()];
 }
 
-export function answerSpace(words: Word[], graphics: Graphic[]): AnswerSpace {
-  const hidden: Box[] = [], ignored: Box[] = [], weak: Box[] = [];
+/**
+ * Handwriting: pen strokes on or between answer lines, grids or empty boxes,
+ * except those beside printed text.
+ */
+function handwriting(words: Word[], graphics: Graphic[]) {
+  const middle = ([x0, y0, x1, y1]: Box) => [(x0 + x1) / 2, (y0 + y1) / 2];
+  // A long straight stroke is a ruled line, and a very long curve a plotted graph.
+  const pen = graphics.filter(g => g.pen && Math.max(g.box[2] - g.box[0], g.box[3] - g.box[1]) < (g.straight ? 0.08 : 0.25));
+  if (!pen.length) return new Set<Graphic>();
+  const rows = makeRows(words);
+  const ruled = graphics.filter(g => g.straight && !g.image && !pen.includes(g)).map(g => g.box);
+  const lines = ruled.filter(([x0, y0, x1, y1]) => y1 - y0 < 0.008 && x1 - x0 > 0.5);
+  for (const row of rows) if (row.t.search(LEADER) >= 0) lines.push([row.x, row.y1, row.x1, row.y1]);
+  const boxes = ruled.filter(([x0, y0, x1, y1]) => x1 - x0 > 0.4 && y1 - y0 > 0.06
+    && !words.some(w => { const [x, y] = middle([w[0], w[1], w[2], w[3]]); return x > x0 && x < x1 && y > y0 && y < y1; }));
+  const printed = rows.filter(row => {
+    const left = row.t.replace(LEADER, " ").replace(MARKS, " ").trim();
+    return left && !BOILERPLATE.test(left);
+  });
+  return new Set(pen.filter(g => {
+    const [x, y] = middle(g.box);
+    // Writing sits on its line, so the line is mostly below it.
+    return (lines.some(line => x > line[0] - 0.06 && x < line[2] + 0.06 && line[1] - y > -0.03 && line[1] - y < 0.05)
+      || boxes.some(box => x > box[0] && x < box[2] && y > box[1] && y < box[3]))
+      && !printed.some(row => y > row.y0 - 0.004 && y < row.y1 + 0.004);
+  }));
+}
+
+export function answerSpace(words: Word[], drawn: Graphic[]): AnswerSpace {
+  const strokes = handwriting(words, drawn);
+  const graphics = drawn.filter(g => !strokes.has(g));
+  const hidden: Box[] = [...strokes].map(g => g.box), ignored: Box[] = [], weak: Box[] = [];
   const content: ReturnType<typeof makeRows> = [];
   const labels: { row: (typeof content)[number]; text: string }[] = [];
   for (const row of makeRows(words)) {

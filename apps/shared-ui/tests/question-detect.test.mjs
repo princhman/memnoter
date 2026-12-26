@@ -3,7 +3,7 @@ import test from 'node:test';
 import { detectQuestionLabels } from '../src/lib/question-detect.ts';
 import { draftQuestions } from '../src/lib/question-detect-draft.ts';
 import { pageWords } from '../src/lib/question-detect-words.ts';
-import { answerSpace, contentSpans, Ink, pageGraphics } from '../src/lib/question-detect-space.ts';
+import { answerSpace, contentSpans, Ink, invisibleFonts, pageGraphics } from '../src/lib/question-detect-space.ts';
 
 // A page from [x, y, text] lines; every word is 0.008 wide per character.
 function page(...lines) {
@@ -122,7 +122,7 @@ test('splits pdf.js items into words and joins touching pieces', () => {
   assert.ok(Math.abs(words[0][1] - 0.49) < 1e-9);
 });
 
-const ops = Object.fromEntries(['save', 'restore', 'transform', 'paintFormXObjectBegin', 'paintFormXObjectEnd', 'constructPath', 'endPath', 'setFillRGBColor', 'setStrokeRGBColor', 'stroke', 'closeStroke', 'fill', 'eoFill', 'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask'].map((name, i) => [name, i + 1]));
+const ops = Object.fromEntries(['save', 'restore', 'transform', 'paintFormXObjectBegin', 'paintFormXObjectEnd', 'constructPath', 'endPath', 'setFillRGBColor', 'setStrokeRGBColor', 'setFont', 'showText', 'setTextRenderingMode', 'setLineCap', 'setLineJoin', 'setGState', 'stroke', 'closeStroke', 'fill', 'eoFill', 'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask'].map((name, i) => [name, i + 1]));
 const viewport = { width: 1000, height: 1000, transform: [1, 0, 0, 1, 0, 0] };
 const rule = (x0, y, x1) => [ops.constructPath, [ops.stroke, [[0, x0, y, 1, x1, y]]]];
 const rectangle = (x0, y0, x1, y1) => [ops.constructPath, [ops.stroke, [[0, x0, y0, 1, x1, y0, 1, x1, y1, 1, x0, y1, 4]]]];
@@ -151,4 +151,30 @@ test('ends a crop at the last content and splits it around answer space', () => 
   paint(450, 700, Ink.Answer);
   paint(720, 735, Ink.Weak); // marks on an answer line
   assert.deepEqual(contentSpans(rows, 1000), [[10, 125], [320, 400]]);
+});
+
+const curve = (x, y) => [ops.constructPath, [ops.stroke, [[0, x, y, 2, x + 5, y - 8, x + 12, y - 8, x + 16, y]]]];
+
+test('treats pen strokes on answer lines as answer space, not diagrams or ink beside the question', () => {
+  const { words } = page(
+    [0.1, 0.1, 'Draw the state machine and count the ways.'],
+  );
+  const drawn = [
+    curve(320, 552), // a printed graph on the lines, drawn with the default caps
+    rule(70, 500, 930), rule(70, 530, 930), rule(70, 570, 930),
+    [ops.setLineCap, [1]], [ops.setLineJoin, [1]],
+    curve(700, 111), // circled beside the question
+    curve(300, 250), // a printed diagram, away from any line
+    curve(200, 566), curve(230, 566), curve(400, 525),
+  ];
+  const graphics = pageGraphics(drawn.map(d => d[0]), drawn.map(d => d[1]), ops, viewport);
+  const space = answerSpace(words, graphics);
+  const strokes = space.hidden.filter(box => box[3] - box[1] > 0.002).map(box => Math.round(box[0] * 100) / 100);
+  assert.deepEqual(strokes.sort(), [0.2, 0.23, 0.4]);
+  assert.equal(space.hidden.length, 6);
+});
+
+test('finds the fonts a scanner layer paints invisibly', () => {
+  const shown = [[ops.setFont, ['printed']], [ops.showText, []], [ops.setTextRenderingMode, [3]], [ops.setFont, ['scanned']], [ops.showText, []]];
+  assert.deepEqual([...invisibleFonts(shown.map(d => d[0]), shown.map(d => d[1]), ops)], ['scanned']);
 });

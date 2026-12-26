@@ -3,9 +3,9 @@
 // window stays responsive.
 import { OPS, type PDFDocumentProxy } from "pdfjs-dist";
 import { detectQuestionLabels, type PageWords } from "./question-detect.ts";
-import { readPageWords } from "./question-detect-words.ts";
+import { pageWords, readPageWords, type TextItem } from "./question-detect-words.ts";
 import { draftQuestions, type CropBox, type DraftNode } from "./question-detect-draft.ts";
-import { answerSpace, contentSpans, Ink, pageGraphics, type AnswerSpace } from "./question-detect-space.ts";
+import { answerSpace, contentSpans, Ink, pageGraphics, invisibleFonts, type AnswerSpace, type Graphic } from "./question-detect-space.ts";
 import { cropPdfCanvas } from "./pdf-quote";
 import type { CropDraft } from "./question-bank";
 
@@ -78,8 +78,19 @@ export async function detectPdfQuestions(pdf: PDFDocumentProxy, signal: AbortSig
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
     await page.render({ canvas, viewport }).promise;
+    const view = page.getViewport({ scale: 1 });
+    // Pen annotations are handwriting wherever they fall in the answer space.
+    const ink: Graphic[] = (await page.getAnnotations()).filter(a => a.subtype === "Ink").map(a => {
+      const [x0, y0, x1, y1] = view.convertToViewportRectangle(a.rect);
+      return { straight: false, image: false, pen: true, box: [Math.min(x0, x1) / view.width, Math.min(y0, y1) / view.height, Math.max(x0, x1) / view.width, Math.max(y0, y1) / view.height] };
+    });
     const list = await page.getOperatorList();
-    const space = answerSpace(words[pageIndex].words, pageGraphics(list.fnArray, list.argsArray, OPS, page.getViewport({ scale: 1 })));
+    const graphics = pageGraphics(list.fnArray, list.argsArray, OPS, view).concat(ink);
+    // What a scanner read from handwriting is not printed text.
+    const unseen = graphics.some(g => g.pen) ? invisibleFonts(list.fnArray, list.argsArray, OPS) : new Set<string>();
+    const text = !unseen.size ? words[pageIndex].words : pageWords(
+      (await page.getTextContent()).items.filter(item => "str" in item && !unseen.has(item.fontName)) as TextItem[], view, () => false).words;
+    const space = answerSpace(text, graphics);
     const rotation = (((page.rotate % 360) + 360) % 360) as CropDraft["rotation"];
     for (const { id, order, box } of wanted.filter(w => w.box.pageIndex === pageIndex)) {
       const parts: DetectedCrop[] = [];
