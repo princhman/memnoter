@@ -125,6 +125,10 @@ pub fn run() {
     };
     spelling::apply_saved_language(&context.config().identifier);
     let builder = tauri::Builder::default();
+    #[cfg(all(desktop, debug_assertions))]
+    let builder = builder.append_invoke_initialization_script(
+        "window.__MEMNOTER_ONBOARDING_DEBUG__ = true;",
+    );
     #[cfg(target_os = "macos")]
     let builder = builder.manage(drawing::DrawingGate::default());
     #[cfg(target_os = "macos")]

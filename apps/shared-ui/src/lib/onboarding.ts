@@ -1,4 +1,4 @@
-import { call } from "./backend";
+import { call, isSecondaryWindow, isTauri } from "./backend";
 import { cardsChanged } from "./card-events";
 import { contentKey } from "./content";
 import { modulesCache } from "./modules";
@@ -11,12 +11,15 @@ import type { Module } from "./types";
 declare global {
   interface Window {
     __MEMNOTER_ONBOARDING_PREVIEW__?: boolean;
+    __MEMNOTER_ONBOARDING_DEBUG__?: boolean;
   }
 }
 
-// The desktop browser preview supplies an isolated, offline core. Enable the
-// walkthrough there first so its temporary module cannot enter a user's vault.
-export const onboardingAvailable = import.meta.env.DEV && !IS_IOS && window.__MEMNOTER_ONBOARDING_PREVIEW__ === true;
+// Recovery and the tour share the primary desktop window so a second window
+// cannot remove the module while the walkthrough is running.
+export const onboardingAvailable = !IS_IOS && (isTauri()
+  ? window.__MEMNOTER_ONBOARDING_DEBUG__ === true && !isSecondaryWindow()
+  : import.meta.env.DEV && window.__MEMNOTER_ONBOARDING_PREVIEW__ === true);
 export const REPLAY_ONBOARDING = "memnoter:replay-onboarding";
 export const ONBOARDING_SEEN = "app-preference:onboardingSeen";
 const journalKey = "memnoter:onboarding-module";
