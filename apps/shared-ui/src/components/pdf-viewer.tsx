@@ -7,6 +7,7 @@ import { type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/li
 import { toast } from "sonner";
 import { registerQuestionCrop, useBankGate, type CropDraft } from "@/lib/question-bank";
 import { QuestionCropDialog } from "./question-crop-dialog";
+import { QuestionDetectDialog } from "./question-detect-dialog";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { usePdfFind, PdfFindHighlights } from "./pdf-find";
 import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
@@ -230,7 +231,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const [questionCropping, setQuestionCropping] = useState(false);
   const [questionDraft, setQuestionDraft] = useState<CropDraft | null>(null);
   useEffect(() => () => { if (questionDraft) URL.revokeObjectURL(questionDraft.url); }, [questionDraft]);
-  useEffect(() => { setQuestionDraft(null); setQuestionCropping(false); }, [doc.id]);
+  const [detectingQuestions, setDetectingQuestions] = useState(false);
+  useEffect(() => { setQuestionDraft(null); setQuestionCropping(false); setDetectingQuestions(false); }, [doc.id]);
   const nativeSelectionMenu = nativeTools && isNativeHost();
   // Native workspaces keep their note editor and its quote controls mounted.
   const quoteInNote = showQuoteNavigation ?? (fullscreen && !!moduleId);
@@ -1289,6 +1291,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       {annotations.error || (!annotations.ready ? "Loading annotations…" : "Saving annotations…")}
       {annotations.error && <button type="button" className="ml-2 underline" disabled={writeBlocked} onClick={() => { try { annotations.retry(); } catch (error) { setQuoteError(error instanceof Error ? error.message : String(error)); } }}>Retry annotations</button>}
     </div>}
+    {detectingQuestions && bankEnabled && moduleId && pdf && <QuestionDetectDialog pdf={pdf} moduleId={moduleId} documentId={doc.id} onClose={() => setDetectingQuestions(false)} />}
     {moduleId && bankEnabled && questionDraft && <QuestionCropDialog moduleId={moduleId} draft={questionDraft} onClose={() => setQuestionDraft(null)} onSaved={() => { setQuestionCropping(true); setAnnotationArea(false); setSelecting(true); }} />}
     {!nativeTools && <ReaderTools fullscreen={fullscreen} leading={leading} trailing={trailing ??
       (IS_IOS && destinations.fullscreen && <PdfViewDestination fullscreen={destinations.fullscreen} />)}>
@@ -1352,7 +1355,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     </div>}
     {(selecting || cropping || quoteError || (quoteInNote && pending?.moduleId === moduleId)) && <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex max-h-[calc(100%-1.5rem)] justify-center">
       <div className="pdf-hint pointer-events-auto flex min-w-0 max-w-sm flex-wrap items-center gap-2 overflow-y-auto rounded-lg floating-surface p-2 text-xs shadow-md [overflow-wrap:anywhere]" role="status">
-        {selecting && !pending && <><span className="min-w-0 flex-1">{questionCropping ? "Drag around the question or part" : annotationArea ? "Drag to highlight or comment on an area" : "Drag to select a quote"}</span><ToolButton size="icon-xs" className="pdf-menu-close" label="Exit selection" hint={!IS_IOS ? pdfShortcutHint(pdfToolActions.read) : undefined} onClick={cancelSelection}><X /></ToolButton></>}
+        {selecting && !pending && <><span className="min-w-0 flex-1">{questionCropping ? "Drag around the question or part" : annotationArea ? "Drag to highlight or comment on an area" : "Drag to select a quote"}</span>{questionCropping && <Button size="xs" variant="secondary" disabled={!pdf || writeBlocked} onClick={() => { cancelSelection(); setDetectingQuestions(true); }}>Detect questions</Button>}<ToolButton size="icon-xs" className="pdf-menu-close" label="Exit selection" hint={!IS_IOS ? pdfShortcutHint(pdfToolActions.read) : undefined} onClick={cancelSelection}><X /></ToolButton></>}
         {cropping && (questionCropping ? "Preparing question crop…" : "Preparing quote…")}{quoteError && <span role="alert">{quoteError}</span>}
         {quoteInNote && pending?.moduleId === moduleId && <>{pending.status === "draft" ? "Quote ready" : pending.status === "saving" ? "Saving quote" : "Quote needs attention"}<IconTooltip label="Open note" hint={formatKeys(action("pdf.quote.insert").keys)}><Button size="xs" aria-keyshortcuts="Meta+Enter Control+Enter" disabled={pending.status !== "draft"} onClick={openQuoteNote}>Open note</Button></IconTooltip>{pending.status === "draft" && <Button size="xs" variant="ghost" onClick={() => pendingPdfQuote.setState(current => current?.id === pending.id && current.status === "draft" ? null : current)}>Discard</Button>}</>}
       </div>
