@@ -68,6 +68,12 @@ test('a part running over pages gets a region on each, without running heads', (
   assert.deepEqual(questions[1].boxes.map(box => box.pageIndex), [1]);
 });
 
+test('a copyright line at the foot of the page stays out of the crop', () => {
+  const { questions } = draft([page([0.08, 0.1, `1. ${filler}`], [0.12, 0.5, filler], [0.08, 0.9, '© Examining Board 2022'])]);
+  const { y, height } = questions[0].boxes[0].rect;
+  assert.ok(y + height <= 0.9);
+});
+
 test('two columns read left then right', () => {
   const lines = [];
   for (let i = 0; i < 3; i++) {

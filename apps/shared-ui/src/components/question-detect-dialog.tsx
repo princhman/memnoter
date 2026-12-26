@@ -93,12 +93,12 @@ export function QuestionDetectDialog({ pdf, moduleId, documentId, onClose }: { p
 
   const skipped = found?.skipped ?? 0;
   return <Dialog open onOpenChange={open => { if (!open && !adding) onClose(); }}>
-    <DialogContent showCloseButton={false} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-2xl">
+    <DialogContent showCloseButton={false} className="flex h-[85dvh] flex-col overflow-hidden sm:max-w-2xl">
       <DialogHeader>
         <DialogTitle>Detected questions</DialogTitle>
         {skipped > 0 && <DialogDescription>{skipped === 1 ? "1 page without readable text was skipped." : `${skipped} pages without readable text were skipped.`}</DialogDescription>}
       </DialogHeader>
-      <div className="min-h-0 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {!found && !error && <p role="status" className="text-muted-foreground">Reading page {reading.page} of {reading.of}…</p>}
         {found && !list.length && <p className="text-muted-foreground">No questions found. Crop them by hand instead.</p>}
         <ul className="grid gap-3">
@@ -119,7 +119,7 @@ export function QuestionDetectDialog({ pdf, moduleId, documentId, onClose }: { p
       <DialogFooter>
         <Button variant="ghost" disabled={!!adding} onClick={onClose}>Cancel</Button>
         <Button disabled={!count || !!adding || query.isLoading || !!query.error} onClick={() => void add()}>
-          {adding ? <span role="status">Adding {Math.min(adding.done + 1, adding.of)} of {adding.of}…</span> : `Add ${count} ${count === 1 ? "question" : "questions"}`}
+          {adding ? <span role="status">Adding {Math.min(adding.done + 1, adding.of)} of {adding.of}…</span> : found ? `Add ${count} ${count === 1 ? "question" : "questions"}` : "Add questions"}
         </Button>
       </DialogFooter>
     </DialogContent>

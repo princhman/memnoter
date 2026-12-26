@@ -66,6 +66,8 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
   pages.forEach((page, pageIndex) => {
     if (!page.usable || page.cover) { running = null; return; }
     const columns = [...new Set([...page.rows.map(r => r.col), ...page.parts.map(p => p.col)])].sort();
+    // A copyright line above the footer margin stays out of the crops.
+    const floor = Math.min(page.bottom, ...page.rows.filter(r => r.y0 > 0.85 && /©|copyright/i.test(r.t)).map(r => r.y0 - PAD));
     for (const col of columns) {
       const rows = page.rows.filter(r => r.col === col && !repeated(r));
       let own: Extent | undefined;
@@ -76,7 +78,7 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
 
       // What precedes the first label here continues the question from before.
       let lead = rows.filter(r => !labels.length || r.y0 < labels[0].s - 0.002);
-      let stop = labels.length ? labels[0].s - PAD : page.bottom;
+      let stop = labels.length ? labels[0].s - PAD : floor;
       let ended = false;
       const end = lead.find(r => ENDS.test(r.t.trim()));
       if (end) { stop = Math.min(stop, end.y0 - PAD); ended = true; }
@@ -96,7 +98,7 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
         // "1 (a) Find" opens both on one row: the row is the part's, not the question's.
         const shared = later.some(q => q.s <= label.s + PAD && q.depth > label.depth);
         const next = later.find(q => q.s > label.s + PAD);
-        const bottom = Math.min(label.e, next ? next.s - PAD : label.e);
+        const bottom = Math.min(label.e, next ? next.s - PAD : floor);
         if (!shared) {
           // A bare "3." above its first part is a label, not a question to crop.
           const leadsToPart = !!next && next.depth > label.depth && bottom - label.s < 0.035;
