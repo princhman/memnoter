@@ -1,3 +1,4 @@
+import { hideChat, useChatShowing } from "@/lib/agent/settings";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -23,6 +24,7 @@ function Files() {
 }
 
 function FilesView({ moduleId }: { moduleId?: string }) {
+  const chat = useChatShowing();
   const navigate = Route.useNavigate();
   const { data: docs, isSuccess, isFetching } = useDocuments();
   const [activeId, setActiveId] = useState(() => readFilesPreview(moduleId));
@@ -53,7 +55,11 @@ function FilesView({ moduleId }: { moduleId?: string }) {
       ? "flex min-h-0 min-w-0 basis-1/3 flex-col @min-[44rem]:max-w-sm"
       : "flex min-h-0 min-w-0 flex-1 flex-col"}>
       <FileBrowser references moduleId={moduleId} activeDocumentId={active?.id}
-        onOpen={doc => doc.kind === "webpage" ? openFullscreen(doc.id) : setPreview(doc.id)}
+        onOpen={doc => {
+          if (doc.kind === "webpage") return openFullscreen(doc.id);
+          hideChat();
+          setPreview(doc.id);
+        }}
         onUnassigned={() => {
           if (activeId) writeFilesPreview(undefined, activeId);
           void navigate({ to: "/files", search: {} });
@@ -67,6 +73,6 @@ function FilesView({ moduleId }: { moduleId?: string }) {
       ? <ResizablePdfPane width={paneWidth} onWidthChange={setPaneWidth} label="File preview">
         <div className="min-h-0 flex-1">{preview}</div>
       </ResizablePdfPane>
-      : <aside aria-label="File preview" className="min-h-0 min-w-0 flex-1 overflow-hidden">{preview}</aside>)}
+      : <aside aria-label="File preview" className={`min-h-0 min-w-0 flex-1 overflow-hidden ${chat ? "hidden" : ""}`}>{preview}</aside>)}
   </div>;
 }

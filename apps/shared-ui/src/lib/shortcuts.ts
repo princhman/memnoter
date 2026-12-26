@@ -43,7 +43,8 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "review.flag", title: "Flag card, in review", keys: "Mod-1…7" },
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
-  { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
+  { id: "agent.toggle", title: "Show or hide chat", keys: "Mod-j" },
+  { id: "pdf.toggle-pane", title: "Show or hide files", keys: "Mod-Shift-d" },
   { id: "pdf.open-beside", title: "Open beside note", keys: "Mod-Alt-o" },
   { id: "pdf.open-fullscreen", title: "Open full screen", keys: "Mod-Shift-o" },
   { id: "pdf.open-files", title: "Open in Files", keys: "Mod-Alt-Shift-o" },
@@ -179,6 +180,14 @@ export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Eleme
   if (target !== document.body && !scopes.some(scope => scope?.contains(target))) return false;
   const editable = target.closest('[contenteditable="true"]');
   return !editable || editable.matches('.ProseMirror') && (allowScopedEditor || !!editable.closest('[data-pdf-note]'));
+}
+
+/** Like a reader's shortcut, but also from anywhere in the side panel, so it can switch tabs. */
+export function acceptsPanelShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[], allowScopedEditor = false): boolean {
+  const target = event.target;
+  if (target instanceof Element && target.closest("[data-side-panel]") && !target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
+    return !event.defaultPrevented && !event.repeat && !event.isComposing;
+  return acceptsPdfShortcut(event, scopes, allowScopedEditor);
 }
 
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';

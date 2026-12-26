@@ -3,7 +3,7 @@ import { openWordDocument } from "@/lib/word-document-session";
 import { Suspense, useEffect, useRef, type ComponentProps } from "react";
 import { isNativeHost } from "@/lib/backend";
 import { documentKinds } from "@/lib/document-kinds";
-import { IS_MAC } from "@/lib/platform";
+import { IS_IOS } from "@/lib/platform";
 import { useBankGate } from "@/lib/question-bank";
 import { toast } from "sonner";
 import { PdfViewDestination } from "./pdf-view-destination";
@@ -41,7 +41,7 @@ function EditableDocumentViewer(props: ComponentProps<typeof PdfViewer>) {
     ...props, root, questionsEnabled, onError: showMoveError,
   });
   const Viewer = documentKinds[props.doc.kind].viewer;
-  const controls = IS_MAC
+  const controls = !IS_IOS
     ? <PdfViewDestination split menuLabel="Choose document destination" besideWorksheet={!!worksheetId} besideQuestions={besideQuestions} {...destinations} />
     : <>
         {showOpenBeside && <PdfViewDestination beside={destinations.beside ?? false} />}

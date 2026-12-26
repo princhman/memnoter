@@ -1,3 +1,6 @@
+import { hideChat } from "@/lib/agent/settings";
+import { toggleTab, useRegisterSide } from "@/lib/side-panel";
+import { SidePanelTabs, useSideTabbed } from "./side-panel-tabs";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { useQuery } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
@@ -12,7 +15,7 @@ import type { DocumentRecord } from "@/lib/documents";
 import { useModules } from "@/lib/modules";
 import { worksheetPdfRequest } from "@/lib/pdf-pane";
 import { documentName, parsePdfPane } from "@/lib/pdf-state";
-import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { acceptsPanelShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { useSyncedImageUrl } from "@/lib/synced-image";
 import { useDocuments } from "@/lib/use-documents";
 import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
@@ -153,7 +156,7 @@ function WorksheetReferenceNote({ moduleId, title, onBack }: { moduleId: string;
   </>;
 }
 
-function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string; view: ReferenceView; onChoose: (view: ReferenceView) => void }) {
+function WorksheetReferenceView({ moduleId, view, onChoose, actionsSlot }: { moduleId: string; view: ReferenceView; onChoose: (view: ReferenceView) => void; actionsSlot?: HTMLElement | null }) {
   const { data: docs = [] } = useDocuments();
   const { data: modules = [] } = useModules();
   const showFiles = () => onChoose({ kind: "files" });
@@ -162,7 +165,7 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
     <ActiveEditorProvider><DocumentViewer key={active.id} doc={active} worksheetReference
       leading={<ReferenceBack label="All files" title={documentName(active.name)} onBack={showFiles} />} /></ActiveEditorProvider>
   </div>;
-  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false}
+  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false} actionsSlot={actionsSlot}
     onOpen={doc => onChoose({ kind: "pdf", documentId: doc.id })}
     headerActions={<Button variant="ghost" size="sm" onClick={() => onChoose({ kind: "note" })}>Notes</Button>} />;
   const title = modules.find(module => module.id === moduleId)?.name || "Untitled note";
@@ -174,22 +177,27 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
 function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: BesideProps) {
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(() => parsePdfPane(null).width);
+  const tabbed = useSideTabbed();
+  const [actions, setActions] = useState<HTMLElement | null>(null);
   const [view, setView] = useState<ReferenceView>({ kind: "files" });
   const root = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const aside = useRef<HTMLElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   const scroll = useRef<number | null>(null);
   const outerScroll = useCallback(() => root.current?.parentElement?.closest<HTMLElement>(".app-scroll-container"), []);
   const pdfRequest = useSelector(worksheetPdfRequest, request =>
     request?.moduleId === moduleId && request.attemptId === attemptId ? request : null);
-  const toggle = useCallback(() => {
-    scroll.current = (open ? main.current : outerScroll())?.scrollTop ?? 0;
-    if (open && aside.current?.contains(document.activeElement)) {
-      trigger.current?.focus({ preventScroll: true });
-    }
-    setOpen(!open);
+  const show = useCallback(() => {
+    if (!open) scroll.current = outerScroll()?.scrollTop ?? 0;
+    hideChat();
+    setOpen(true);
   }, [open, outerScroll]);
+  const close = useCallback(() => {
+    scroll.current = main.current?.scrollTop ?? 0;
+    setOpen(false);
+  }, []);
+  useRegisterSide({ page: `worksheet:${attemptId}`, tabs: ["files"], view: "files", open, width, show, close, setWidth });
+  const toggle = useCallback(() => toggleTab("files"), []);
   useLayoutEffect(() => {
     const scroller = open ? main.current : outerScroll();
     if (scroll.current !== null && scroller) scroller.scrollTop = scroll.current;
@@ -199,18 +207,19 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     if (!pdfRequest || worksheetPdfRequest.state !== pdfRequest) return;
     if (!open) scroll.current = outerScroll()?.scrollTop ?? 0;
     setView({ kind: "pdf", documentId: pdfRequest.documentId });
+    hideChat();
     setOpen(true);
     worksheetPdfRequest.setState(() => null);
   }, [pdfRequest, open, outerScroll]);
 
   const shortcut = action("pdf.toggle-pane");
   useEffect(() => registerCommand({
-    id: "worksheet.open-beside", title: "Toggle files panel", shortcut: formatKeys(shortcut.keys),
+    id: "worksheet.open-beside", title: "Show or hide files", shortcut: formatKeys(shortcut.keys),
     keywords: ["open", "beside", "worksheet", "note", "file", "pdf", "image"], run: toggle,
   }), [shortcut.keys, toggle]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!matchesShortcut(event, shortcut.keys) || !acceptsPdfShortcut(event, [root.current, toolbar], true)) return;
+      if (!matchesShortcut(event, shortcut.keys) || !acceptsPanelShortcut(event, [root.current, toolbar], true)) return;
       event.preventDefault();
       event.stopPropagation();
       toggle();
@@ -219,16 +228,13 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [shortcut.keys, toggle, toolbar]);
 
-  const button = <ToolButton ref={trigger} label={open ? "Hide files" : "Show files"}
-    hint={formatKeys(shortcut.keys)} pressed={open} onClick={toggle} className="worksheet-beside-open shrink-0"><PanelRight /></ToolButton>;
   return <div ref={root} className="worksheet-beside" data-desktop-pane data-split={open || undefined}>
-    {toolbar && createPortal(button, toolbar)}
     <div ref={main} className={open ? "worksheet-beside-main app-scroll-container flex-1" : undefined}>
-      {!toolbar && <div className="worksheet-beside-fallback mx-auto flex max-w-3xl justify-end">{button}</div>}
       {children}
     </div>
-    {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside}>
-      <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} />
+    {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside} panel>
+      <SidePanelTabs tab="page" controls={tabbed ? <div ref={setActions} className="contents" /> : undefined} />
+      <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} actionsSlot={tabbed ? actions : undefined} />
     </ResizablePdfPane>}
   </div>;
 }

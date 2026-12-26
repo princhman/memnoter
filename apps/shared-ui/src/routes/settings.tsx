@@ -1,3 +1,4 @@
+import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
@@ -34,6 +35,7 @@ const settingsSections = [
   { id: "editor", label: "Editor" },
   { id: "review", label: "Review" },
   { id: "references", label: "References" },
+  { id: "agents", label: "Agents" },
   { id: "import-export", label: "Import and export" },
   { id: "about", label: "About" },
 ] as const;
@@ -63,6 +65,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean, references: boo
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     references: hasReferencesSetting ? [copy.references, ...(references ? [copy.savedPagesPlace, copy.citationStyle, ...(hasBridge ? [copy.pairing] : [])] : [])] : [],
+    agents: isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : [],
     "import-export": cardTransfers.map(({ setting }) => setting),
     about: [copy.about],
   };
@@ -120,8 +123,9 @@ function Settings() {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
   const index = searching ? settingsIndex(secondary, autoCorrectPastedImages, references) : undefined;
-  const availableSections = settingsSections.filter(section => (section.id !== "import-export" || cardTransfers.length)
-    && (section.id !== "references" || hasReferencesSetting));
+  const availableSections = settingsSections.filter(section => section.id === "agents" ? isTauri()
+    : section.id === "references" ? hasReferencesSetting
+    : section.id !== "import-export" || cardTransfers.length);
   const matches = index ? availableSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
@@ -221,6 +225,10 @@ function Settings() {
               {hasBridge && references && showSetting(settingsCopy.pairing) && <BridgePairing />}
               {references && showSetting(settingsCopy.citationStyle) && <CitationStylePicker />}
             </div>}
+          </section>}
+          {isTauri() && <section id="settings-section-agents" aria-labelledby="settings-nav-agents" tabIndex={-1} hidden={!showSection("agents")}>
+            {searchHeading("agents")}
+            <AgentsSection visible={setting => showSetting(setting)} shown={showSection("agents")} />
           </section>}
           {cardTransfers.length > 0 && <section id="settings-section-import-export" aria-labelledby="settings-nav-import-export"
             tabIndex={-1} hidden={!showSection("import-export")}>

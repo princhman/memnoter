@@ -248,6 +248,8 @@ type FileBrowserProps = {
   onUnassigned?: () => void;
   alternateOpen?: { label: string; run: OpenFile };
   activeDocumentId?: string;
+  /** A file that is already on screen. */
+  excludeDocumentId?: string;
   renderModuleHeading?: (moduleId: string, title: string, className: string) => ReactNode;
   renderActions?: (newFolderButton: ReactNode) => ReactNode;
   listClassName?: string;
@@ -259,7 +261,7 @@ type FileBrowserProps = {
 
 export function FileBrowser({
   moduleId, onOpen, onUnassigned, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
-  listClassName, compact = false, canCreate = true, references = false,
+  listClassName, compact = false, canCreate = true, references = false, excludeDocumentId,
 }: FileBrowserProps) {
   const referencesEnabled = useSelector(appStore, state => state.references);
   const savedPagesInReferences = useSelector(appStore, state => state.savedPagesInReferences);
@@ -273,7 +275,7 @@ export function FileBrowser({
   const { data: modules = [] } = useModules();
   // Across all modules the References rows are content; in one, its references.
   const hasReferences = showReferences && (moduleId ? !!library?.references.length : modules.length > 0);
-  const listed = hidePages ? allDocs.filter(doc => doc.kind !== "webpage" || !doc.moduleId) : allDocs;
+  const listed = allDocs.filter(doc => doc.id !== excludeDocumentId && !(hidePages && doc.kind === "webpage" && doc.moduleId));
   const docs = moduleId ? listed.filter(doc => doc.moduleId === moduleId) : listed;
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
@@ -792,8 +794,13 @@ export function FileBrowser({
     event.dataTransfer.dropEffect = "copy";
   }} onDrop={(event: DragEvent) => receiveDocumentDrop(event, moduleId)}>
       <DndContext sensors={sensors} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} collisionDetection={args => {
+        // dnd-kit shifts measured areas by the distance scrolled, but the sticky top one stays
+        // put. Without measuring it live, a drop after auto-scrolling there did nothing.
+        const droppableRects = new Map(args.droppableRects);
+        const sticky = args.droppableContainers.find(container => container.id === "root:unassigned-top")?.node.current;
+        if (sticky) droppableRects.set("root:unassigned-top", sticky.getBoundingClientRect());
         const hits = pointerWithin({
-          ...args, droppableContainers: args.droppableContainers.filter(container => {
+          ...args, droppableRects, droppableContainers: args.droppableContainers.filter(container => {
             const target = container.data.current;
             if (!dragged || !target) return false;
             if (target.kind === "root") return canDropAtRoot(target.scope);
