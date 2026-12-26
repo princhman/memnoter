@@ -327,6 +327,11 @@ test("expanding modules restores their place and a section grades only its own c
     await expand.waitFor();
     assert.equal(await part.getByRole("button", { name: /^Rhythms/ }).count(), 0);
     await expand.click();
+    // Subsections start folded under their section.
+    const zebra = part.getByRole("button", { name: "Show sections in Zebra findings" });
+    await zebra.waitFor();
+    assert.equal(await part.getByRole("button", { name: /^Rhythms/ }).count(), 0);
+    await zebra.click();
     const rhythm = part.getByRole("button", { name: /^Rhythms/ });
     await rhythm.waitFor();
     assert.deepEqual(

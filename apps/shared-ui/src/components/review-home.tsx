@@ -18,6 +18,7 @@ import { reviewSectionsQuery, type ReviewHeading } from "@/lib/review-sections";
 import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
 import { registerCommand } from "@/lib/commands";
 import { queryClient } from "@/lib/query-client";
+import { cn } from "@/lib/utils";
 import { CardCounts } from "./card-counts";
 import { ActivityCalendar } from "./home-charts";
 import { Button } from "./ui/button";
@@ -62,23 +63,58 @@ const dueToday = (counts: Counts) => totalDue(counts) + (counts.laterToday ? tot
 
 type StartPart = (moduleId: string, title: string, heading?: ReviewHeading, practice?: boolean) => void;
 
+// Unfolded sections per module, kept while the app runs.
+const openSections = new Map<string, Set<string>>();
+
+// A foldable row is two halves, as in the sidebar: the row lightens on hover and
+// the half under the pointer, chevron or title, takes the full highlight.
+const foldRowClass = "flex min-w-0 flex-1 rounded-md hover:bg-muted/50";
+const foldClass = "flex w-6 shrink-0 self-stretch items-center justify-center rounded-l-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&_svg]:size-3.5";
+// The title half of a foldable row; a row without subsections is all title.
+const titleHalf = (foldable: boolean) => foldable && "rounded-l-none pl-1";
+
+function Fold({ open, label, onToggle }: { open: boolean; label: string; onToggle: () => void }) {
+  return <button type="button" className={foldClass} aria-label={label} aria-expanded={open} onClick={onToggle}>
+    {open ? <ChevronDown /> : <ChevronRight />}
+  </button>;
+}
+
 function Sections({ moduleId, numbered, start }: { moduleId: string; numbered?: boolean; start: StartPart }) {
   const cutoff = useCreatedAtCutoff();
   const sections = useQuery(reviewSectionsQuery(moduleId, cutoff));
+  const [open, setOpen] = useState(() => new Set(openSections.get(moduleId)));
+  const toggle = (key: string) => setOpen(previous => {
+    const next = new Set(previous);
+    if (!next.delete(key)) next.add(key);
+    openSections.set(moduleId, next);
+    return next;
+  });
   if (sections.isError) return <Button variant="ghost" size="sm" onClick={() => void sections.refetch()}>Retry sections</Button>;
   if (!sections.data) return null;
   if (!sections.data.length) return <p className="px-2 py-1.5 text-sm text-muted-foreground">No sections with cards</p>;
+  // A section sits under the listed sections that contain it; one without cards is not listed.
+  const keyOf = (path: string[]) => JSON.stringify(path);
+  const listed = new Set(sections.data.map(section => keyOf(section.path)));
+  const rows = sections.data.map(section => ({
+    section, key: keyOf(section.path),
+    parents: section.path.slice(1).map((_, at) => keyOf(section.path.slice(0, at + 1))).filter(key => listed.has(key)),
+  }));
+  const folds = new Set(rows.flatMap(row => row.parents.slice(-1)));
   return <ul>
-    {sections.data.map(section => {
+    {rows.filter(row => row.parents.every(key => open.has(key))).map(({ section, key, parents }) => {
       const title = section.path[section.path.length - 1];
       const due = dueToday(section) > 0;
-      return <li key={JSON.stringify(section.path)} className="flex" style={{ paddingInlineStart: 12 * (section.path.length - 1) }}>
-        <button type="button" className={rowClass + (due ? "" : " text-muted-foreground")} disabled={!due && !section.practice}
+      const foldable = folds.has(key);
+      return <li key={key} className="flex" style={{ paddingInlineStart: 16 * parents.length }}>
+        <div className={foldable ? foldRowClass : "flex min-w-0 flex-1"}>
+        {foldable && <Fold open={open.has(key)} label={`${open.has(key) ? "Hide" : "Show"} sections in ${title}`} onToggle={() => toggle(key)} />}
+        <button type="button" className={cn(rowClass, titleHalf(foldable), !due && "text-muted-foreground")} disabled={!due && !section.practice}
           onClick={() => start(moduleId, title, section, !due)}>
           {numbered && section.number && <span className="shrink-0 text-xs tabular-nums">{section.number}</span>}
           <span className="min-w-0 flex-1"><MiddleTruncate text={title} /></span>
           {due ? <CardCounts counts={section} className="shrink-0 text-xs" /> : section.practice > 0 && <span className="shrink-0 text-xs">Practice</span>}
         </button>
+        </div>
       </li>;
     })}
   </ul>;
@@ -217,22 +253,22 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
           const hasDue = dueToday(moduleCounts) > 0;
           const practice = (scopes.get(module.id) ?? 0) > 0;
           return <li key={module.id}>
-            <div className="flex items-center gap-1">
-              <Button variant="ghost" size="icon-xs" aria-label={`${open ? "Hide" : "Show"} sections for ${title}`} aria-expanded={open}
-                onClick={() => setExpanded(previous => {
+            <div className={foldRowClass}>
+              <Fold open={open} label={`${open ? "Hide" : "Show"} sections for ${title}`}
+                onToggle={() => setExpanded(previous => {
                   const next = new Set(previous);
                   if (next.has(module.id)) next.delete(module.id);
                   else next.add(module.id);
                   return next;
-                })}>{open ? <ChevronDown /> : <ChevronRight />}</Button>
-              <button type="button" className={rowClass + (hasDue ? "" : " text-muted-foreground")} disabled={!hasDue && !practice}
+                })} />
+              <button type="button" className={cn(rowClass, titleHalf(true), !hasDue && "text-muted-foreground")} disabled={!hasDue && !practice}
                 onClick={() => startPart(module.id, title, undefined, !hasDue)}>
                 <span className="min-w-0 flex-1"><MiddleTruncate text={title} /></span>
                 {hasDue ? <CardCounts counts={moduleCounts} className="shrink-0 text-xs" />
                   : practice && <span className="shrink-0 text-xs">Practice</span>}
               </button>
             </div>
-            {open && <div className="pl-10"><Sections moduleId={module.id} numbered={module.heading_numbering} start={startPart} /></div>}
+            {open && <div className="pl-4"><Sections moduleId={module.id} numbered={module.heading_numbering} start={startPart} /></div>}
           </li>;
         })}</ul>}
     </section>}
