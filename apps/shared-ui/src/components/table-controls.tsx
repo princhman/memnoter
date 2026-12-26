@@ -23,6 +23,14 @@ function visibleTable(table: HTMLTableElement) {
   return right > left && bottom > top ? { left, right, top, bottom, clip } : null;
 }
 
+function paneRight(layer: HTMLElement) {
+  for (let parent = layer.parentElement; parent; parent = parent.parentElement) {
+    if (getComputedStyle(parent).overflowX === "visible") continue;
+    return parent.getBoundingClientRect().left + parent.clientLeft + parent.clientWidth;
+  }
+  return window.innerWidth;
+}
+
 // Lives outside contenteditable: these controls never enter copied HTML or Yjs.
 export function TableControls({ editor, notesShortcuts }: { editor: Editor; notesShortcuts: boolean }) {
   const [targets, setTargets] = useState<Targets>({ edges: null, toolbar: null });
@@ -110,12 +118,16 @@ export function TableControls({ editor, notesShortcuts }: { editor: Editor; note
       const right = Math.min(bounds.right, window.innerWidth - 24);
       if (right <= left) { element.hidden = true; return; }
       const origin = layer.getBoundingClientRect();
+      // The button scrolls with the note, so passing the pane's edge would make the whole note scroll sideways.
+      const space = Math.max(0, paneRight(layer) - right);
+      const gap = Math.min(6, Math.max(2, space - 18));
       const { rowTop } = tableActionPlacement(top, bottom, clip.bottom, undefined, { viewportTop: clip.top });
       element.style.setProperty("--table-top", `${top - origin.top}px`);
       element.style.setProperty("--table-height", `${bottom - top}px`);
       element.style.setProperty("--table-left", `${left - origin.left}px`);
       element.style.setProperty("--table-width", `${right - left}px`);
-      element.style.setProperty("--table-column-left", `${right + 6 - origin.left}px`);
+      element.style.setProperty("--table-column-left", `${right + gap - origin.left}px`);
+      element.style.setProperty("--table-column-width", `${Math.max(0, Math.min(18, space - gap))}px`);
       element.style.setProperty("--table-row-top", `${rowTop - origin.top}px`);
     });
   }, [targets.edges]);

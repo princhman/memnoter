@@ -606,6 +606,7 @@ test('resize lines clip to the note viewport and track scrolling without a drag 
     });
     const last = page.locator('tr').nth(8).locator('td').last();
     const end = await last.boundingBox();
+    assert.ok(await page.locator('.tiptap >> xpath=..').evaluate(host => host.scrollWidth <= host.clientWidth), 'the table buttons cannot make the note scroll sideways');
     // Let Playwright wait until the cell can receive pointer events after scrolling.
     await last.hover({ position: { x: end.width - 2, y: end.height / 2 } });
     await page.mouse.down();

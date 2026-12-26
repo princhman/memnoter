@@ -2347,6 +2347,8 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .note-table-controls .table-edge-column {
   left: var(--table-column-left);
   top: var(--table-top);
+  width: var(--table-column-width);
+  overflow: hidden;
   height: var(--table-height);
 }
 .note-table-controls .table-edge-row {
