@@ -281,8 +281,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   const worksheetOpen = activeAttempt?.moduleId === moduleId;
   useEffect(() => {
     if (!worksheetOpen) return;
-    setWorksheetOpen(moduleId, closeWorksheet);
-    return () => setWorksheetOpen(moduleId, null);
+    return setWorksheetOpen(moduleId, closeWorksheet);
   }, [moduleId, worksheetOpen, closeWorksheet]);
   const target = useBankTarget(moduleId, bank);
   const targetRevision = target && bank?.questions[target.questionId]?.revisionId;
