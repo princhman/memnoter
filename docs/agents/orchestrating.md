@@ -6,7 +6,8 @@ this file; they get `AGENTS.md` automatically.
 ## Ship flow
 
 Unless the user says otherwise, finished work goes through these steps without
-being asked each time:
+being asked each time. Visible changes need the user's approval first ("Show
+first, test after approval" in `AGENTS.md`):
 
 1. Commit only your own changes on the feature branch. If the user asks for
    "everything on the branch", list what you'd include first.
