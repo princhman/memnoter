@@ -249,8 +249,9 @@ export async function runWalkthrough({
   }
   // Types through the editor's input handling, so Markdown shortcuts like "## " apply.
   function textInput(text: string) {
-    const { view } = activeNote();
-    if (!view.hasFocus()) view.focus();
+    const note = activeNote();
+    focusNow(note);
+    const { view } = note;
     const { from, to } = view.state.selection;
     const insertText = () => view.state.tr.insertText(text, from, to).scrollIntoView();
     if (!view.someProp("handleTextInput", handle => handle(view, from, to, text, insertText))) view.dispatch(insertText());
@@ -350,9 +351,17 @@ export async function runWalkthrough({
     }, "the tour note");
     await wait(350);
   }
+  // Tiptap's focus command focuses on the next frame. Typing before then lets
+  // WebKit put its caret at the line start on focus, and the editor adopts it,
+  // so later letters land before earlier ones. Focus synchronously instead:
+  // ProseMirror then writes its own selection to the DOM.
+  function focusNow(note: Editor) {
+    if (!note.view.hasFocus()) note.view.focus();
+  }
   function insert(text: string) {
-    // Keep focus in the note, so the caret follows each character even after a panel click.
-    activeNote().chain().focus(undefined, { scrollIntoView: false }).insertContent(text).scrollIntoView().run();
+    const note = activeNote();
+    focusNow(note);
+    note.chain().insertContent(text).scrollIntoView().run();
   }
   async function caret() {
     const note = activeNote();
