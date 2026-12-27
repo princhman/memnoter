@@ -326,9 +326,10 @@ const NormalRootLayout = () => {
                 {!dockedPanel && <SidePanelButton />}
               </div>
               {/* Over a docked panel: its tabs and the button that hides it, so the panel reaches the top. */}
-              {!!dockedPanel && <div data-tauri-drag-region="deep" className="absolute inset-y-0 right-0 flex items-center border-l-4 border-border pr-3" style={{ width: dockedPanel }}>
-                <div ref={setSidePanelHeaderSlot} data-tauri-drag-region="deep" className="flex h-full min-w-0 flex-1 items-center" />
-                <SidePanelButton />
+              {/* In the header's top row, beside the path, however many rows the header wraps to. */}
+              {!!dockedPanel && <div data-tauri-drag-region="deep" className="absolute inset-y-0 right-0 flex items-start border-l-4 border-border pr-3" style={{ width: dockedPanel }}>
+                <div ref={setSidePanelHeaderSlot} data-tauri-drag-region="deep" className="flex h-8 min-w-0 flex-1 items-center" />
+                <div className="flex h-8 shrink-0 items-center"><SidePanelButton /></div>
               </div>}
             </header>
 

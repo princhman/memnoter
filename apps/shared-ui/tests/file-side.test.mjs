@@ -102,7 +102,9 @@ async function reader(agent, run) {
 const panelOf = page => page.getByRole("complementary", { name: "Beside the file" });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 // The main viewer's tools are in the header; a side viewer keeps its own.
-const tab = (page, name) => panelOf(page).getByRole("tab", { name });
+// A docked panel's tabs and controls sit in the window header above it.
+const tabRow = page => page.locator("[data-side-tabs]:visible");
+const tab = (page, name) => tabRow(page).getByRole("tab", { name });
 const zoom = scope => scope.getByLabel("Zoom level").innerText();
 
 // Draws in the middle of what a viewer shows.
@@ -156,8 +158,8 @@ test("a second file keeps its own zoom and annotations", async () => {
     assert.equal(await panel.getByText("Main", { exact: true }).count(), 0);
     // The tab already says Files, and its actions share the tabs' row.
     assert.equal(await panel.getByRole("link", { name: "Files", exact: true }).count(), 0);
-    const row = await panel.getByRole("tab", { name: "Files" }).boundingBox();
-    const add = await panel.getByRole("button", { name: "New folder" }).boundingBox();
+    const row = await tab(page, "Files").boundingBox();
+    const add = await tabRow(page).getByRole("button", { name: "New folder" }).boundingBox();
     assert.ok(Math.abs(add.y + add.height / 2 - row.y - row.height / 2) < 4);
     await panel.getByText("Other", { exact: true }).click();
     await panel.locator(".textLayer").getByText("Example equation").waitFor();
@@ -197,12 +199,12 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     const chat = page.getByRole("complementary", { name: "Agent chat" });
     const message = chat.getByRole("textbox", { name: "Message" });
     await message.fill("Half a question");
-    assert.deepEqual(await chat.getByRole("tab", { name: "Chat" }).boundingBox(), at, "tabs stay put");
+    assert.deepEqual(await tab(page, "Chat").boundingBox(), at, "tabs stay put");
 
     // The chat's name sits where the note's does; past chats have their own button.
     const title = chat.getByRole("heading", { name: "New chat" });
     const line = await title.boundingBox();
-    const past = chat.getByRole("button", { name: "Past chats" });
+    const past = tabRow(page).getByRole("button", { name: "Past chats" });
     await past.focus();
     await page.keyboard.press("Enter");
     await chat.getByText("No past chats yet.").waitFor();
@@ -210,19 +212,19 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     assert.equal(await past.getAttribute("aria-pressed"), "true");
     await past.click();
     await message.waitFor();
-    await chat.getByRole("tab", { name: "Note" }).click();
+    await tab(page, "Note").click();
     const note = await panelOf(page).getByRole("button", { name: /^Note: Algebra/ }).boundingBox();
     assert.equal(note.y + note.height / 2, line.y + line.height / 2);
     assert.equal(note.x, line.x);
     await tab(page, "Chat").click();
 
     // Arrow keys move along the tabs, and focus follows into the other box.
-    await chat.getByRole("tab", { name: "Note" }).click();
+    await tab(page, "Note").click();
     await message.waitFor({ state: "hidden" });
     await tab(page, "Note").focus();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
-    await page.waitForFunction(() => document.activeElement?.textContent === "Chat" && document.activeElement.closest('[aria-label="Agent chat"]'));
+    await page.waitForFunction(() => document.activeElement?.textContent === "Chat" && document.activeElement.getAttribute("aria-selected") === "true");
     assert.equal(await message.innerText(), "Half a question");
 
     // Closed from Chat, it reopens on Chat.
@@ -250,7 +252,6 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
     for (const name of ["Note", "Files", "Chat"]) {
       const row = page.locator("[data-side-tabs]:visible");
       await row.getByRole("tab", { name }).click();
-      assert.equal((await row.boundingBox()).width, 320);
       assert.ok(await row.evaluate(row => row.scrollWidth <= row.clientWidth), `${name} fits`);
       places.push(await row.getByRole("tab", { name: "Chat" }).boundingBox());
     }
@@ -398,12 +399,12 @@ test("a removed chip stays removed until its file is opened again", async () => 
     const chat = page.getByRole("complementary", { name: "Agent chat" });
     const chip = chat.getByRole("button", { name: "Leave out Other" });
     await chip.click();
-    await chat.getByRole("tab", { name: "Files" }).click();
+    await tab(page, "Files").click();
     await tab(page, "Chat").click();
     await chat.getByRole("button", { name: "Leave out Main" }).waitFor();
     assert.equal(await chip.count(), 0);
 
-    await chat.getByRole("tab", { name: "Files" }).click();
+    await tab(page, "Files").click();
     await panelOf(page).getByRole("button", { name: "All files" }).click();
     await panelOf(page).getByText("Other", { exact: true }).click();
     await tab(page, "Chat").click();
