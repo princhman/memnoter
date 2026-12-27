@@ -18,6 +18,8 @@
 }
 
 :root {
+    /* The width every page shares, a note's included: 48rem, the text column plus room for fold toggles. */
+    --page-width: 48rem;
     --background: oklch(1 0 0);
     --ghost-hover: var(--muted);
     --cloze: color-mix(in oklch, var(--primary) 70%, transparent);
@@ -170,9 +172,10 @@ body {
 
 .app-header-path {
     /* The inset ends at the wrapper's right edge, so the difference in widths
-       is its left offset, including every frame of the sidebar transition. */
+       is its left offset, including every frame of the sidebar transition.
+       A docked side panel takes its width off the header's right. */
     --navigation-space: max(8px, calc(
-        100% - 100vw + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)
+        100% + var(--docked-panel-width, 0px) - 100vw + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)
         + var(--app-toolbar-controls-width, 6.5rem) + var(--app-traffic-lights-width, 0px) + 12px
     ));
     padding-left: var(--navigation-space);
@@ -246,8 +249,8 @@ body {
     display: flow-root;
     /* Fold toggles need 1.4rem left of the text. The scroll container's 1rem
        padding covers most of it, so only the rest is added, on both sides to
-       stay centred. The text column stays 760px. */
-    max-width: calc(760px + 0.8rem);
+       stay centred. The text column is the page width less that. */
+    max-width: var(--page-width);
     margin: 0 auto;
     padding-inline: 0.4rem;
     /* Lets the last line scroll almost to the top of the window. Clicks here
@@ -342,8 +345,9 @@ body {
     margin-top: 0;
 }
 
+/* --paragraph-spacing is the Editor setting, 1 by default. */
 .tiptap p {
-    margin: 0.35rem 0;
+    margin: calc(0.35rem * var(--paragraph-spacing, 1)) 0;
 }
 
 .tiptap p.is-editor-empty:first-child::before {
@@ -2875,19 +2879,19 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .recording-position:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
 /* The agent's replies: document rhythm at the width of the side panel. */
 .agent-reply { overflow-wrap: break-word; line-height: 1.6; }
-.agent-reply > * + * { margin-top: 0.6em; }
+.agent-reply > * + * { margin-top: calc(1em * var(--paragraph-spacing, 1)); }
 .agent-reply :is(h1, h2, h3, h4) { font-weight: 600; line-height: 1.35; }
 .agent-reply h1 { font-size: 1.25em; }
 .agent-reply h2 { font-size: 1.125em; }
 .agent-reply :is(h3, h4) { font-size: 1em; }
-.agent-reply > * + :is(h1, h2, h3, h4) { margin-top: 1.25em; }
+.agent-reply > * + :is(h1, h2, h3, h4) { margin-top: calc(1.5em * var(--paragraph-spacing, 1)); }
 .agent-reply > :is(h1, h2, h3, h4) + * { margin-top: 0.4em; }
 .agent-reply :is(ul, ol) { padding-left: 1.25rem; }
 .agent-reply ul { list-style: disc; }
 /* Room for two digits, which the narrow panel would otherwise cut. */
 .agent-reply ol { padding-left: 1.75rem; }
 .agent-reply ol { list-style: decimal; }
-.agent-reply li + li, .agent-reply li > :is(ul, ol) { margin-top: 0.25em; }
+.agent-reply li + li, .agent-reply li > :is(ul, ol) { margin-top: calc(0.4em * var(--paragraph-spacing, 1)); }
 .agent-reply li::marker { color: var(--muted-foreground); }
 .agent-reply strong { font-weight: 600; }
 .agent-reply blockquote { padding-left: 0.75rem; color: var(--muted-foreground); }

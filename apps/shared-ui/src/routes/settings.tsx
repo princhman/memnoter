@@ -1,3 +1,4 @@
+import { NoteOutlineLabs, SidebarHeadingDepthSetting } from "@/components/settings/note-outline-section";
 import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
@@ -15,6 +16,7 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
+import { ParagraphSpacingSetting } from "@/components/settings/paragraph-spacing-section";
 import LectureSection from "@/components/settings/lecture-section";
 import { canRecordLectures } from "@/lib/lecture";
 import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
@@ -56,12 +58,12 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
-    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
-    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
+    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(isTauri() ? [copy.sidebarHeadingDepth] : []), ...moduleSettings],
+    editor: [...(isTauri() ? [copy.paragraphSpacing] : []), copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
-      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : []),
+      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval, copy.noteOutline] : []),
       ...(canRecordLectures() ? lectureSettings : []),
     ],
     about: [copy.about],
@@ -98,10 +100,22 @@ function ImageAdaptationSettings({ enabled }: { enabled: boolean }) {
   );
 }
 
+const LAST_SECTION_KEY = "settings:last-section";
+
+// Settings reopens on the section the reader was last in.
+function lastSection(): SettingsSection {
+  try {
+    const stored = localStorage.getItem(LAST_SECTION_KEY);
+    const section = settingsSections.find(section => section.id === stored);
+    if (section && (section.id !== "labs" || isTauri())) return section.id;
+  } catch { /* Storage may be unavailable. */ }
+  return "sync-backups";
+}
+
 function Settings() {
-  const [activeSection, setActiveSection] = useState<SettingsSection>("sync-backups");
+  const [activeSection, setActiveSection] = useState<SettingsSection>(lastSection);
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
-    () => new Set(["sync-backups"]),
+    () => new Set([activeSection]),
   );
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<string>();
@@ -111,6 +125,7 @@ function Settings() {
     setQuery("");
     setTarget(settingId);
     setActiveSection(id);
+    try { localStorage.setItem(LAST_SECTION_KEY, id); } catch { /* Storage may be unavailable. */ }
     setVisitedSections(visited => visited.has(id) ? visited : new Set([...visited, id]));
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
@@ -144,7 +159,7 @@ function Settings() {
   }, [activeSection, target]);
 
   return (
-    <div className="@container mx-auto h-full w-full max-w-3xl sm:px-4">
+    <div className="@container mx-auto h-full w-full max-w-(--page-width) sm:px-4">
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 @min-[36rem]:h-full @min-[36rem]:grid-cols-[11rem_minmax(0,1fr)] @min-[36rem]:grid-rows-[minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-2 @min-[36rem]:-m-1 @min-[36rem]:max-h-full @min-[36rem]:overflow-y-auto @min-[36rem]:p-1">
           <div className="relative w-full @min-[36rem]:max-w-44">
@@ -197,12 +212,14 @@ function Settings() {
             {(visitedSections.has("navigation") || (searching && showSection("navigation"))) && <div className="flex flex-col gap-8">
               {hasSwipeSetting && showSetting(settingsCopy.swipe) && <SettingSwitch setting={settingsCopy.swipe} checked={swipeToNavigate}
                 onCheckedChange={setSwipeToNavigate} />}
+              {isTauri() && showSetting(settingsCopy.sidebarHeadingDepth) && <SidebarHeadingDepthSetting />}
               {showSetting(...moduleSettings) && <ModulePicker />}
             </div>}
           </section>
           <section id="settings-section-editor" aria-labelledby="settings-nav-editor" tabIndex={-1} hidden={!showSection("editor")}>
             {searchHeading("editor")}
             {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
+              {isTauri() && showSetting(settingsCopy.paragraphSpacing) && <ParagraphSpacingSetting />}
               {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
             </div>}
@@ -227,6 +244,7 @@ function Settings() {
             {searchHeading("labs")}
             <div className="flex flex-col gap-4">
               {!searching && <p className="text-sm text-muted-foreground">New features you can try early. They are off until you turn them on, and may change.</p>}
+              {showSetting(settingsCopy.noteOutline) && <NoteOutlineLabs />}
               <AgentsSection visible={setting => showSetting(setting)} shown={showSection("labs")} />
               {canRecordLectures() && (visitedSections.has("labs") || searching) && showSetting(...lectureSettings) && <LectureSection />}
             </div>

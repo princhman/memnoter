@@ -14,6 +14,10 @@ function setting(id: string, label: string, description?: string, keywords?: str
 const syncActions = "Sign in Sign out Email Send code Send new code Forgot your passphrase Turn on sync Retry Delete cloud data Delete account Delete sync account Enable PDF moves between modules Resume PDF move upgrade";
 
 export const settingsCopy = {
+  noteOutline: setting("note-outline", "Open notes as a table of contents",
+    "A note opens as a list of its sections. Open a section to read and edit it.", "outline contents sections focus"),
+  sidebarHeadingDepth: setting("sidebar-heading-depth", "Headings shown in the sidebar",
+    "Choose how many heading levels to show under an expanded note.", "top level 2 levels 3 levels all headings"),
   lecture: setting("lecture", "Lecture recording",
     "Record lectures from a note and transcribe them on this computer.", "audio transcript transcription microphone speech model"),
   lectureName: setting("lecture-name", "Recording name", undefined, "lecture title template date time number"),
@@ -22,6 +26,8 @@ export const settingsCopy = {
   agentDefault: setting("agent-default", "Agent", undefined, "default Claude Codex"),
   agentAccount: setting("agent-account", "Account", undefined, "sign in login Claude Codex"),
   agentApproval: setting("agent-approval", "Ask before changes", "When the agent needs your approval.", "approval permission delete"),
+  contentsPage: setting("contents-page", "Open notes as a table of contents",
+    "This module's notes open as a list of their sections instead of the full note."),
   numbering: setting("numbering", "Chapter numbering",
     "Number headings (1, 1.1, 2 …) in a module's notes and outline. The numbers are only shown on screen and never added to the note text."),
   sidebar: setting("sidebar", "Sections in the sidebar",
@@ -34,6 +40,8 @@ export const settingsCopy = {
     "Blend compatible images into the note background when you paste or drop them."),
   adaptExistingImages: setting("adapt-existing-images", "Adapt existing images",
     "Adapt saved still images in notes across all modules."),
+  paragraphSpacing: setting("paragraph-spacing", "Space between paragraphs",
+    "In notes and agent chat replies.", "line spacing paragraph gap compact relaxed"),
   spelling: setting("spelling", "Spelling language",
     "The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter."),
   learnAhead: setting("learn-ahead", "Learn ahead",

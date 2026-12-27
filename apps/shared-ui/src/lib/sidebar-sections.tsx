@@ -9,7 +9,7 @@ import { sectionFocusKey } from "./section-focus";
 import { getFoldedIds, getFoldedRanges } from "./heading-fold";
 import { beginHostNavigation, editorHost } from "./editor-host";
 import { stopScrollRestore } from "./view-persistence";
-import { setModulePage } from "./store";
+import { appStore, setModulePage } from "./store";
 import { editorFragment, focusedSidebarSection, liveSidebarSections, resolveSidebarSection, savedSidebarSections, type SidebarSection, type SidebarTarget } from "./sidebar-section-data";
 import { toast } from "sonner";
 
@@ -66,6 +66,7 @@ export function openSidebarSection(moduleId: string, target: SidebarTarget, rout
 }
 
 export function useSidebarSections(moduleId: string, expanded: boolean) {
+  const depth = useSelector(appStore, state => isTauri() ? state.sidebarHeadingDepth : 1);
   const { activeEditor } = useActiveEditor();
   const editor = activeEditor?.moduleId === moduleId && activeEditor.isReady && !activeEditor.editor.isDestroyed ? activeEditor.editor : null;
   // useEditorState retains its last snapshot when its editor becomes null.
@@ -80,7 +81,7 @@ export function useSidebarSections(moduleId: string, expanded: boolean) {
   const liveState = useSyncExternalStore(subscribe, snapshot, () => null);
   const live = liveState?.doc ?? null;
   const fragment = liveState ? editorFragment(liveState) : null;
-  const focusedKey = useMemo(() => liveState && focusedSidebarSection(liveState), [liveState]);
+  const focusedKey = useMemo(() => liveState && focusedSidebarSection(liveState, depth), [liveState, depth]);
   const query = useQuery({
     ...noteContentQuery(moduleId),
     queryKey: sidebarSectionsKey(moduleId),
@@ -88,17 +89,18 @@ export function useSidebarSections(moduleId: string, expanded: boolean) {
     staleTime: Infinity,
   });
   const sections = useMemo<SidebarSection[] | null>(() => {
-    if (live) return liveSidebarSections(live, fragment);
+    if (live) return liveSidebarSections(live, fragment, depth);
     if (!query.data) return [];
     try {
-      const result = savedSidebarSections(moduleId, query.data);
+      const result = savedSidebarSections(moduleId, query.data, depth);
       return result.kind === "newer" ? null : result.kind === "ready" ? result.sections : [];
     } catch { return null; }
-  }, [live, fragment, query.data, moduleId]);
+  }, [live, fragment, query.data, moduleId, depth]);
   return {
     sections: sections ?? [],
     focusedKey,
-    canReorder: isTauri() && !!editor?.isEditable && !!sections && sections.length > 1,
+    depth,
+    canReorder: isTauri() && !!editor?.isEditable && (sections?.filter(section => section.level === 1).length ?? 0) > 1,
     loading: !editor && query.isPending,
     error: !editor && (query.isError || sections === null),
   };

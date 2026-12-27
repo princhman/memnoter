@@ -18,7 +18,7 @@ export function TodoPage({ moduleId, onlyToday = false }: { moduleId?: string; o
   useEffect(() => composer.current?.focus({ preventScroll: true }), []);
 
   return (
-    <div className="mx-auto max-w-3xl px-3 pb-10">
+    <div className="mx-auto max-w-(--page-width) px-3 pb-10">
       {/* Section shortcuts still work from this always-focused field. */}
       <div data-section-shortcuts>
         <TodoComposer today={today} inputRef={composer} moduleId={moduleId} chooseModule={!moduleId}

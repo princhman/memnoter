@@ -1,6 +1,6 @@
 // The one side panel. The page on screen says what it can show there, and the
 // chat, where it is on, is one more tab.
-import { useId, useLayoutEffect } from "react";
+import { createContext, useId, useLayoutEffect } from "react";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { agentPanel, agentSettings, chatShowing, hideChat, setAgentPanel } from "./agent/settings.ts";
 import { windowViewStorage } from "./backend.ts";
@@ -87,3 +87,18 @@ export function clearOutline(pane: HTMLElement | null) {
   observer.observe(pane);
   return () => { observer.disconnect(); root.style.removeProperty("--agent-pane-width"); };
 }
+
+// While a panel is docked beside the page, the header stops at its edge and the
+// panel's top row moves up into the header above it, so the panel runs to the top.
+const dockedPanels = createStore<Record<string, number>>({});
+export function setDockedPanel(id: string, width: number | null) {
+  dockedPanels.setState(({ [id]: old, ...rest }) => width === null ? (old === undefined ? dockedPanels.state : rest) : old === width ? dockedPanels.state : { ...rest, [id]: width });
+}
+/** The width the docked panel takes from the right of the window, divider included; 0 with none. */
+export const useDockedPanelWidth = () => useSelector(dockedPanels, state => Math.max(0, ...Object.values(state)));
+export const sidePanelHeaderSlot = createStore<HTMLElement | null>(null);
+export const setSidePanelHeaderSlot = (element: HTMLElement | null) => {
+  if (element || sidePanelHeaderSlot.state) sidePanelHeaderSlot.setState(() => element);
+};
+/** Whether the pane around is docked and shown, so its top row belongs in the header. */
+export const DockedPaneContext = createContext(false);
