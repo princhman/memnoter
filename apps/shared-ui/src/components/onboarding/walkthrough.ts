@@ -234,7 +234,7 @@ export async function runWalkthrough({
     }
     const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : { ...target as Point };
     // The middle of a page can be off screen or under the subtitle.
-    if (rect) end.y = Math.max(Math.min(end.y, window.innerHeight - subtitleZone - 24, rect.bottom - 8), rect.top + 8);
+    if (rect && rect.height >= window.innerHeight / 2) end.y = Math.max(Math.min(end.y, window.innerHeight - subtitleZone - 24, rect.bottom - 8), rect.top + 8);
     if (!rect && !drag) {
       // Points come from the note, so scroll the note and follow the point.
       const note = editor()?.editor.view.dom;
