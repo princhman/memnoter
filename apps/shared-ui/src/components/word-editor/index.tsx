@@ -26,6 +26,7 @@ import { wordCaptionFields } from "@/lib/word-caption-fields";
 import { updateTableOfContents } from "./table-of-contents";
 import { connectChecklist } from "./checklist";
 import { connectImageTransactions } from "./image-transactions";
+import { connectTouchSelection } from "./touch-selection";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
 import { IS_IOS, IS_MAC } from "@/lib/platform";
@@ -247,6 +248,18 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     return () => observer.disconnect();
   }, []);
   useEffect(() => { const root = viewport.current; if (root) return previewMetafiles(root); }, []);
+  const touchSelection = useRef<ReturnType<typeof connectTouchSelection> | null>(null);
+  useEffect(() => {
+    const host = viewport.current;
+    if (!IS_IOS || !ready || !host) return;
+    const selection = connectTouchSelection(host, () => editor.current);
+    touchSelection.current = selection;
+    return () => { selection.dispose(); touchSelection.current = null; };
+  }, [ready]);
+  const selectionChanged = useCallback<NonNullable<DocxEditorProps["onSelectionChange"]>>(next => {
+    store.update(next);
+    touchSelection.current?.refresh();
+  }, [store]);
   const [outline, setOutline] = useState(false);
   const [ruler, setRuler] = useState(false);
   useEffect(() => watchWriteAdmission(value => {
@@ -348,7 +361,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
       {ready && comments && <ReviewTools editor={editor} source={session} author={wordAuthor} onChange={changed} disabled={blocked || !owned || state.downloading || mode === "viewing"} />}
       {!ready && !firstPage && !loadError && !readError && !waiting && placeholder}
       {findBar}
-      {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready && !firstPage ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={store.update} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
+      {state.bytes && <div className="word-engine" inert={!ready} style={{ visibility: loadError || !ready && !firstPage ? "hidden" : undefined, pointerEvents: !ready ? "none" : undefined }}><DocxEditor key={`${doc.id}-${state.revision}-${password ?? ""}`} ref={attach} derivedFields={wordCaptionFields} author={wordAuthor} password={password} loadingIndicator={placeholder} onError={error => { if (!ready) setLoadError(error.message); }} onFontsLoaded={fontsLoaded} components={folioComponents} accessibleName={doc.name} documentBuffer={buffer} initialScrollTop={scroll.current} onScrollTopChange={value => { if (readyRef.current) { scroll.current = value; scrollPositions.set(doc.id, value); } }} onPrint={() => { void printPages(editor.current); }} mode={mode} onModeChange={setMode} showOutline={outline} outlineDepth="all" showRuler={ruler} onFindResultChange={onFindResultChange} onSelectionChange={selectionChanged} showToolbar={false} showZoomControl={false} showPrintButton={false} autoOpenReviewSidebar={false} showReviewControls={false} initialZoom={zoom / 100} keyboardShortcuts="editor" readOnly={blocked || !owned || state.downloading} customContextMenuItems={[{ id: "update-toc", label: "Update table of contents" }]} onCustomContextAction={(id, range) => { if (id === "update-toc") updateTableOfContents(editor.current, range.from); }} onEditorViewReady={viewReady} onCanonicalHistory={changed} onCommentsChange={commentsChanged} /></div>}
     </div>
     </div>
   </div></IntlProvider>;
