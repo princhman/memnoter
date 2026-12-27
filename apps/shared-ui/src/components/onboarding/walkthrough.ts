@@ -173,6 +173,20 @@ export async function runWalkthrough({
     }
     return document.scrollingElement;
   }
+  // Screens that can't scroll, like review with its buttons at the bottom, make
+  // room instead: the app shrinks above the subtitles until the page changes.
+  let liftedOn = "";
+  async function lift() {
+    if (document.body.dataset.tourLift !== undefined) return;
+    document.body.dataset.tourLift = "";
+    liftedOn = location.pathname + location.search;
+    await wait(reduced ? 0 : 320);
+  }
+  function dropLift() {
+    if (document.body.dataset.tourLift === undefined || liftedOn === location.pathname + location.search) return;
+    delete document.body.dataset.tourLift;
+  }
+  signal.addEventListener("abort", () => delete document.body.dataset.tourLift, { once: true });
   let lastScroll = 0;
   async function scrollClear(from: Element, bottom: number, settle = true) {
     const limit = window.innerHeight - subtitleZone;
@@ -211,8 +225,13 @@ export async function runWalkthrough({
   ) {
     let rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
     if (rect && target instanceof HTMLElement && !drag) {
+      dropLift();
       await scrollClear(target, rect.bottom);
       rect = target.getBoundingClientRect();
+      if (rect.bottom > window.innerHeight - subtitleZone) {
+        await lift();
+        rect = target.getBoundingClientRect();
+      }
     }
     const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : { ...target as Point };
     if (!rect && !drag) {
