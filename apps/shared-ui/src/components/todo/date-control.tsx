@@ -15,6 +15,11 @@ const kinds = {
   deadline: { label: "Deadline", popup: "Deadline", none: "No deadline", icon: Flag },
 };
 
+// The deadline and date columns, the same in every row and in the add row. Both fit
+// their longest label, so an empty one leaves the other where it is.
+export const deadlineColumn = "@lg:flex @lg:w-26 @lg:justify-start";
+export const dateColumn = "@lg:w-26";
+
 // The one date control: a quiet icon until a value is shown.
 export function DateControl({ kind = "date", value, children, today, open, onOpenChange, onChange, finalFocus, className, tabIndex }: {
   kind?: keyof typeof kinds;

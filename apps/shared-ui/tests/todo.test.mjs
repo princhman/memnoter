@@ -725,6 +725,14 @@ test("deadlines wait for their setting, bring a todo into Today and never move i
   const added = await until(() => saved("Register for exam"));
   assert.deepEqual([added.due_on, added.deadline_on], [undefined, dateKey(1)]);
 
+  // Deadlines line up with each other and with the add row, whether or not a date follows.
+  await composer().pressSequentially("Next");
+  const flags = await page.locator('[data-todo-composer] button[aria-label^="Deadline"], [data-todo-row] button[aria-label^="Deadline"]')
+    .evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().x)));
+  assert.equal(flags.length, 3);
+  assert.equal(new Set(flags).size, 1, `deadline columns at ${flags}`);
+  await composer().fill("");
+
   // The menu opens the same picker, and undo puts the deadline back.
   await row("Register for exam").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Deadline" }).click();

@@ -5,8 +5,8 @@ import { isComposingKey } from "@/lib/shortcuts";
 import { appStore } from "@/lib/store";
 import { parseTrailingDate } from "@/lib/todo-date";
 import { cn } from "@/lib/utils";
-import { DateControl } from "./date-control";
-import { dueLong } from "./due-label";
+import { DateControl, deadlineColumn } from "./date-control";
+import { dueLong, dueShort } from "./due-label";
 import { HighlightField } from "./highlight-field";
 import { ModuleControl } from "./module-control";
 
@@ -81,25 +81,24 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
   const moduleControl = chooseModule && <ModuleControl value={view.moduleId} onChange={setChosenModule} finalFocus={input} />;
 
   return (
-    <div data-todo-composer className={cn("flex items-center gap-2.5 rounded-lg px-2", large ? "h-11 text-base" : "h-9 text-sm")}>
+    <div data-todo-composer className={cn("@container flex items-center gap-2.5 rounded-lg px-2", large ? "h-11 text-base" : "h-9 text-sm")}>
       <Plus aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
       <HighlightField ref={input as RefObject<HTMLInputElement | HTMLTextAreaElement | null>} value={value} highlight={parsed}
         className={cn("flex-1", large ? "leading-6" : "leading-5")} placeholder="Add a todo" aria-label="Add a todo"
         onChange={event => { setValue(event.target.value); if (!event.target.value) reset(); }} onKeyDown={onKeyDown} />
-      {/* On the page each control holds its place in the rows' columns: module, date,
-          then an empty menu column. Quick capture has no list to line up with, so
+      {/* On the page each control holds its place in the rows' columns: module, deadline,
+          date, then an empty menu column. Quick capture has no list to line up with, so
           its last glyph is as far in as the plus is. */}
       <div data-todo-controls inert={!shown}
         className={cn("flex shrink-0 items-center gap-2.5 transition-opacity duration-[120ms] ease-out motion-reduce:transition-none",
           large && "-mr-[5px] [&_button]:min-w-0", !shown && "opacity-0")}>
-        {/* First, so that a deadline grows into the free space and moves no other control. */}
-        {deadlines && (
-          <DateControl kind="deadline" value={view.deadlineOn} today={today} open={deadlineOpen} onOpenChange={setDeadlineOpen}
-            onChange={deadlineOn => setPickedDeadline(deadlineOn ?? undefined)} finalFocus={input}>
-            {view.deadlineOn ? <><Flag className="size-3.5" />{dueLong(view.deadlineOn, today)}</> : undefined}
-          </DateControl>
-        )}
         {!large && moduleControl}
+        {deadlines && (
+          <div className={cn(!large && deadlineColumn)}><DateControl kind="deadline" value={view.deadlineOn} today={today} open={deadlineOpen} onOpenChange={setDeadlineOpen}
+            onChange={deadlineOn => setPickedDeadline(deadlineOn ?? undefined)} finalFocus={input}>
+            {view.deadlineOn ? <><Flag className="size-3.5" />{dueShort(view.deadlineOn, today)}</> : undefined}
+          </DateControl></div>
+        )}
         {/* Wide enough for any date this year, so the module beside it stays put. */}
         <div className={cn("flex justify-end", large ? "min-w-22" : "min-w-26")}>
           <DateControl value={view.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} onChange={setPicked} finalFocus={input}
