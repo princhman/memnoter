@@ -36,6 +36,9 @@ async function openBuiltApp(page, url) {
   assert.ok((await wasm).ok(), "the app loaded the real WASM core");
 }
 
+// On the settings page its breadcrumb is a link named Settings too.
+const settingsLink = page => page.getByRole("link", { name: "Settings", exact: true }).and(page.locator("a"));
+
 // The welcome page offers this while there are no modules.
 const newModule = page => page.getByRole("button", { name: /^New module/ });
 
@@ -252,7 +255,7 @@ function largePdf() {
 async function signInToLocalWorker(page, syncOrigin, email, create) {
   // Even a misconfigured build must keep these sign-in requests local.
   await page.route(/\/v1\/auth\/start$/, route => new URL(route.request().url()).origin === syncOrigin ? route.continue() : route.abort());
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await settingsLink(page).click();
   await button(page, "Sync & backups").click();
   await page.getByLabel("Email", { exact: true }).fill(email);
   await button(page, "Send code").click();
@@ -352,7 +355,7 @@ test("a fresh browser waits for synced documents and drawings within a 256 MiB J
       await second.getByText(message, { exact: true }).waitFor();
     }
     const filesUrl = second.url();
-    await second.getByRole("link", { name: "Settings", exact: true }).click();
+    await settingsLink(second).click();
     const exportBackup = button(second, "Export backup");
     const confirmation = second.getByRole("dialog", { name: "Export partial backup?" });
     const downloads = [];
@@ -411,7 +414,7 @@ test("a downloaded backup restores notes and attached files into a fresh browser
     await capture(page, "native-spellcheck");
     await addPdf(page);
 
-    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await settingsLink(page).click();
     const exportButton = button(page, "Export backup");
     await exportButton.waitFor();
     assert.equal(await page.getByText("Automatic backup", { exact: true }).count(), 0);
@@ -434,7 +437,7 @@ test("a downloaded backup restores notes and attached files into a fresh browser
       await openBuiltApp(target, url);
       await newModule(target).waitFor();
       assert.equal(await target.getByText(title, { exact: true }).count(), 0);
-      await target.getByRole("link", { name: "Settings", exact: true }).click();
+      await settingsLink(target).click();
       const dialog = await pickBackup(target, archive);
       await dialog.waitFor();
       await capture(target, "restore-confirmation");
@@ -448,7 +451,7 @@ test("a downloaded backup restores notes and attached files into a fresh browser
       await target.locator(".pdf-viewport canvas").first().waitFor();
       await capture(target, "restored-pdf");
 
-      await target.getByRole("link", { name: "Settings", exact: true }).click();
+      await settingsLink(target).click();
       const invalid = await pickBackup(target, {
         name: "broken.zip", mimeType: "application/zip", buffer: Buffer.from("truncated backup"),
       });
@@ -639,7 +642,7 @@ test("first web sync shows downloads before publishing the vault", { timeout: 30
     });
 
     await openBuiltApp(page, url);
-    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await settingsLink(page).click();
     await button(page, "Sync & backups").click();
     await page.getByLabel("Email", { exact: true }).fill(email);
     await button(page, "Send code").click();
@@ -660,7 +663,7 @@ test("first web sync shows downloads before publishing the vault", { timeout: 30
       await page.goto(new URL("#/", url).href);
       await sidebarStatus.waitFor();
       assert.equal(await page.getByRole("link", { name: title, exact: true }).count(), 0);
-      await page.getByRole("link", { name: "Settings", exact: true }).click();
+      await settingsLink(page).click();
       await button(page, "Sync & backups").click();
       releaseBlob.resolve();
       await page.getByRole("status").filter({ hasText: "Downloading your files" }).waitFor();
@@ -677,7 +680,7 @@ test("first web sync shows downloads before publishing the vault", { timeout: 30
       }, fileId);
       assert.deepEqual(Buffer.from(downloaded), png);
       await reviewCounts.filter({ hasText: "1" }).waitFor();
-      await page.getByRole("link", { name: "Settings", exact: true }).click();
+      await settingsLink(page).click();
       await button(page, "Sync & backups").click();
       await page.context().setOffline(true);
       await page.getByRole("status").filter({ hasText: "Offline. Changes are kept" }).waitFor();
