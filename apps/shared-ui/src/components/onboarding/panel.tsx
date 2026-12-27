@@ -47,7 +47,7 @@ export function TourPanel({ step, paused, speed, container, onJump, onPause, onS
         onClick={onPause}>{paused ? <Play /> : <Pause />}</ToolButton>
       <ToolButton container={container} label="Next step" hint="→" aria-keyshortcuts="ArrowRight" disabled={step === steps.length - 1}
         onClick={() => onJump(step + 1)}><ChevronRight /></ToolButton>
-      <Button variant="ghost" size="xs" className="tabular-nums" title="Playback speed" aria-label={`Playback speed ${speed}×. Cycle speed`}
+      <Button variant="ghost" size="xs" className="w-10 justify-center tabular-nums" title="Playback speed" aria-label={`Playback speed ${speed}×. Cycle speed`}
         onClick={onSpeed}>{speed}×</Button>
       <ToolButton container={container} label="Skip tour" onClick={onSkip}><SkipForward /></ToolButton>
     </div>
