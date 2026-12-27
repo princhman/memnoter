@@ -19,8 +19,11 @@ const root = new URL('./', import.meta.url);
 const output = new URL('./dist/', root);
 await rm(output, { recursive: true, force: true });
 await mkdir(new URL('assets/', output), { recursive: true });
-for (const name of ['index.html', 'support.html', 'privacy.html', 'compare.html', 'memnoter-vs-anki.html', 'styles.css', 'demo.js', 'changelog-navigation.js', 'robots.txt', 'sitemap.xml']) {
+for (const name of ['index.html', 'support.html', 'privacy.html', 'compare.html', 'memnoter-vs-anki.html', 'styles.css', 'horizon.webp', 'demo.js', 'changelog-navigation.js', 'robots.txt', 'sitemap.xml']) {
   await cp(new URL(name, root), new URL(name, output));
+}
+for (const name of ['instrument-serif.woff2', 'instrument-serif-LICENSE.txt']) {
+  await cp(new URL(`vendor/${name}`, root), new URL(`assets/${name}`, output));
 }
 await cp(new URL('editor/', root), new URL('editor/', output), { recursive: true });
 await mkdir(new URL('screenshots/', output), { recursive: true });

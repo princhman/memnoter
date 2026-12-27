@@ -4,8 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#050509">
+  <link rel="preload" href="assets/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
   <title>Memnoter: notes, flashcards and PDF question banks</title>
   <meta name="description" content="Free, open-source study app for students. Write flashcards in your notes, crop questions from PDFs, and review with FSRS. Available for Mac, Windows, Linux, iPhone and iPad.">
   <link rel="canonical" href="https://memnoter.com/">
@@ -45,13 +45,21 @@
   <header class="header">
     <div class="bar">
       <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
+      <nav class="home-nav" aria-label="Main">
+        <a href="#try">Try it</a>
+        <a href="#features">Features</a>
+        <a href="/changelog">Changelog</a>
+      </nav>
+      <a class="source-link" href="https://github.com/princhman/memnoter">GitHub <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
       <a class="nav-button" data-header-download href="/download" hidden>Download</a>
     </div>
   </header>
 
   <main id="main" class="home">
     <section class="hero" aria-labelledby="headline">
-      <h1 id="headline">Let your notes be your flashcards.</h1>
+      <img class="horizon" src="horizon.webp" width="2021" height="778" fetchpriority="high" alt="">
+      <h1 id="headline">Write it down.<br><em>Remember it.</em></h1>
+      <p>Turn your notes into flashcards and review them<br> with spaced repetition. Free and open source.</p>
       <div class="download" id="download">
         <div class="download-buttons">
           <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
@@ -66,7 +74,7 @@
     </section>
 
     <section class="desk" id="try" aria-labelledby="demo-title" data-demo>
-      <h2 id="demo-title">Try it. Finish this note.</h2>
+      <h2 id="demo-title">Finish the note.</h2>
       <div class="study-window">
         <div class="study-body" data-static>
           <div class="study-split">
@@ -92,7 +100,7 @@
     <section class="spread worksheet-spread" id="questions" aria-labelledby="worksheet-title">
       <div class="worksheet-source">
         <div class="spread-copy">
-          <h2 id="worksheet-title">Make a worksheet from a past paper.</h2>
+          <h2 id="worksheet-title">Turn past papers into <em>practice.</em></h2>
           <p>Crop questions from a PDF into your question bank, then pick the ones you want to answer in a worksheet.</p>
         </div>
         <figure>
@@ -128,8 +136,7 @@
     </section>
 
     <section class="spread features-spread" id="features" aria-labelledby="features-title">
-      <h2 id="features-title">More you can do with Memnoter</h2>
-      <p class="features-lead">Memnoter is free and open source.</p>
+      <h2 id="features-title">Inside <em>Memnoter.</em></h2>
       <ul class="feature-list" role="list">
         <li>
           <h3>Cloze deletions</h3>

@@ -15,9 +15,9 @@ function loadEditor() {
 }
 
 const phases = new Map([
-  ["writing", "Try it. Finish this note."],
-  ["review", "Try recalling your answer."],
-  ["graded", "Your next review."],
+  ["writing", "Finish the note."],
+  ["review", "Recall the answer."],
+  ["graded", "See what’s next."],
 ]);
 
 window.addEventListener("message", (event) => {
