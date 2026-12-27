@@ -224,7 +224,9 @@ export async function runWalkthrough({
     drag?: (point: Point) => void,
   ) {
     let rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
-    if (rect && target instanceof HTMLElement && !drag) {
+    // A target taller than half the window (a whole page) is pointed at in
+    // its middle: the subtitle may cover its lower part.
+    if (rect && target instanceof HTMLElement && !drag && rect.height < window.innerHeight / 2) {
       lower();
       await scrollClear(target, rect.bottom);
       rect = target.getBoundingClientRect();
