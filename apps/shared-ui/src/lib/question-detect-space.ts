@@ -249,3 +249,14 @@ export function contentSpans(rows: ArrayLike<Ink>, page: number): [number, numbe
   }
   return spans;
 }
+
+/**
+ * Where to cut near pixel row `at` without going through a line of text: the
+ * nearest place with no ink on either side, or `at` when there is none within
+ * `reach` rows. A cut at y separates row y - 1 from row y.
+ */
+export function clearCut(inked: (row: number) => boolean, at: number, reach: number): number {
+  for (let step = 0; step <= reach; step++)
+    for (const y of step ? [at - step, at + step] : [at]) if (!inked(y - 1) && !inked(y)) return y;
+  return at;
+}

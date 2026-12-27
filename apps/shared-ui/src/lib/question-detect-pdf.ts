@@ -5,7 +5,7 @@ import { OPS, type PDFDocumentProxy } from "pdfjs-dist";
 import { detectQuestionLabels, type PageWords } from "./question-detect.ts";
 import { pageWords, readPageWords, type TextItem } from "./question-detect-words.ts";
 import { draftQuestions, type CropBox, type DraftNode } from "./question-detect-draft.ts";
-import { answerSpace, contentSpans, Ink, pageGraphics, invisibleFonts, type AnswerSpace, type Graphic } from "./question-detect-space.ts";
+import { answerSpace, clearCut, contentSpans, Ink, pageGraphics, invisibleFonts, type AnswerSpace, type Graphic } from "./question-detect-space.ts";
 import { cropPdfCanvas } from "./pdf-quote";
 import type { CropDraft } from "./question-bank";
 
@@ -14,10 +14,24 @@ export type Detection = { questions: DraftNode[]; skipped: number; pageCount: nu
 
 /** The parts of a crop that hold printed content: answer space and blank paper are left out. */
 function contentRegions(canvas: HTMLCanvasElement, { x, y, width, height }: CropBox["rect"], space: AnswerSpace) {
-  const left = Math.floor(x * canvas.width), top = Math.floor(y * canvas.height);
-  const w = Math.max(1, Math.floor(width * canvas.width)), h = Math.max(1, Math.floor(height * canvas.height));
-  const { data } = canvas.getContext("2d")!.getImageData(left, top, w, h);
-  const dark = (i: number) => data[i] + data[i + 1] + data[i + 2] < 600;
+  const context = canvas.getContext("2d")!;
+  const left = Math.floor(x * canvas.width), w = Math.max(1, Math.floor(width * canvas.width));
+  const isDark = (pixels: Uint8ClampedArray, i: number) => pixels[i] + pixels[i + 1] + pixels[i + 2] < 600;
+  // Text positions only estimate how far letters reach, so closely set lines need the page's own pixels.
+  const reach = Math.round(canvas.height * 0.004);
+  const cutAt = (at: number) => {
+    const first = at - reach - 1;
+    const { data: band } = context.getImageData(left, first, w, 2 * reach + 2);
+    return clearCut(row => {
+      if (row < 0 || row >= canvas.height) return false;
+      for (let column = 0; column < w; column++) if (isDark(band, ((row - first) * w + column) * 4)) return true;
+      return false;
+    }, at, reach);
+  };
+  const top = Math.max(0, cutAt(Math.floor(y * canvas.height)));
+  const h = Math.max(1, Math.min(canvas.height, cutAt(Math.floor((y + height) * canvas.height))) - top);
+  const { data } = context.getImageData(left, top, w, h);
+  const dark = (i: number) => isDark(data, i);
   const rows = new Uint8Array(h);
   // Paint over the answer space, noting which rows only had that; marks labels are noted apart.
   const erase = (boxes: AnswerSpace["hidden"], visit: (row: number, i: number) => void) => {
