@@ -701,10 +701,16 @@ export async function runWalkthrough({
         .find(image => image.naturalWidth), "the cell diagram");
       picture.scrollIntoView({ block: "center", behavior: reduced ? "instant" : "smooth" });
       await wait(reduced ? 0 : 450);
-      const holder = picture.closest<HTMLElement>("[data-node-view-wrapper], .node-image, figure") ?? picture.parentElement!;
-      holder.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
-      const actions = await until(() => [...document.querySelectorAll<HTMLButtonElement>('button[aria-label="Image actions"]')]
-        .find(button => holder.contains(button)) ?? visible<HTMLButtonElement>('button[aria-label="Image actions"]'), "the image actions");
+      // Its actions appear once the image is selected, as after a click.
+      const holder = picture.closest<HTMLElement>(".note-image-block") ?? picture;
+      let imageAt = -1;
+      note.state.doc.descendants((node, pos) => {
+        if (imageAt < 0 && node.isAtom && note.view.nodeDOM(pos)?.contains(picture)) imageAt = pos;
+      });
+      if (imageAt < 0) throw new Error("Could not find the cell diagram in the note.");
+      await move(holder);
+      await click(() => activeNote().commands.setNodeSelection(imageAt));
+      const actions = await until(() => visible<HTMLButtonElement>('button[aria-label="Image actions"]'), "the image actions");
       await activate(actions);
       await activate(await until(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
         .find(item => item.textContent?.trim().startsWith("Occlusion") && item.getClientRects().length), "Occlusion"));
