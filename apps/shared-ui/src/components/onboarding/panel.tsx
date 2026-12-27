@@ -1,14 +1,18 @@
-import { Hand, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, SkipForward } from "lucide-react";
+import { Hand, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, MousePointer2, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps, type PointerEvent as ReactPointerEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { surfaceClass } from "@/components/ui/surface";
 import { sections, steps } from "./script";
 
-export function TourPanel({ step, paused, speed, container, onWelcome, onJump, onPause, onSpeed, onSkip }: {
+export function TourPanel({ step, paused, speed, voiceSpeed, muted, container, onWelcome, onJump, onPause, onSpeed, onVoiceSpeed, onMute, onSkip }: {
   step: number;
   paused: boolean;
   speed: number;
+  voiceSpeed: number;
+  muted: boolean;
+  onVoiceSpeed: () => void;
+  onMute: () => void;
   container: ComponentProps<typeof ToolButton>["container"];
   onWelcome: () => void;
   onJump: (step: number) => void;
@@ -109,9 +113,17 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
         onClick={onPause}>{paused ? <Play /> : <Pause />}</ToolButton>
       <ToolButton container={container} label="Next step" hint="→" aria-keyshortcuts="ArrowRight" disabled={step === steps.length - 1}
         onClick={() => onJump(step + 1)}><ChevronRight /></ToolButton>
-      <Button variant="ghost" size="xs" className="w-10 justify-center tabular-nums" title="Playback speed" aria-label={`Playback speed ${speed}×. Cycle speed`}
-        onClick={onSpeed}>{speed}×</Button>
       <ToolButton container={container} label="Skip tour" onClick={onSkip}><SkipForward /></ToolButton>
+    </div>
+    {/* Voice: mute and its speed, beside the speaker. Then the cursor's speed. */}
+    <div className="flex items-center gap-1">
+      <ToolButton container={container} label={muted ? "Unmute voiceover" : "Mute voiceover"} aria-pressed={muted}
+        onClick={onMute}>{muted ? <VolumeX /> : <Volume2 />}</ToolButton>
+      <Button variant="ghost" size="xs" className="w-10 justify-center tabular-nums" disabled={muted}
+        title="Voice speed" aria-label={`Voice speed ${voiceSpeed}×. Cycle voice speed`} onClick={onVoiceSpeed}>{voiceSpeed}×</Button>
+      <Button variant="ghost" size="xs" className="ml-auto w-14 justify-center gap-1 tabular-nums"
+        title="Action speed" aria-label={`Action speed ${speed}×. Cycle action speed`} onClick={onSpeed}>
+        <MousePointer2 aria-hidden="true" />{speed}×</Button>
     </div>
     <nav className="tour-sections" aria-label="Tour sections" ref={list}>
       <Button variant="ghost" size="sm" className="w-full justify-start" onClick={onWelcome}>

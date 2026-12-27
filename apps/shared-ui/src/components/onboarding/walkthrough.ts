@@ -137,7 +137,7 @@ type Walkthrough = {
   editor: () => { editor: Editor; id: string } | undefined;
   bankEnabled: () => boolean;
   navigate: (where: "note" | "review" | "settings" | "files" | "questions", id?: string) => Promise<void>;
-  playback: () => { paused: boolean; speed: number };
+  playback: () => { paused: boolean; speed: number; voiceSpeed: number; muted: boolean };
 };
 
 // `snapshots` holds the note as it was before each step, so going back undoes later steps.

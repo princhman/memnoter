@@ -8,13 +8,15 @@ export function voiceFor(id: string) {
 }
 
 /** Plays a clip that follows the tour's pause and speed until stopped. */
-export function playVoice(url: string, playback: () => { paused: boolean; speed: number }) {
+export function playVoice(url: string, playback: () => { paused: boolean; voiceSpeed: number; muted: boolean }) {
   const audio = new Audio(url);
   audio.preservesPitch = true;
   let frame = 0, failed = false;
   const sync = () => {
-    const { paused, speed } = playback();
-    if (audio.playbackRate !== speed) audio.playbackRate = speed;
+    // Muted, the clip still runs silently so the tour keeps the same pace.
+    const { paused, voiceSpeed, muted } = playback();
+    if (audio.playbackRate !== voiceSpeed) audio.playbackRate = voiceSpeed;
+    if (audio.muted !== muted) audio.muted = muted;
     if (paused && !audio.paused) audio.pause();
     else if (!paused && audio.paused && !audio.ended) void audio.play().catch(() => { failed = true; });
     if (!audio.ended && !failed) frame = requestAnimationFrame(sync);

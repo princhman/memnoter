@@ -7,7 +7,7 @@ const hold = 3400;
 const exit = 420;
 
 // A short welcome before the cursor tour starts.
-export function OnboardingIntro({ onDone }: { onDone: () => void }) {
+export function OnboardingIntro({ onDone, muted }: { onDone: () => void; muted: boolean }) {
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
     if (leaving) {
@@ -15,7 +15,7 @@ export function OnboardingIntro({ onDone }: { onDone: () => void }) {
       return () => window.clearTimeout(timeout);
     }
     // With a recorded welcome, stay until it has been said.
-    const clip = voiceFor("welcome");
+    const clip = muted ? undefined : voiceFor("welcome");
     const audio = clip ? new Audio(clip) : undefined;
     let held = false, heard = !audio;
     const leave = () => { if (held && heard) setLeaving(true); };

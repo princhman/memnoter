@@ -26,6 +26,14 @@ async function softly(change: () => Promise<void>) {
 
 const playbackSpeeds = [1, 1.5, 2] as const;
 
+function useStoredIndex(key: string) {
+  const [index, setIndex] = useState(() => {
+    try { const stored = Number(localStorage.getItem(key)); return stored > 0 && stored < playbackSpeeds.length ? stored : 0; } catch { return 0; }
+  });
+  useEffect(() => { try { localStorage.setItem(key, String(index)); } catch { /* Storage is optional. */ } }, [key, index]);
+  return [index, setIndex] as const;
+}
+
 type Phase = "intro" | "tour" | "end" | "closing";
 
 function shouldOpen() {
@@ -57,8 +65,13 @@ function Tour({ onClose }: { onClose: () => void }) {
   readyEditor.current = activeEditor;
   const [phase, setPhase] = useState<Phase>("intro");
   const [paused, setPaused] = useState(false);
-  const [speedIndex, setSpeedIndex] = useState(0);
+  // Actions and voice have their own speeds; both and mute are remembered.
+  const [speedIndex, setSpeedIndex] = useStoredIndex("memnoter:tour-speed");
   const speed = playbackSpeeds[speedIndex];
+  const [voiceSpeedIndex, setVoiceSpeedIndex] = useStoredIndex("memnoter:tour-voice-speed");
+  const voiceSpeed = playbackSpeeds[voiceSpeedIndex];
+  const [muted, setMuted] = useState(() => { try { return localStorage.getItem("memnoter:tour-muted") === "true"; } catch { return false; } });
+  useEffect(() => { try { localStorage.setItem("memnoter:tour-muted", String(muted)); } catch { /* Storage is optional. */ } }, [muted]);
   const [step, setStep] = useState(0);
   // Covers the app while a jump rebuilds earlier steps, so that replay never flashes by.
   const [veiled, setVeiled] = useState(false);
@@ -66,8 +79,8 @@ function Tour({ onClose }: { onClose: () => void }) {
   const running = useRef<Promise<void>>(Promise.resolve());
   const [error, setError] = useState("");
   const [cleanupFailed, setCleanupFailed] = useState(false);
-  const playback = useRef({ paused, speed });
-  playback.current = { paused, speed };
+  const playback = useRef({ paused, speed, voiceSpeed, muted });
+  playback.current = { paused, speed, voiceSpeed, muted };
   const overlay = useRef<HTMLDivElement>(null);
   const pointerLayer = useRef<HTMLDivElement>(null);
   const cursor = useRef<HTMLDivElement>(null);
@@ -325,7 +338,7 @@ function Tour({ onClose }: { onClose: () => void }) {
   return createPortal(<div className="tour-overlay" ref={overlay} role={phase === "tour" || phase === "end" ? "region" : "dialog"} aria-label="Memnoter onboarding tour" tabIndex={-1} data-phase={phase}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
     onKeyDown={event => event.stopPropagation()}>
-    {phase === "intro" && <OnboardingIntro onDone={startTour} />}
+    {phase === "intro" && <OnboardingIntro onDone={startTour} muted={muted} />}
     {phase === "tour" && <>
       <div className="tour-pointer-layer" ref={pointerLayer} popover="manual">
         <div className="tour-veil" data-on={veiled || undefined} aria-hidden="true" />
@@ -339,7 +352,9 @@ function Tour({ onClose }: { onClose: () => void }) {
         <div className="dark">
           <p className={`tour-subtitle ${surfaceClass}`} ref={subtitle} aria-live="polite" />
         </div>
-        <TourPanel step={step} paused={paused} speed={speed} container={pointerLayer} onJump={jumpTo}
+        <TourPanel step={step} paused={paused} speed={speed} voiceSpeed={voiceSpeed} muted={muted} container={pointerLayer} onJump={jumpTo}
+          onVoiceSpeed={() => setVoiceSpeedIndex(index => (index + 1) % playbackSpeeds.length)}
+          onMute={() => setMuted(value => !value)}
           onPause={togglePause}
           onWelcome={() => setPhase("intro")}
           onSpeed={() => setSpeedIndex(index => (index + 1) % playbackSpeeds.length)}
