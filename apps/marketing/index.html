@@ -6,20 +6,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fff7e5">
   <link rel="preload" href="assets/modak.woff2" as="font" type="font/woff2" crossorigin>
-  <title>Memnoter: notes, flashcards and PDF question banks</title>
-  <meta name="description" content="Free, open-source study app for students. Write flashcards in your notes, crop questions from PDFs, and review with FSRS. Available for Mac, Windows, Linux, iPhone and iPad.">
+  <title>Memnoter: notes, PDFs, flashcards and exam practice</title>
+  <meta name="description" content="Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app.">
   <link rel="canonical" href="https://memnoter.com/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://memnoter.com/">
-  <meta property="og:title" content="Memnoter: notes, flashcards and PDF question banks">
-  <meta property="og:description" content="A free, local-first study app. Flashcards live in your notes, questions come from PDFs you add, and FSRS schedules the review.">
+  <meta property="og:title" content="Memnoter: notes, PDFs, flashcards and exam practice">
+  <meta property="og:description" content="Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app.">
   <meta property="og:image" content="https://memnoter.com/screenshots/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Memnoter, a free local-first study app for notes and flashcards.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Memnoter: notes, flashcards and PDF question banks">
-  <meta name="twitter:description" content="Write flashcards in your notes, crop questions from PDFs, and review with FSRS.">
+  <meta name="twitter:title" content="Memnoter: notes, PDFs, flashcards and exam practice">
+  <meta name="twitter:description" content="Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app.">
   <meta name="twitter:image" content="https://memnoter.com/screenshots/og.png">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="assets/social-icon.png">
@@ -36,7 +36,7 @@
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://memnoter.com/",
     "image": "https://memnoter.com/screenshots/og.png",
-    "description": "Free, local-first study app. Write flashcards in your notes, crop questions from PDFs you add, and review with FSRS."
+    "description": "Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app."
   }
   </script>
 </head>
@@ -63,13 +63,16 @@
     <section class="hero" aria-labelledby="headline">
       <div class="pitch">
         <h1 id="headline">Notes that<br><em>stick.</em></h1>
-        <p>Write your notes, turn a line into a flashcard, and practise it just before you forget. Free and open source.</p>
+        <p>Take notes beside lecture slides, annotate PDFs and track assignments. Turn tricky topics into flashcards and past papers into practice worksheets.</p>
         <div class="download" id="download">
           <div class="download-buttons">
             <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
             <a class="button secondary app-store-button" data-platform="ios" href="https://apps.apple.com/app/id6830285669"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.05 12.54c.03 3.63 3.18 4.84 3.22 4.85-.03.08-.51 1.72-1.67 3.42-1 1.47-2.04 2.93-3.67 2.96-1.61.03-2.13-.95-3.97-.95-1.85 0-2.42.92-3.95.98-1.58.06-2.78-1.59-3.79-3.06C1.16 17.74-.42 12.27 1.7 8.58c1.05-1.83 2.94-2.99 4.99-3.02 1.56-.03 3.03 1.05 3.98 1.05.95 0 2.74-1.3 4.62-1.11.79.03 2.99.32 4.41 2.39-.11.07-2.64 1.54-2.61 4.65ZM14.03 3.52c.84-1.02 1.41-2.43 1.25-3.83-1.21.05-2.67.81-3.54 1.83-.78.9-1.47 2.34-1.29 3.72 1.35.1 2.74-.69 3.58-1.72Z" transform="translate(2 .5) scale(.96)"/></svg><span class="app-store-label">iPhone &amp; iPad<small>App Store</small></span></a>
           </div>
-          <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
+          <div class="download-info">
+            <span>Free and open source</span>
+            <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
+          </div>
           <a hidden data-platform="mac-arm" href="{{mac-arm}}"></a>
           <a hidden data-platform="mac-intel" href="{{mac-intel}}"></a>
           <a hidden data-platform="windows" href="{{windows}}"></a>
@@ -268,7 +271,28 @@
             </li>
             <li>
               <h3>FSRS scheduling</h3>
-              <p>The algorithm that powers Anki. Each card comes back just before you forget it.</p>
+              <p>Grade each answer and FSRS schedules your next review based on how well you remembered it.</p>
+            </li>
+            <li>
+              <h3>Review statistics</h3>
+              <p>See what’s due, review a single section and check your progress over time.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Assignments and exam practice</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>To-dos</h3>
+              <p>Type a due date in a task title and check the Today view to see what needs doing.</p>
+            </li>
+            <li>
+              <h3>Question bank</h3>
+              <p>Let Memnoter find questions in a PDF, then choose which ones to keep.</p>
+            </li>
+            <li>
+              <h3>Marked worksheets</h3>
+              <p>Build a worksheet from your question bank, mark your answers and practise the parts where you lost marks.</p>
             </li>
           </ul>
         </details>
@@ -284,8 +308,25 @@
               <p>Equations render as you type, next to tables and Mermaid diagrams.</p>
             </li>
             <li>
-              <h3>Apple Pencil</h3>
-              <p>The iPad app supports handwritten answers and sketches.</p>
+              <h3>Documents and presentations</h3>
+              <p>Edit Word documents, build PowerPoint slides and present them from Memnoter.</p>
+            </li>
+            <li>
+              <h3>Handwriting and whiteboards</h3>
+              <p>Work through a problem on a whiteboard or write your answers with Apple Pencil on iPad.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Lecture recording and AI chat</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>Lecture transcripts</h3>
+              <p>Enable recording in Labs to record a lecture from your notes and transcribe it on your computer.</p>
+            </li>
+            <li>
+              <h3>Ask about your material</h3>
+              <p>Enable chat in Labs on desktop and sign in to Claude Code or Codex to ask questions about your notes, cards and files.</p>
             </li>
           </ul>
         </details>

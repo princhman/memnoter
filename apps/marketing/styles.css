@@ -382,6 +382,7 @@ main.home { width: 100%; flex: 1; }
 .download-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
 .download .button { height: auto; min-height: 48px; padding-block: 8px; font-size: .9375rem; }
 .download svg { flex: none; }
+.download-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; color: var(--muted); font-size: .875rem; }
 .other-downloads {
   color: var(--muted);
   font-size: .875rem;
@@ -656,6 +657,7 @@ label:has(:checked) + .example { display: grid; }
   .pitch > p { margin: 12px auto 0; max-width: 38ch; }
   .stack { width: min(100%, 400px); margin: 16px auto 0; }
   .download { margin-top: 20px; align-items: center; }
+  .download-info { justify-content: center; }
   .cards { padding: 0 12px 12px 0; }
   .cards article { padding: 20px; min-height: 320px; }
   .desk { padding: 24px 5% 44px; }
