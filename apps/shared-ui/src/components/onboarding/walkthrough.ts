@@ -740,17 +740,13 @@ export async function runWalkthrough({
     },
     review: async () => {
       await flushCardSyncs();
-      const target = [...document.querySelectorAll<HTMLElement>('a[href^="/review?module="]')]
-        .find(link => link.textContent?.startsWith("Review") && link.getClientRects().length) ?? await sidebar("Review");
-      await activate(target, () => navigate("review", moduleId()));
-      // The module's Review button starts its review straight away; the sidebar's opens the review home first.
-      const first = await until(() => showButton() ?? visible<HTMLButtonElement>('button[aria-label="Review today’s cards"]:not(:disabled)')
-        ?? visible<HTMLButtonElement>('button[aria-label="Resume today’s review"]:not(:disabled)') ?? buttonNamed("Study more")
-        ?? gradeButton("Good"), "the review");
-      if (first === buttonNamed("Study more")) {
-        await openStudyMore();
-        await activate(await until(() => visible('button[aria-label^="Everything in random order,"]:not(:disabled)'), "random practice"));
-      } else if (first !== showButton() && first !== gradeButton("Good")) await activate(first);
+      // Review > Biology, as a person would: the module's row starts its cards right away.
+      await activate(await sidebar("Review"));
+      await until(() => location.pathname === "/review", "Review");
+      const row = await until(() => [...document.querySelectorAll<HTMLButtonElement>("main li button:not(:disabled)")]
+        .find(button => button.querySelector("span")?.textContent?.trim() === "Biology" && button.getClientRects().length), "Biology in Review");
+      await wait(600);
+      await activate(row);
       const answer = await until(() => showButton() ?? gradeButton("Good"), "Show answer");
       await move(answer);
       await wait(900);
