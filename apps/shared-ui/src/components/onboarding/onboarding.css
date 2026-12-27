@@ -10,8 +10,6 @@
 /* During the tour the panel and subtitles float over the app, which stays usable. */
 .tour-overlay[data-phase="tour"] { pointer-events: none; }
 body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
-body[data-tour-lift] #root { height: calc(100% - 132px); }
-body[data-tour-lift] [data-slot="sidebar-container"] { bottom: 132px; }
 
 .tour-welcome {
   position: absolute;
@@ -136,6 +134,7 @@ body[data-tour-lift] [data-slot="sidebar-container"] { bottom: 132px; }
 }
 
 .tour-subtitle:empty { visibility: hidden; }
+.tour-subtitle { transition: bottom 260ms var(--tour-ease); }
 
 /* Sits where toasts do, and leaves the app usable. */
 .tour-overlay[data-phase="end"] { pointer-events: none; }

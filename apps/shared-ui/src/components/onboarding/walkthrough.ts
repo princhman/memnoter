@@ -173,20 +173,19 @@ export async function runWalkthrough({
     }
     return document.scrollingElement;
   }
-  // Screens that can't scroll, like review with its buttons at the bottom, make
-  // room instead: the app shrinks above the subtitles until the page changes.
-  let liftedOn = "";
-  async function lift() {
-    if (document.body.dataset.tourLift !== undefined) return;
-    document.body.dataset.tourLift = "";
-    liftedOn = location.pathname + location.search;
-    await wait(reduced ? 0 : 320);
+  // Screens that can't scroll, like review with its buttons at the bottom:
+  // the subtitle rises just above the action until the page changes.
+  let raisedOn = "";
+  async function raise(top: number) {
+    subtitle.style.bottom = `${Math.max(14, window.innerHeight - top + 16)}px`;
+    raisedOn = location.pathname + location.search;
+    await wait(reduced ? 0 : 260);
   }
-  function dropLift() {
-    if (document.body.dataset.tourLift === undefined || liftedOn === location.pathname + location.search) return;
-    delete document.body.dataset.tourLift;
+  function lower() {
+    if (!subtitle.style.bottom || raisedOn === location.pathname + location.search) return;
+    subtitle.style.bottom = "";
   }
-  signal.addEventListener("abort", () => delete document.body.dataset.tourLift, { once: true });
+  subtitle.style.bottom = "";
   let lastScroll = 0;
   async function scrollClear(from: Element, bottom: number, settle = true) {
     const limit = window.innerHeight - subtitleZone;
@@ -225,13 +224,10 @@ export async function runWalkthrough({
   ) {
     let rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
     if (rect && target instanceof HTMLElement && !drag) {
-      dropLift();
+      lower();
       await scrollClear(target, rect.bottom);
       rect = target.getBoundingClientRect();
-      if (rect.bottom > window.innerHeight - subtitleZone) {
-        await lift();
-        rect = target.getBoundingClientRect();
-      }
+      if (rect.bottom > window.innerHeight - subtitleZone) await raise(rect.top);
     }
     const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : { ...target as Point };
     if (!rect && !drag) {
