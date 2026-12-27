@@ -12,7 +12,7 @@ import {
 import { capabilities, openExternalLink } from "@/lib/backend";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { acceptsAppShortcut } from "@/lib/shortcuts";
-import { onboardingAvailable, REPLAY_ONBOARDING } from "@/lib/onboarding";
+import { canTakeOnboardingTour, takeOnboardingTour } from "@/lib/onboarding";
 
 const changelog = "https://memnoter.com/changelog";
 const system = IS_MAC ? "macOS" : IS_WINDOWS ? "Windows" : IS_LINUX ? "Linux" : "Unknown";
@@ -79,7 +79,7 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
         <DropdownMenuItem onClick={onShowShortcuts} aria-keyshortcuts="?">
           <Keyboard /> Keyboard shortcuts <Kbd className="ml-auto" aria-hidden="true">?</Kbd>
         </DropdownMenuItem>
-        {onboardingAvailable && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(REPLAY_ONBOARDING))}>
+        {canTakeOnboardingTour && <DropdownMenuItem onClick={takeOnboardingTour}>
           <Compass /> Take the tour
         </DropdownMenuItem>}
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/support")}>

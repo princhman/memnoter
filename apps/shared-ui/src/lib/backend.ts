@@ -12,6 +12,7 @@ type Handler = (event: { event: string; id: number; payload: unknown }) => void;
 declare global {
   interface Window {
     webkit?: { messageHandlers?: { memnoter?: { postMessage(message: NativeMessage): void } } };
+    __MEMNOTER_ONBOARDING_SANDBOX__?: boolean;
     __memnoterBridge: {
       resolve(id: string, resultJson: unknown): void;
       reject(id: string, message: string): void;
@@ -29,6 +30,7 @@ export function desktopWindowLabel(): string | null {
     return "main";
   }
 }
+export const isOnboardingSandbox = () => isTauri() && window.__MEMNOTER_ONBOARDING_SANDBOX__ === true;
 export const isSecondaryWindow = () => desktopWindowLabel()?.startsWith("note-") ?? false;
 export const windowViewStorage = () => isSecondaryWindow() ? sessionStorage : localStorage;
 export const isNativeHost = () => !isTauri() && !!window.webkit?.messageHandlers?.memnoter;
@@ -134,20 +136,21 @@ export const capabilities = {
   get drawing() { return isTauri(); },
   get worksheetDrawing() { return isTauri() || isNativeHost(); },
   get nativeViewState() { return isNativeHost(); },
-  get nativeMenu() { return isTauri() && IS_MAC; },
-  get nativeHistory() { return isTauri(); },
-  get updates() { return isTauri() && !isSecondaryWindow(); },
-  get localBackup() { return isTauri() && !isSecondaryWindow(); },
+  get nativeMenu() { return isTauri() && IS_MAC && !isOnboardingSandbox(); },
+  get nativeHistory() { return isTauri() && !isOnboardingSandbox(); },
+  get updates() { return isTauri() && !isSecondaryWindow() && !isOnboardingSandbox(); },
+  get localBackup() { return isTauri() && !isSecondaryWindow() && !isOnboardingSandbox(); },
   get folderImport() { return isTauri(); },
-  get windowControls() { return isTauri(); },
+  get windowControls() { return isTauri() && !isOnboardingSandbox(); },
   // WebView2 spell checks with the Windows checker, which the shell can ask.
-  get spelling() { return isTauri() && IS_WINDOWS; },
+  get spelling() { return isTauri() && IS_WINDOWS && !isOnboardingSandbox(); },
   get fullscreenLayout() { return IS_IOS; },
   get appVersion() { return isTauri(); },
   get appExit() { return isTauri(); },
 };
 
 export function openExternalLink(href: string) {
+  if (isOnboardingSandbox()) return;
   if (isNativeHost()) { void call("open_external_link", { href }).catch(error => console.error("Failed to open link", error)); return; }
   if (!isTauri()) { window.open(href, "_blank", "noopener,noreferrer"); return; }
   void import("@tauri-apps/plugin-opener").then(({ openUrl }) => openUrl(href))

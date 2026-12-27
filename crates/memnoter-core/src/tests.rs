@@ -14,6 +14,37 @@ fn core_rejects_relative_directories_before_creating_database_files() {
     assert!(!created);
 }
 
+#[test]
+fn onboarding_sandbox_starts_empty_and_cannot_enable_sync_or_emit_outbox_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let existing = temp.path().join("existing");
+    let real = Core::open(&existing).unwrap();
+    create_module(&real.db, "Existing notes".into()).unwrap();
+    assert!(Core::create_onboarding_sandbox(existing).is_err());
+    assert!(!sync::sync_status(&real.db).unwrap().offline_preview);
+
+    let dir = temp.path().join("sandbox");
+    let sandbox = Core::create_onboarding_sandbox(dir.clone()).unwrap();
+    assert!(modules(&sandbox.db).unwrap().is_empty());
+    let status = sync::sync_status(&sandbox.db).unwrap();
+    assert!(status.offline_preview);
+    assert!(status.account.is_none());
+    assert!(sync::sync_enable(&sandbox.db, "example account".into()).is_err());
+    let module = create_module(&sandbox.db, "Biology".into()).unwrap();
+    add_update(&sandbox.db, module.clone(), vec![0, 0]).unwrap();
+    let pending: i64 = sandbox.db.lock().unwrap()
+        .query_row("select count(*) from sync_outbox", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(pending, 0);
+    content::delete_onboarding_module(sandbox.data_dir(), &sandbox.db, module).unwrap();
+    drop(sandbox);
+
+    let reopened = Core::open(&dir).unwrap();
+    assert!(sync::sync_status(&reopened.db).unwrap().offline_preview);
+    assert!(modules(&reopened.db).unwrap().is_empty());
+    assert_eq!(modules(&real.db).unwrap()[0].name, "Existing notes");
+}
+
 struct Fixture {
     dir: std::path::PathBuf,
     core: Core,

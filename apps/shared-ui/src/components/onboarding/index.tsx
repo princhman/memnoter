@@ -8,6 +8,8 @@ import { useActiveEditor } from "@/lib/active-editor-context";
 import { useBankGate } from "@/lib/question-bank";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import { cleanUpOnboardingModule, isOnboardingModule, ONBOARDING_SEEN, prepareOnboardingCleanup, REPLAY_ONBOARDING } from "@/lib/onboarding";
+import { call, isOnboardingSandbox } from "@/lib/backend";
+import { toast } from "sonner";
 import { flushAll } from "@/lib/write-lifecycle";
 import { OnboardingIntro } from "./intro";
 import { TourPanel } from "./panel";
@@ -27,6 +29,7 @@ const playbackSpeeds = [1, 1.5, 2] as const;
 type Phase = "intro" | "tour" | "end" | "closing";
 
 function shouldOpen() {
+  if (isOnboardingSandbox()) return true;
   try {
     return new URLSearchParams(location.search).has("tour") || localStorage.getItem(ONBOARDING_SEEN) !== "true";
   } catch {
@@ -266,6 +269,10 @@ function Tour({ onClose }: { onClose: () => void }) {
   }, [phase, cleanupFailed, reset]);
 
   const finish = useCallback(() => {
+    if (isOnboardingSandbox()) {
+      void call("confirm_exit").catch(error => toast.error("Could not close the tour", { description: String(error) }));
+      return;
+    }
     try { localStorage.setItem(ONBOARDING_SEEN, "true"); } catch { /* Storage is optional. */ }
     onClose();
     const { focus, about } = returnView.current;

@@ -7,6 +7,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/i
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { chat, chooseAgent, chooseModel, loadModels, send, stop } from "@/lib/agent/chat";
 import { AGENT_NAMES, agentSettings, type AgentId } from "@/lib/agent/settings";
+import { isOnboardingSandbox } from "@/lib/backend";
 import { documentName } from "@/lib/pdf-state";
 import { modulesQuery } from "@/lib/modules";
 import { useDocuments } from "@/lib/use-documents";
@@ -70,7 +71,7 @@ export function Composer({ visible }: { visible: boolean }) {
   useEffect(() => { if (visible) input.current?.focus(); }, [visible, id]);
   const submit = () => {
     const parts = input.current?.parts() ?? [];
-    if (status !== "idle" || !parts.length) return;
+    if (isOnboardingSandbox() || status !== "idle" || !parts.length) return;
     input.current?.clear();
     void send(parts);
   };
@@ -83,7 +84,7 @@ export function Composer({ visible }: { visible: boolean }) {
         <Picker label="Model" value={model?.current ?? ""} options={model?.options ?? []} onChange={value => void chooseModel(value)} onOpen={model ? undefined : () => void loadModels()} />
         <div className="ml-auto flex shrink-0">
           {status === "idle"
-            ? <IconTooltip label="Send"><InputGroupButton size="icon-sm" variant="default" aria-label="Send" type="submit" disabled={blank}><ArrowUp /></InputGroupButton></IconTooltip>
+            ? <IconTooltip label="Send"><InputGroupButton size="icon-sm" variant="default" aria-label="Send" type="submit" disabled={blank || isOnboardingSandbox()}><ArrowUp /></InputGroupButton></IconTooltip>
             : <IconTooltip label="Stop"><InputGroupButton size="icon-sm" variant="default" aria-label="Stop" onClick={stop}><Square className="fill-current" /></InputGroupButton></IconTooltip>}
         </div>
       </InputGroupAddon>

@@ -9,6 +9,8 @@ mod import_anki;
 mod export_cards;
 mod pdf_picker;
 mod local_backup;
+#[cfg(desktop)]
+mod onboarding_sandbox;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
@@ -127,6 +129,18 @@ pub fn run() {
         }
         context
     };
+    #[cfg(desktop)]
+    if std::env::args_os().skip(1).any(|arg| arg == onboarding_sandbox::FLAG) {
+        if let Err(error) = onboarding_sandbox::run(context) {
+            eprintln!("Could not open the Memnoter tour: {error}");
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Could not open the Memnoter tour")
+                .set_description(error.to_string())
+                .show();
+        }
+        return;
+    }
     spelling::apply_saved_language(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(all(desktop, debug_assertions))]
@@ -273,6 +287,8 @@ pub fn run() {
             confirm_exit,
             confirm_restart,
             core,
+            #[cfg(desktop)]
+            onboarding_sandbox::launch_onboarding_sandbox,
             local_backup::pick_local_backup_folder,
             import_folder::pick_import_folder,
             import_folder::pick_import_image_folder,

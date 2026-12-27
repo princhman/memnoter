@@ -4,6 +4,7 @@ import { AudioLines, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { isOnboardingSandbox } from "@/lib/backend";
 import { IS_LINUX } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { lectureCommand, useLectureStatus, type LectureModel } from "@/lib/lecture";
@@ -120,7 +121,7 @@ export default function LectureSection() {
   const status = useLectureStatus();
   if (!status) return null;
   return (
-    <LabFeature icon={AudioLines} setting={settingsCopy.lecture} checked={status.enabled}
+    <LabFeature icon={AudioLines} setting={settingsCopy.lecture} checked={status.enabled} disabled={isOnboardingSandbox()}
       onCheckedChange={enabled => run("recording_configure", { enabled, model: status.model })}>
       {status.enabled && <LectureNameSettings />}
       {(status.enabled || status.models.some(model => model.downloaded)) && (

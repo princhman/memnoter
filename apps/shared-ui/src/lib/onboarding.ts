@@ -1,5 +1,7 @@
+import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import { agentPanel, agentSettings, setAgentPanel, setAgentSettings } from "./agent/settings";
-import { call, isSecondaryWindow, isTauri } from "./backend";
+import { call, isOnboardingSandbox, isSecondaryWindow, isTauri } from "./backend";
 import { cardsChanged } from "./card-events";
 import { contentKey } from "./content";
 import { modulesCache } from "./modules";
@@ -22,10 +24,26 @@ declare global {
 // Recovery and the tour share the primary desktop window so a second window
 // cannot remove the module while the walkthrough is running.
 export const onboardingAvailable = !IS_IOS && (isTauri()
-  ? window.__MEMNOTER_ONBOARDING_DEBUG__ === true && !isSecondaryWindow()
+  ? !isSecondaryWindow() && (isOnboardingSandbox() || window.__MEMNOTER_ONBOARDING_DEBUG__ === true)
   : import.meta.env.DEV && window.__MEMNOTER_ONBOARDING_PREVIEW__ === true);
 export const REPLAY_ONBOARDING = "memnoter:replay-onboarding";
 export const ONBOARDING_SEEN = "app-preference:onboardingSeen";
+export const canTakeOnboardingTour = !IS_IOS && !isOnboardingSandbox() &&
+  (onboardingAvailable || (isTauri() && !isSecondaryWindow()));
+
+export async function takeOnboardingTour() {
+  try {
+    // The debug copy and browser preview still replay in their current window.
+    if (onboardingAvailable && (!isTauri() || (await call<{ offlinePreview: boolean }>("sync_status")).offlinePreview)) {
+      window.dispatchEvent(new Event(REPLAY_ONBOARDING));
+    } else {
+      await invoke("launch_onboarding_sandbox");
+    }
+  } catch (error) {
+    toast.error("Could not open the tour", { description: String(error) });
+  }
+}
+
 const journalKey = "memnoter:onboarding-module";
 
 type Journal = {
@@ -35,7 +53,6 @@ type Journal = {
   openedModuleId: string | null;
   recentModuleIds: string[];
   sidebarOpen: boolean;
-  offline?: boolean;
   agent?: { enabled: boolean; open: boolean };
 };
 
@@ -56,7 +73,7 @@ export async function beginOnboardingModule(returnHref: string, sidebarOpen: boo
     signal.throwIfAborted();
   }
   const { openedModuleId, recentModuleIds } = appStore.state;
-  const journal = { name: `Biology (tour ${crypto.randomUUID()})`, returnHref, openedModuleId, recentModuleIds, sidebarOpen, offline,
+  const journal = { name: `Biology (tour ${crypto.randomUUID()})`, returnHref, openedModuleId, recentModuleIds, sidebarOpen,
     agent: { enabled: agentSettings.state.enabled, open: agentPanel.state.open } };
   localStorage.setItem(journalKey, JSON.stringify(journal));
   creating = { journal };
@@ -109,7 +126,7 @@ export async function cleanUpOnboardingModule() {
   const module = modules.find(candidate => journal.id ? candidate.id === journal.id : candidate.name === journal.name);
   if (module) {
     saveQueue.drop(module.id);
-    await call(journal.offline ? "delete_onboarding_module" : "delete_module", { moduleId: module.id });
+    await call(isTauri() ? "delete_onboarding_module" : "delete_module", { moduleId: module.id });
     await forgetModuleTodos(module.id);
     await queryClient.invalidateQueries({ queryKey: documentsKey });
     clearParkedReview({ module: module.id });

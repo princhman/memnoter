@@ -101,6 +101,17 @@ impl Core {
         let db = initialize_data(&data_dir)?;
         Ok(Self { db, data_dir })
     }
+    /// Create a new vault for the desktop tour. Existing directories are refused
+    /// and legacy migration and backup recovery are skipped.
+    pub fn create_onboarding_sandbox(data_dir: PathBuf) -> CommandResult<Self> {
+        if !data_dir.is_absolute() {
+            return Err("The tour data directory must be absolute".into());
+        }
+        std::fs::create_dir(&data_dir).map_err(db::db_err)?;
+        let db = db::open_db_with_mode(&data_dir, true)?;
+        Ok(Self { db, data_dir })
+    }
+
     pub fn set_outbox_callback(&self, callback: std::sync::Arc<dyn Fn() + Send + Sync>) {
         *self
             .db
