@@ -70,6 +70,9 @@ struct RootView: View {
     @State private var previewFile: LibraryDocument?
     @State private var previewExpanded = false
     @State private var previewLoaded = false
+    // Switching Files previews keeps the bar, list and old page as they are.
+    @State private var previewSwitching = false
+    @State private var previewCover: UIView?
     private var immersive: Bool { (librarySession ?? session)?.immersivePreviewOpen == true }
     @State private var find = ""
     @State private var showingContents = false
@@ -120,7 +123,9 @@ struct RootView: View {
     private var tabletBreadcrumbWidth: CGFloat {
         let leading: CGFloat = (tabletShowsSidebarButton ? 56 : 0) + (tabletBackAction != nil ? 56 : 0) + 36
         let trailing: CGFloat
-        if libraryPdf || session?.pdfReader != nil {
+        // A previewed PDF reserves room for its tools once they show, so the
+        // breadcrumb keeps its width while the file is switching.
+        if (libraryPdf && librarySession?.pdfReader != nil) || session?.pdfReader != nil {
             trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 112)
         } else if selected == "questions" {
             trailing = 180
@@ -1136,7 +1141,7 @@ struct RootView: View {
     private func tabletTrailingControls(_ session: WebSession) -> some View {
         let preview = libraryPdf ? LibraryPdfActions(expanded: previewExpanded, toggle: { previewExpanded.toggle() },
                                                    close: closeLibraryPreview, open: switchLibraryPreview) : nil
-        return TabletTrailingControls(session: session, busy: busy,
+        return TabletTrailingControls(session: session, busy: shownBusy,
             noteTools: AnyView(Group {
                 if session.questionsOpen { TabletQuestionTools(session: session) }
                 else { tabletNoteTools(session) }
@@ -1146,7 +1151,7 @@ struct RootView: View {
                     TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 },
                                    addPdf: { beginPdfImport(reader.moduleId) }, library: preview, addTodo: { capturePdfTodo(reader) })
                     .padding(.horizontal, 4)
-                    .disabled(preview != nil && (busy || !previewLoaded))
+                    .disabled(preview != nil && (shownBusy || !previewLoaded))
                 }
             }), closePreview: previewExpanded ? nil : preview?.close)
     }
@@ -1175,6 +1180,7 @@ struct RootView: View {
         canToggleSidebar && !previewFullScreen && (!isPhone || columnVisibility == .detailOnly || !sidebarOnScreen)
     }
     /// A full-screen Files preview shows only a back button, its name and a PDF's tools.
+    private var shownBusy: Bool { busy && !previewSwitching }
     private var previewFullScreen: Bool {
         !isPhone && selected == "files" && previewFile != nil && previewExpanded && !immersive
     }
@@ -1238,7 +1244,7 @@ struct RootView: View {
                              maximumWidth: tabletBreadcrumbWidth, wrapsTitles: !libraryPdf && session?.pdfReader == nil,
                              changeScope: changeSectionScope, changeSection: selectSection,
                              showWholeNote: showWholeNoteFromBreadcrumb)
-                .disabled(busy)
+                .disabled(shownBusy)
         }
     }
     /// Room the trailing bar item needs, so the breadcrumb truncates instead of evicting it.
@@ -1781,7 +1787,7 @@ struct RootView: View {
     }
     private func library(_ client: CoreClient) -> some View {
         let list = FilesView(client: client, directory: store.directory, modules: store.modules, moduleFilter: $filesModuleFilter,
-                             busy: busy, hidesCreate: previewFullScreen, open: openLibraryDocument, addFiles: beginPdfImport,
+                             busy: shownBusy, hidesCreate: previewFullScreen, open: openLibraryDocument, addFiles: beginPdfImport,
                              create: createLibraryDocument, createHandwriting: createLibraryHandwriting,
                              previewId: previewFile?.id,
                              previewChanged: { file in
@@ -1841,11 +1847,27 @@ struct RootView: View {
             do {
                 _ = try await viewer.callEditor(.openDocument, ["documentId": file.id], parameters: ["documentId"])
                 if !Task.isCancelled { viewer.web.isUserInteractionEnabled = true; previewLoaded = true }
-            } catch { if !Task.isCancelled { viewer.error = error.localizedDescription } }
+                // Fade the old page's snapshot once the next file shows: a PDF says
+                // so through its reader; other files get a moment to paint.
+                if previewCover != nil {
+                    for _ in 0..<14 where !(file.kind == "pdf" && viewer.pdfReader?.activeId == file.id && (viewer.pdfReader?.page ?? 0) > 0) {
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                }
+                if !Task.isCancelled { removePreviewCover() }
+            } catch { if !Task.isCancelled { viewer.error = error.localizedDescription; removePreviewCover() } }
         }
     }
 
+    private func removePreviewCover() {
+        guard let cover = previewCover else { return }
+        previewCover = nil
+        UIView.animate(withDuration: 0.15, animations: { cover.alpha = 0 }) { _ in cover.removeFromSuperview() }
+    }
+
     private func discardLibraryPreview() {
+        previewCover?.removeFromSuperview()
+        previewCover = nil
         inkAnchor = nil
         previewExpanded = false
         previewLoaded = false
@@ -1885,19 +1907,28 @@ struct RootView: View {
         if !isPhone, let client = store.client {
             guard selected == "files", previewFile?.id != document.id else { return }
             busy = true
+            let switching = librarySession != nil && previewLoaded
+            previewSwitching = switching
+            if switching, let web = librarySession?.web, let cover = web.snapshotView(afterScreenUpdates: false) {
+                previewCover?.removeFromSuperview()
+                cover.frame = web.bounds
+                web.addSubview(cover)
+                previewCover = cover
+            }
             Task {
-                defer { busy = false }
+                defer { busy = false; previewSwitching = false }
                 do {
                     try await flushLibraryPreview()
                     let viewer = librarySession ?? WebSession(client: client, directory: store.directory,
                         preferences: StandaloneDocumentReader.isolatedPreferences(from: store.preferences, library: true))
+                    // Switching keeps the current file on screen until the next one opens.
                     viewer.libraryPreviewId = document.id
-                    viewer.pdfReader = nil
+                    if !(switching && previewFile?.kind == "pdf" && document.kind == "pdf") { viewer.pdfReader = nil }
                     viewer.error = nil
                     librarySession = viewer
-                    previewLoaded = false
+                    if !switching { previewLoaded = false }
                     previewFile = document
-                } catch { store.error = error.localizedDescription }
+                } catch { store.error = error.localizedDescription; removePreviewCover() }
             }
             return
         }
