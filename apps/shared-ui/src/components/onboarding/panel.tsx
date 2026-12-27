@@ -1,15 +1,16 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Pause, Play, SkipForward } from "lucide-react";
+import { Hand, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, SkipForward } from "lucide-react";
 import { useEffect, useRef, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { surfaceClass } from "@/components/ui/surface";
 import { sections, steps } from "./script";
 
-export function TourPanel({ step, paused, speed, container, onJump, onPause, onSpeed, onSkip }: {
+export function TourPanel({ step, paused, speed, container, onWelcome, onJump, onPause, onSpeed, onSkip }: {
   step: number;
   paused: boolean;
   speed: number;
   container: ComponentProps<typeof ToolButton>["container"];
+  onWelcome: () => void;
   onJump: (step: number) => void;
   onPause: () => void;
   onSpeed: () => void;
@@ -52,6 +53,9 @@ export function TourPanel({ step, paused, speed, container, onJump, onPause, onS
       <ToolButton container={container} label="Skip tour" onClick={onSkip}><SkipForward /></ToolButton>
     </div>
     <nav className="tour-sections" aria-label="Tour sections" ref={list}>
+      <Button variant="ghost" size="sm" className="w-full justify-start" onClick={onWelcome}>
+        <Hand aria-hidden="true" />Welcome
+      </Button>
       {sections.map(({ id, title, icon: Icon, steps: inside }) => {
         const open = inside.includes(current);
         return <div key={id}>

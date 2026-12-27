@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Download, Keyboard, LifeBuoy, Mail, Sparkles } from "lucide-react";
+import { Compass, Download, Keyboard, LifeBuoy, Mail, Sparkles } from "lucide-react";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { capabilities, openExternalLink } from "@/lib/backend";
 import { acceptsAppShortcut } from "@/lib/shortcuts";
+import { onboardingAvailable, REPLAY_ONBOARDING } from "@/lib/onboarding";
 
 const changelog = "https://memnoter.com/changelog";
 const firstVersionKey = "memnoter:first-launched-version";
@@ -69,6 +70,9 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
         <DropdownMenuItem onClick={onShowShortcuts} aria-keyshortcuts="?">
           <Keyboard /> Keyboard shortcuts <Kbd className="ml-auto" aria-hidden="true">?</Kbd>
         </DropdownMenuItem>
+        {onboardingAvailable && <DropdownMenuItem onClick={() => window.dispatchEvent(new Event(REPLAY_ONBOARDING))}>
+          <Compass /> Take the tour
+        </DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink(version ? `${changelog}#v${version}` : changelog)}>
           <Sparkles /> What's new

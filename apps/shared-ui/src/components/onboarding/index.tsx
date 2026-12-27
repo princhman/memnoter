@@ -80,7 +80,7 @@ function Tour({ onClose }: { onClose: () => void }) {
   const startTour = useCallback(() => {
     setError("");
     setStep(0);
-    setRequest({ step: 0, jump: false });
+    setRequest({ step: 0, jump: !!session.current.module });
     setPaused(false);
     setPhase("tour");
   }, []);
@@ -317,6 +317,7 @@ function Tour({ onClose }: { onClose: () => void }) {
         </div>
         <TourPanel step={step} paused={paused} speed={speed} container={pointerLayer} onJump={jumpTo}
           onPause={togglePause}
+          onWelcome={() => setPhase("intro")}
           onSpeed={() => setSpeedIndex(index => (index + 1) % playbackSpeeds.length)}
           onSkip={() => setPhase("closing")} />
       </div>
