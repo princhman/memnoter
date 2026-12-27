@@ -1,4 +1,4 @@
-import type { Editor } from "@tiptap/core";
+import type { Editor, JSONContent } from "@tiptap/core";
 import { openTodoCapture } from "@/components/todo/open-capture";
 import { settingsCopy } from "@/components/settings/settings-copy";
 import { captureTodoPlace } from "@/lib/todo-source";
@@ -135,7 +135,8 @@ type Walkthrough = {
   navigate: (where: "note" | "review" | "settings" | "files", id?: string) => Promise<void>;
 };
 
-export type TourSession = { module?: string; done: Set<StepId> };
+// `snapshots` holds the note as it was before each step, so going back undoes later steps.
+export type TourSession = { module?: string; done: Set<StepId>; snapshots: Map<StepId, JSONContent> };
 
 // Steps that work in the open note.
 const inNote = new Set<StepId>(["headings", "contents", "focus", "format", "insert", "code", "image", "card", "cloze", "group", "latex", "occlusion"]);
@@ -987,6 +988,18 @@ export async function runWalkthrough({
   cursor.removeAttribute("data-visible");
   subtitle.textContent = "";
   const replayed = replayFor(startAt);
+  // Going back to a step: put the note back as it was before the earliest step
+  // shown from there on, and forget those steps, so nothing is added twice.
+  const redone = steps.slice(startAt).find(step => session.done.has(step.id) && session.snapshots.has(step.id));
+  if (redone) {
+    reduced = true;
+    await openNote();
+    activeNote().commands.setContent(session.snapshots.get(redone.id)!);
+    reduced = prefersReduced;
+  }
+  if (steps.slice(startAt).some(step => session.done.has(step.id))) {
+    for (const step of steps.slice(startAt)) session.done.delete(step.id);
+  }
   for (const [index, { id, subtitle: line }] of steps.entries()) {
     replaying = index < startAt;
     if (replaying && (!replayed.has(id) || session.done.has(id))) continue;
@@ -1003,6 +1016,8 @@ export async function runWalkthrough({
     }
     if (!replaying) say(line);
     spent = 0;
+    const before = editor();
+    if (before && before.id === session.module) session.snapshots.set(id, before.editor.getJSON());
     await actions[id]();
     session.done.add(id);
     // Leave time to read the line, or to hear it once it has a recording.

@@ -70,7 +70,7 @@ function Tour({ onClose }: { onClose: () => void }) {
   // Set when the person uses the app mid-tour; playing again rebuilds the current step.
   const touched = useRef(false);
   const reached = useRef(0);
-  const session = useRef<TourSession>({ done: new Set() });
+  const session = useRef<TourSession>({ done: new Set(), snapshots: new Map() });
   const returnView = useRef({
     href: router.state.location.href,
     state: router.state.location.state,
@@ -104,7 +104,7 @@ function Tour({ onClose }: { onClose: () => void }) {
   const reset = useCallback(async () => {
     const original = returnView.current;
     closeTransient();
-    session.current = { done: new Set() };
+    session.current = { done: new Set(), snapshots: new Map() };
     if (prepareOnboardingCleanup()) {
       // Drain admitted image, note, todo and review writes, then leave the
       // temporary editor before deleting the module and its files.
