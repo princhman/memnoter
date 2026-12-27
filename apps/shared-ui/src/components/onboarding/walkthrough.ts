@@ -1064,12 +1064,19 @@ export async function runWalkthrough({
       endAgentDemo = demo.close;
       const agent = shownAgent();
       const account = checkSetup(agent).then(probe => probe?.state === "ready" && !signal.aborted ? checkAccount(agent) : undefined);
-      const composer = await until(() => visible(`${panelSelector} [role="textbox"][aria-label="Message"]`), "the chat composer");
+      const composerSelector = `${panelSelector} [role="textbox"][aria-label="Message"]`;
+      // The composer is a small Tiptap editor: type through its view, like the
+      // note, and look it up again in case the panel re-rendered it.
+      const composerView = () => (visible(composerSelector) as (HTMLElement & { editor?: Editor }) | undefined)?.editor?.view;
+      const composer = await until(() => composerView() && visible(composerSelector), "the chat composer");
       await move(composer, true);
-      await click(() => composer.focus());
+      await click(() => composerView()?.focus());
       await type(prompt, part => {
-        if (!composer.contains(document.activeElement) || !document.execCommand("insertText", false, part)) {
-          throw new Error("Could not type into the chat composer.");
+        const view = composerView();
+        if (!view) throw new Error("Could not type into the chat composer.");
+        if (!view.hasFocus()) view.focus();
+        if (!view.someProp("handleTextInput", f => f(view, view.state.selection.from, view.state.selection.to, part, () => view.state.tr.insertText(part)))) {
+          view.dispatch(view.state.tr.insertText(part));
         }
       });
       const connected = await account;
@@ -1082,7 +1089,7 @@ export async function runWalkthrough({
       }
       const send = await until(() => visible(`${panelSelector} button[aria-label="Send"]:not(:disabled)`), "Send");
       await activate(send, () => {
-        if (location.pathname === `/${moduleId()}` && composer.textContent === prompt &&
+        if (location.pathname === `/${moduleId()}` && visible(composerSelector)?.textContent === prompt &&
           shownAgent() === agent && chat.state.status === "idle") demo.submit(() => send.click());
       });
       const reply = await until(() => visible(`${panelSelector} .agent-reply`) ?? (chat.state.status === "idle"),
