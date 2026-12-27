@@ -4,9 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ReviewStatus, StudyFinished, UnindexedNotes } from "../components/review-status";
 import { ReviewHomeView, type ReviewHomeActions } from "../components/review-home";
+import { StatisticsView, type StatisticsSearch } from "../components/statistics";
+import { ReviewCards } from "./review-cards";
 import { CardFace } from "../components/card-face";
 import { Button } from "../components/ui/button";
 import { formatInterval, GRADES } from "../lib/fsrs";
+import { PERIODS } from "../lib/statistics";
 import { postNativeEvent } from "../lib/backend";
 import { syncedFileArrived } from "../lib/sync/file-requests";
 import { createdAtCutoff, dueCountsKey, reviewActivityQuery, useDueCounts } from "../lib/card-sync";
@@ -27,6 +30,7 @@ import "katex/dist/katex.min.css";
 type Study = PreparedReview & { key: number; scope: string | null };
 let studies = 0;
 const emptyCounts = { new: 0, learning: 0, review: 0 };
+const periods = PERIODS.map(({ id, name }) => ({ id, name }));
 
 function startStudy(source: ReviewSource, scope: string | null): Study {
   const session = new ReviewSession();
@@ -46,14 +50,20 @@ function refreshHome() {
 function ReviewHost() {
   const [scope, setScope] = useState<string | null | undefined>();
   const [study, setStudy] = useState<Study | null>(null);
+  // Statistics open over the home page, which they return to.
+  const [statistics, setStatistics] = useState<StatisticsSearch | null>(null);
+  // So does the card browser.
+  const [cards, setCards] = useState(false);
   const studyRef = useRef(study);
   studyRef.current = study;
-  const home = useCallback(() => { refreshHome(); setStudy(null); }, []);
+  const home = useCallback(() => { refreshHome(); setStudy(null); setStatistics(null); setCards(false); }, []);
   const actions = useMemo<ReviewHomeActions>(() => ({
     start: search => {
       const source = reviewSource(search);
-      if (source) setStudy(startStudy(source, scope ?? null));
+      if (source) { setStatistics(null); setCards(false); setStudy(startStudy(source, scope ?? null)); }
     },
+    openStatistics: () => setStatistics({ module: scope ?? undefined }),
+    // Cards opens from the native bar, so the page has no Cards button.
   }), [scope]);
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -92,6 +102,11 @@ function ReviewHost() {
         studyRef.current = null;
         home();
       },
+      openCards: () => { setStatistics(null); setCards(true); },
+      setStatisticsPeriod: period => {
+        const match = PERIODS.find(item => item.id === period);
+        setStatistics(current => current && { ...current, period: match?.id });
+      },
       fileArrived: syncedFileArrived,
       reveal: () => session()?.reveal(), showNow: () => session()?.showNow(),
       rate: async grade => { await session()?.rate(grade); },
@@ -109,15 +124,24 @@ function ReviewHost() {
   useEffect(() => {
     if (study || scope === undefined) return;
     postNativeEvent("reviewState", {
-      home: true, counts: emptyCounts, laterToday: emptyCounts, countsLabel: reviewCountsLabel(emptyCounts, null),
+      home: true, statistics: !!statistics, cards, period: statistics?.period ?? PERIODS[0].id, periods,
+      counts: emptyCounts, laterToday: emptyCounts, countsLabel: reviewCountsLabel(emptyCounts, null),
       currentKind: null, intervals: [], canUndo: false, canRedo: false, revealed: false, busy: false,
       hasCard: false, cardReady: false, canShowNow: false, loading: false, reviewed: 0,
       moduleId: null, cardId: null, error: null,
     });
-  }, [study, scope]);
+  }, [study, scope, statistics, cards]);
   if (study) return <StudyHost key={study.key} prepared={study} onLeave={home} />;
   if (scope === undefined) return null;
-  return <main key={scope ?? ""} className="review-scroll-container p-4 sm:p-8 [overflow-wrap:anywhere]">
+  if (cards) return <ReviewCards moduleId={scope ?? undefined}
+    study={(cardStudy, module) => actions.start({ module, cardStudy })} />;
+  if (statistics) return <main className="review-scroll-container review-touch p-4 sm:p-8">
+    {/* Native shows back and the period menu in its bar. */}
+    <StatisticsView search={statistics} update={next => setStatistics(current => ({ ...current, ...next }))} nativePeriod
+      openNotes={moduleId => { if (moduleId) postNativeEvent("openModule", { moduleId }); }}
+      startReviewing={() => setStatistics(null)} />
+  </main>;
+  return <main key={scope ?? ""} className="review-scroll-container review-touch p-4 sm:p-8 [overflow-wrap:anywhere]">
     <ReviewHomeView moduleId={scope ?? undefined} actions={actions} inlineHeader />
   </main>;
 }
@@ -130,7 +154,7 @@ function StudyHost({ prepared, onLeave }: { prepared: Study; onLeave: () => void
   useEffect(() => {
     const label = reviewCountsLabel(counts ?? emptyCounts, state.currentKind);
     postNativeEvent('reviewState', {
-      home: false, counts: counts ?? emptyCounts, laterToday: counts?.laterToday ?? emptyCounts, countsLabel: label,
+      home: false, statistics: false, cards: false, period: PERIODS[0].id, periods: [], counts: counts ?? emptyCounts, laterToday: counts?.laterToday ?? emptyCounts, countsLabel: label,
       currentKind: state.currentKind, intervals: preview ? GRADES.map(({ rating }) => formatInterval(preview[rating] - now)) : [],
       canUndo: state.canUndo, canRedo: state.canRedo, revealed, busy: state.busy,
       hasCard: !!card, cardReady: state.cardReady, canShowNow: state.canShowNow, loading: state.loading, reviewed: state.reviewed,
@@ -151,7 +175,7 @@ function StudyHost({ prepared, onLeave }: { prepared: Study; onLeave: () => void
       </div>
     )}
     {card ? <>
-      {source.length > 0 && <p className="mb-8 text-xs text-muted-foreground">{source.join(" / ")}</p>}
+      {source.length > 0 && <p className="mb-8 text-sm text-muted-foreground">{source.join(" / ")}</p>}
       <CardFace reviewAudio kind={card.kind} front={card.front} back={card.back} revealed={revealed} revealedSteps={state.revealedSteps} onImageReady={ready => session.setImageReady(card, ready)} />
       {!state.cardReady && <Button variant="secondary" className="mt-5 min-h-11 w-full" disabled={state.loading || state.busy} onClick={session.skipImage}>Skip this card</Button>}
     </>

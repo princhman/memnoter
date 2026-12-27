@@ -294,6 +294,8 @@ export interface ReviewApi {
   showHome(scope: string | null): Promise<void>;
   /** Sets the Statistics period by id. */
   setStatisticsPeriod(period: string): void;
+  /** Opens the card browser over the review home page. */
+  openCards(): void;
   reveal(): void;
   showNow(): void;
   rate(grade: Grade): Promise<void>;

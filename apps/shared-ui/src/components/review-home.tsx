@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
@@ -74,7 +74,7 @@ const foldClass = "flex w-6 shrink-0 self-stretch items-center justify-center ro
 const titleHalf = (foldable: boolean) => foldable && "rounded-l-none pl-1";
 
 function Fold({ open, label, onToggle }: { open: boolean; label: string; onToggle: () => void }) {
-  return <button type="button" className={foldClass} aria-label={label} aria-expanded={open} onClick={onToggle}>
+  return <button type="button" data-review-fold className={foldClass} aria-label={label} aria-expanded={open} onClick={onToggle}>
     {open ? <ChevronDown /> : <ChevronRight />}
   </button>;
 }
@@ -108,7 +108,7 @@ function Sections({ moduleId, numbered, start }: { moduleId: string; numbered?: 
       return <li key={key} className="flex" style={{ paddingInlineStart: 16 * parents.length }}>
         <div className={foldable ? foldRowClass : "flex min-w-0 flex-1"}>
         {foldable && <Fold open={open.has(key)} label={`${open.has(key) ? "Hide" : "Show"} sections in ${title}`} onToggle={() => toggle(key)} />}
-        <button type="button" className={cn(rowClass, titleHalf(foldable), !due && "text-muted-foreground")} disabled={!due && !section.practice}
+        <button type="button" data-review-row className={cn(rowClass, titleHalf(foldable), !due && "text-muted-foreground")} disabled={!due && !section.practice}
           onClick={() => start(moduleId, title, section, !due)}>
           {numbered && section.number && <span className="shrink-0 text-xs tabular-nums">{section.number}</span>}
           {section.titleHtml
@@ -147,7 +147,8 @@ export function ReviewHome({ moduleId }: { moduleId?: string }) {
   return <ReviewHomeView moduleId={moduleId} actions={actions} />;
 }
 
-/** `inlineHeader` puts the header controls above the page, for a host without a page header. */
+/** `inlineHeader` puts the header controls above the page, for a host without a
+ * page header: on iPad, one full-width button to start today's review. */
 export function ReviewHomeView({ moduleId, actions, inlineHeader }: { moduleId?: string; actions: ReviewHomeActions; inlineHeader?: boolean }) {
   const { data: modules = [], isPending: loadingModules } = useModules();
   const [expanded, setExpanded] = useState(() => new Set(savedViews.get(moduleId)?.expanded));
@@ -235,15 +236,30 @@ export function ReviewHomeView({ moduleId, actions, inlineHeader }: { moduleId?:
 
   const { openCards, openStatistics, studyMore } = actions;
   // The calendar keeps its compact layout when there is no Statistics button.
-  const showStatistics = openStatistics ? <Button size="sm" variant="ghost" className="px-2" onClick={openStatistics}>
+  const statisticsButton = openStatistics && <Button size="sm" variant="ghost" className="px-2" onClick={openStatistics}>
     <ChartColumn />Statistics
-  </Button> : <span />;
+  </Button>;
+  // Without a page header, Cards sits beside Statistics.
+  const cardsButton = inlineHeader && openCards && <Button size="sm" variant="ghost" className="px-2" onClick={openCards}>
+    <PanelsTopLeft />Cards
+  </Button>;
+  const showStatistics = cardsButton ? <div className="flex items-center gap-1">{cardsButton}{statisticsButton}</div>
+    : statisticsButton || <span />;
   const needsStudyMore = ready && hasCards && !canStart;
   const hasError = index.isError || inventory.isError || due.isError;
 
+  const touchHeader = <div className="grid gap-2">
+    {canStart && <Button variant="secondary" className="h-12 w-full justify-between rounded-lg px-4 text-base" aria-describedby={countsId} onClick={startToday}>
+      {buttonLabel}
+      <CardCounts id={countsId} counts={counts} className="text-sm font-normal" />
+    </Button>}
+    {needsStudyMore && <p className="text-center text-sm text-muted-foreground">
+      {limited?.new || limited?.review ? "Daily limit reached" : "No cards due"}
+    </p>}
+  </div>;
+
   return <div ref={home} tabIndex={-1} className="mx-auto w-full max-w-[44rem] space-y-7 outline-hidden">
-    {(inlineHeader ? (children: ReactNode) => <div className="flex justify-end">{children}</div>
-      : (children: ReactNode) => headerActions && createPortal(children, headerActions))(
+    {inlineHeader ? touchHeader : headerActions && createPortal(
       <div className="flex shrink-0 items-center gap-2">
         {needsStudyMore && <span className="whitespace-nowrap text-xs text-muted-foreground">
           {limited?.new || limited?.review ? "Daily limit reached" : "No cards due"}
@@ -259,10 +275,10 @@ export function ReviewHomeView({ moduleId, actions, inlineHeader }: { moduleId?:
           </Button>
         </IconTooltip>}
         {needsStudyMore && studyMore && <Button size="xs" variant="secondary" onClick={() => studyMore(moduleId)}>{studyMoreLabel}</Button>}
-      </div>)}
+      </div>, headerActions)}
     {ready && (days.size > 0
       ? <ActivityCalendar days={days} today={today} names={names} action={showStatistics} />
-      : openStatistics && <div className="flex justify-end">{showStatistics}</div>)}
+      : (statisticsButton || cardsButton) && <div className="flex justify-end">{showStatistics}</div>)}
     {ready && !hasCards && !resume && <div className="grid min-h-[min(60dvh,30rem)] content-center justify-items-center gap-3">
       <h1 className="text-base font-medium">No cards yet</h1>
       {capabilities.folderImport && <Button onClick={() => requestApp(IMPORT_ANKI_EVENT)}>Import cards</Button>}
@@ -285,7 +301,7 @@ export function ReviewHomeView({ moduleId, actions, inlineHeader }: { moduleId?:
                   else next.add(module.id);
                   return next;
                 })} />
-              <button type="button" className={cn(rowClass, titleHalf(true), !hasDue && "text-muted-foreground")} disabled={!hasDue && !practice}
+              <button type="button" data-review-row className={cn(rowClass, titleHalf(true), !hasDue && "text-muted-foreground")} disabled={!hasDue && !practice}
                 onClick={() => startPart(module.id, title, undefined, !hasDue)}>
                 <span className="min-w-0 flex-1"><MiddleTruncate text={title} /></span>
                 {hasDue ? <CardCounts counts={moduleCounts} className="shrink-0 text-xs" />

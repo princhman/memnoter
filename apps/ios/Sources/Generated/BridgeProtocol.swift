@@ -151,6 +151,7 @@ enum ReviewApiMethod: String, Codable {
     case load = "load"
     case showHome = "showHome"
     case setStatisticsPeriod = "setStatisticsPeriod"
+    case openCards = "openCards"
     case reveal = "reveal"
     case showNow = "showNow"
     case rate = "rate"

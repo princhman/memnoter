@@ -12,6 +12,9 @@ struct ReviewView: View {
     let compactBreadcrumb: ((CGFloat) -> AnyView)?
     let editCard: (String, String) -> Void
     let openNote: (String) -> Void
+    /// Set while a study, Statistics or Cards is open, so the app bar can drop its breadcrumb.
+    var hidesBreadcrumb: Binding<Bool>? = nil
+    private var onPanel: Bool { state.home && (state.statistics || state.cards) }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var toolbarWidth: CGFloat = 0
@@ -49,9 +52,18 @@ struct ReviewView: View {
             if #available(iOS 26.0, *), horizontalSizeClass != .compact {
                 ToolbarSpacer(.fixed, placement: .topBarLeading)
             }
-            if state.home {
+            if onPanel {
+                ToolbarItem(placement: .topBarLeading) { homeAction }
+                if state.statistics && !state.periods.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) { periodMenu }
+                }
+            } else if state.home {
                 if let compactBreadcrumb {
                     ToolbarItem(placement: .principal) { compactBreadcrumb(max(0, toolbarWidth - 92)).modifier(TabletGlassPill()) }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cards", systemImage: "rectangle.stack") { command(.openCards) }
+                        .disabled(session?.ready != true)
                 }
             } else if let compactBreadcrumb {
                 // The principal item stays in the bar instead of participating
@@ -64,17 +76,13 @@ struct ReviewView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) { reviewActions() }
             } else {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    homeAction
-                    historyActions
-                    if toolbarWidth < 700 {
-                        Menu { cardActions } label: { Label("Card actions", systemImage: "ellipsis") }
-                            .disabled(!state.hasCard || busy)
-                    } else {
-                        cardActions
-                    }
-                }
+                // Back on its own, then the history; the card's own action ends the bar.
+                ToolbarItem(placement: .topBarLeading) { homeAction }
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+                ToolbarItemGroup(placement: .topBarLeading) { historyActions }
                 countsToolbar
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+                ToolbarItem(placement: .topBarTrailing) { cardActions }
             }
         }
         .onAppear {
@@ -82,6 +90,11 @@ struct ReviewView: View {
             let web = WebSession(client: client, directory: directory, entry: BridgeProtocol.reviewEntry, preferences: preferences)
             web.onReady = { showHome() }
             session = web
+        }
+        .onChange(of: session?.requestedCard) { _, request in
+            guard let request else { return }
+            session?.requestedCard = nil
+            editCard(request.moduleId, request.cardId)
         }
         .onChange(of: session?.requestedModule) { _, destination in
             guard let destination else { return }
@@ -91,6 +104,7 @@ struct ReviewView: View {
         .onChange(of: learnAhead) { _, _ in Task { await session?.updatePreferences() } }
         .onChange(of: skipCardsCreatedToday) { _, _ in Task { await session?.updatePreferences() } }
         .onChange(of: moduleId) { _, _ in showHome() }
+        .onChange(of: !state.home || onPanel, initial: true) { _, hides in hidesBreadcrumb?.wrappedValue = session != nil && hides }
         .onReceive(NotificationCenter.default.publisher(for: .reviewFileArrived)) { notification in
             guard let changedClient = notification.object as? CoreClient, changedClient === client else { return }
             command(.fileArrived)
@@ -100,6 +114,7 @@ struct ReviewView: View {
             if state.home { showHome() } else { command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
         }
         .onDisappear {
+            hidesBreadcrumb?.wrappedValue = false
             session?.web.stopLoading()
             session?.dispose()
             session = nil
@@ -155,6 +170,21 @@ struct ReviewView: View {
     private var legacyToolbarSpacing: CGFloat {
         if #available(iOS 26.0, *) { return 0 }
         return 16 // Older navigation bars have no shared glass; leave a visible gap.
+    }
+    private var periodMenu: some View {
+        Menu {
+            Picker("Period", selection: Binding(get: { state.period }, set: { period in
+                command(.setStatisticsPeriod, ["period": period], parameters: ["period"])
+            })) {
+                ForEach(state.periods, id: \.id) { Text($0.name).tag($0.id) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(state.periods.first { $0.id == state.period }?.name ?? "Period")
+                Image(systemName: "chevron.down").font(.caption)
+            }
+        }
+        .accessibilityLabel("Statistics period")
     }
     private var homeAction: some View {
         Button("Review home", systemImage: "chevron.backward") { showHome() }
