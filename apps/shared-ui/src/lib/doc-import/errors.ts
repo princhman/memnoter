@@ -1,9 +1,9 @@
 export type DocImportErrorCode = "password-protected" | "pre-word-97" | "not-word" | "too-damaged";
 
 const messages: Record<DocImportErrorCode, string> = {
-  "password-protected": "This document is password-protected. Remove its password in Word before importing it.",
-  "pre-word-97": "This document uses a Word format older than Word 97. Save it as .docx in Word before importing it.",
-  "not-word": "This file is not a Word 97-2003 document.",
+  "password-protected": "This document is password-protected. Remove its password before importing it.",
+  "pre-word-97": "This document uses an older .doc format. Save it as .docx before importing it.",
+  "not-word": "This file is not a supported .doc document.",
   "too-damaged": "This document is too damaged or too large to import safely.",
 };
 

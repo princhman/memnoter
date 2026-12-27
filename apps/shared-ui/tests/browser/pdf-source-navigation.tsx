@@ -3,7 +3,7 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Extension } from "@tiptap/core";
 import { ActiveEditorProvider, useActiveEditor } from "@/lib/active-editor-context";
-import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
 import { imageOperation } from "@/lib/write-lifecycle";
 import { PdfQuoteControls } from "@/components/pdf-quote-controls";
 import "@/App.css";
@@ -12,6 +12,8 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { PdfSourceCaption } from "@/components/pdf-source-caption";
 import { pdfPageRequest, usePdfPane } from "@/lib/pdf-pane";
 import { useSelector } from "@tanstack/react-store";
+
+const pendingPdfQuote = pdfQuoteStore("module-one");
 
 const source = { documentId: "pdf-one", page: 7, name: "/private/docs/Lecture.pdf", region: { x: 0, y: 0, width: 1, height: 1 } };
 function Captions() {

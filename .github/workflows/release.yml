@@ -16,6 +16,10 @@ on:
         type: string
         default: ''
 
+# The shared-ui build needs more than Node's default heap on the macOS runners.
+env:
+  NODE_OPTIONS: --max-old-space-size=6144
+
 jobs:
   # Release notes are the annotated tag's message after its first line:
   #   git tag -a v1.2.3 -F notes.txt   (line 1 "Memnoter v1.2.3", blank line, notes)
@@ -44,6 +48,7 @@ jobs:
             echo "::error::$TAG has no release notes. Its message must be 'Memnoter $TAG', a blank line, then the notes. Delete the tag and push it again with notes."
             exit 1
           fi
+          printf '%s\n' "$body" | python3 scripts/ci/check-release-notes.py -
           delimiter="NOTES_$(openssl rand -hex 8)"
           { echo "body<<$delimiter"; printf '%s\n' "$body"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
           printf '%s\n' "$body" >> "$GITHUB_STEP_SUMMARY"
@@ -74,7 +79,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev cmake
 
       - uses: pnpm/action-setup@v4
 
@@ -92,6 +97,12 @@ jobs:
           workspaces: ". -> target"
 
       - run: pnpm install --frozen-lockfile
+
+      - name: Require static liblzma before packaging the Mac app
+        if: runner.os == 'macOS'
+        run: |
+          cargo tree --locked -p memnoter ${{ matrix.args }} -e normal --prefix none -f '{p} {f}' |
+            grep -E '^lzma-sys [^ ]+ ([^,]+,)*static(,|$)'
 
       - uses: tauri-apps/tauri-action@v0
         env:

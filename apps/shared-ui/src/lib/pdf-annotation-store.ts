@@ -18,6 +18,7 @@ type Session = {
   snapshot: Snapshot; listeners: Set<() => void>; loading: Promise<void> | null;
   epoch: number; retired: boolean;
 };
+const emptySnapshot: Snapshot = { annotations: [], marks: [], ready: false, saving: false, error: null };
 const sessions = new Map<string, Session>();
 const LOCAL = Symbol("local PDF annotation edit");
 const CANONICAL = Symbol("persisted PDF annotations");
@@ -150,7 +151,7 @@ export function openPdfAnnotations(documentId: string) {
   if (!session) {
     session = {
       id: documentId, doc: null, generation: null, revision: 0,
-      snapshot: { annotations: [], marks: [], ready: false, saving: false, error: null },
+      snapshot: emptySnapshot,
       listeners: new Set(), loading: null, epoch: 0, retired: false,
     };
     sessions.set(documentId, session);
@@ -187,7 +188,7 @@ export function openPdfAnnotations(documentId: string) {
       doc.transact(() => { id = createPdfAnnotation(doc, input); }, LOCAL);
       return id;
     },
-    updateComment(input: { id: string; body: string }): boolean {
+    updateComment(input: { id: string; body: string; base?: string }): boolean {
       const doc = writableDoc();
       let updated = false;
       doc.transact(() => { updated = updatePdfAnnotationComment(doc, input); }, LOCAL);
@@ -215,14 +216,14 @@ export function openPdfAnnotations(documentId: string) {
     },
   };
 }
-export function usePdfAnnotations(documentId: string) {
+export function usePdfAnnotations(documentId: string, enabled = true) {
   // No I/O during render. subscribe starts the SELECT, including Strict Mode remounts.
   const owner = useCallback(() => openPdfAnnotations(documentId), [documentId]);
-  const subscribe = useCallback((listener: () => void) => owner().subscribe(listener), [owner]);
-  const getSnapshot = useCallback(() => owner().getSnapshot(), [owner]);
+  const subscribe = useCallback((listener: () => void) => enabled ? owner().subscribe(listener) : () => {}, [owner, enabled]);
+  const getSnapshot = useCallback(() => enabled ? owner().getSnapshot() : emptySnapshot, [owner, enabled]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const actions = useMemo(() => ({ createMark: (input: PdfCanvasMarkInput) => owner().createMark(input), removeMark: (id: string) => owner().removeMark(id), updateTextBox: (id: string, patch: { x?: number; y?: number; body?: string }) => owner().updateTextBox(id, patch), create: (input: PdfAnnotationInput) => owner().create(input),
-    updateComment: (input: { id: string; body: string }) => owner().updateComment(input),
+    updateComment: (input: { id: string; body: string; base?: string }) => owner().updateComment(input),
     updateColor: (input: { id: string; color: PdfAnnotationColor }) => owner().updateColor(input),
     remove: (id: string) => owner().remove(id), retry: () => owner().retry() }), [owner]);
   return { ...snapshot, ...actions };

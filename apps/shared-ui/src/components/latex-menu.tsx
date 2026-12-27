@@ -1,10 +1,10 @@
-import { MENU_PANEL_OVERLAP, menuItemClass, menuRowClass, surfaceClass } from "./ui/surface";
+import { suggestionLayout } from "./suggestion-layout";
+import { menuItemClass, menuRowClass, surfaceClass } from "./ui/surface";
 import {
   forwardRef,
   useEffect,
   useId,
   useImperativeHandle,
-  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent,
@@ -152,6 +152,7 @@ export const LatexSuggest = Extension.create<
       Suggestion<LatexEntry, LatexEntry>({
         editor: this.editor,
         pluginKey: latexSuggestKey,
+        ...suggestionLayout(this.editor),
         char: "\\",
         allowedPrefixes: null,
         decorationClass: "latex-suggestion",
@@ -235,7 +236,6 @@ function renderIcon(tex: string, displayMode = false) {
   return html;
 }
 
-const DETAILS_WIDTH = 240;
 // How long the pointer must rest on a row inside the safe triangle to select it.
 const SAFE_TRIANGLE_DELAY_MS = 150;
 
@@ -308,9 +308,10 @@ type LatexMenuHandle = {
 };
 
 const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
-  ({ items, command, editor }, ref) => {
+  ({ items, command, editor, clientRect }, ref) => {
     const [selected, setSelected] = useState(0);
-    const [detailsLeft, setDetailsLeft] = useState(false);
+    // Keep the list on the caret side without swapping columns as the user types.
+    const [detailsLeft] = useState(() => (clientRect?.()?.left ?? 0) > window.innerWidth / 2);
     const listRef = useRef<HTMLDivElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
     const listboxId = useId();
@@ -343,7 +344,7 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
         return;
       }
       const panel = panelRef.current?.getBoundingClientRect();
-      if (apex.current && panel && inSafeTriangle(apex.current, point, panel, detailsLeft)) {
+      if (apex.current && panel && point.y >= panel.top && inSafeTriangle(apex.current, point, panel, detailsLeft)) {
         pending.current = window.setTimeout(
           () => setSelected(index),
           SAFE_TRIANGLE_DELAY_MS,
@@ -352,13 +353,6 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
       }
       setSelected(index);
     };
-
-    // The details panel flips to the left when there is no room on the right.
-    useLayoutEffect(() => {
-      if (!listRef.current) return;
-      const rect = listRef.current.getBoundingClientRect();
-      setDetailsLeft(rect.right + DETAILS_WIDTH + 8 > window.innerWidth);
-    }, [items]);
 
     useEffect(() => {
       listRef.current
@@ -396,7 +390,7 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
 
     return (
       <div
-        className="relative"
+        className={cn(surfaceClass, "note-latex-menu", detailsLeft && "note-latex-menu-reversed")}
         // Keep the editor focused while clicking items.
         onMouseDown={(event) => event.preventDefault()}
       >
@@ -407,7 +401,7 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
           aria-label="LaTeX commands"
           onMouseMove={handlePointerMove}
           onMouseLeave={cancelPending}
-          className={`${surfaceClass} max-h-72 w-64 overflow-y-auto p-1 [scrollbar-width:none]`}
+          className="min-w-0 overflow-y-auto p-1 [scrollbar-width:thin]"
         >
           {items.map((item, index) => (
             <button
@@ -438,11 +432,7 @@ const LatexMenu = forwardRef<LatexMenuHandle, LatexMenuProps>(
         {details ? (
           <div
             ref={panelRef}
-            className={cn(
-              `${surfaceClass} absolute top-0`,
-              detailsLeft ? "right-full" : "left-full",
-            )}
-            style={{ width: DETAILS_WIDTH, marginInline: -MENU_PANEL_OVERLAP }}
+            className="min-w-0 overflow-y-auto [scrollbar-width:thin]"
           >
             <LatexDetails item={details} onPick={command} />
           </div>

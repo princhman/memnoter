@@ -1,3 +1,4 @@
+import { selectedWordImage } from "./image-selection";
 import { availableImageWidth, connectImageInsertion } from "./insert-image";
 import type { DocxEditorRef } from "@stll/folio-react";
 import { Fragment, Slice } from "@tiptap/pm/model";
@@ -32,7 +33,7 @@ export function connectImageTransactions(view: EditorView, current: () => DocxEd
   };
   document.addEventListener("mousedown", (event) => {
     resizingCorner = false;
-    if (view.state.selection.$from.nodeAfter?.type.name !== "image") return;
+    if (!selectedWordImage(view.state.selection)) return;
     if (!(event.target instanceof Element) || !["nw", "ne", "sw", "se"].includes(event.target.getAttribute("data-handle") ?? "")) return;
     resizingCorner = true;
   }, { capture: true, signal: listeners.signal });

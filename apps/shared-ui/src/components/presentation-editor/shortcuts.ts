@@ -6,7 +6,7 @@ import { registerCommand } from "@/lib/commands";
 import { action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 
 type Scope = "editor" | "canvas" | "slides";
-type Control = "link" | "image" | "shape" | "table" | "present" | "presentStart" | "print" | "save" | "fit" | "find" | "replace" | "previousSlide" | "nextSlide";
+type Control = "link" | "image" | "shape" | "table" | "present" | "presentStart" | "print" | "save" | "fit" | "zoomIn" | "zoomOut" | "actualSize" | "find" | "replace" | "previousSlide" | "nextSlide";
 type Binding = {
   id: string;
   title: string;
@@ -51,8 +51,8 @@ const bindings: readonly Binding[] = [
   edit("alignJustify", "Justify text", "Mod-j", { type: "setAlign", align: "just" }, { builtIn: true }),
   edit("growFont", "Increase font size", "Mod-Shift-.", { type: "stepFontSize", direction: 1 }, { builtIn: true }),
   edit("shrinkFont", "Decrease font size", "Mod-Shift-,", { type: "stepFontSize", direction: -1 }, { builtIn: true }),
-  edit("superscript", "Superscript", "Mod-Shift-=", { type: "toggleSuperscript" }, { builtIn: true }),
-  edit("subscript", "Subscript", "Mod-=", { type: "toggleSubscript" }, { builtIn: true }),
+  edit("superscript", "Superscript", "Mod-Alt-Shift-=", { type: "toggleSuperscript" }),
+  edit("subscript", "Subscript", "Mod-Alt-=", { type: "toggleSubscript" }),
   edit("newSlide", "New slide", "Mod-Alt-Enter", { type: "addSlide" }, { scope: "editor", aliases: ["Control-m"] }),
   edit("duplicateSlide", "Duplicate slide", "Mod-Alt-Shift-Enter", (s, rail) => ({ type: "duplicateSlides", indices: slideIndices(s, rail) }), { scope: "slides" }),
   edit("deleteSlide", "Delete slide", "Delete", (s, rail) => rail ? { type: "deleteSlides", indices: s.selectedSlides } : undefined, { scope: "slides", aliases: ["Backspace"] }),
@@ -78,12 +78,19 @@ const bindings: readonly Binding[] = [
   { id: "presentStart", title: "Present from beginning", keys: "F5", aliases: ["Mod-Shift-Enter"], scope: "editor", control: "presentStart" },
   { id: "print", title: "Print / Save as PDF", keys: "Mod-p", scope: "editor", control: "print" },
   { id: "save", title: "Save presentation", keys: "Mod-s", scope: "editor", control: "save" },
-  { id: "fit", title: "Fit", keys: "Mod-0", scope: "editor", control: "fit" },
+  { id: "zoomIn", title: "Zoom in", keys: "Mod-=", scope: "editor", control: "zoomIn" },
+  { id: "zoomOut", title: "Zoom out", keys: "Mod-−", scope: "editor", control: "zoomOut" },
+  { id: "actualSize", title: "Actual size", keys: "Mod-0", scope: "editor", control: "actualSize" },
+  { id: "fit", title: "Fit slide", keys: "Mod-Shift-0", scope: "editor", control: "fit" },
   { id: "previousSlide", title: "Previous slide", keys: "PageUp", scope: "slides", control: "previousSlide" },
   { id: "nextSlide", title: "Next slide", keys: "PageDown", scope: "slides", control: "nextSlide" },
   { id: "find", title: "Find in presentation", keys: action("find.open").keys, scope: "editor", control: "find" },
   { id: "replace", title: "Find and replace", keys: action("find.replace").keys, aliases: ["Control-h"], scope: "editor", control: "replace" },
 ];
+
+export function stepPresentationZoom(editor: PptxEditorInstance, direction: -1 | 1) {
+  editor.setZoom((Math.round(editor.snapshot().zoom * 100) + direction * 10) / 100);
+}
 
 export function presentationHint(id: string) {
   return formatOptional(bindings.find(binding => binding.id === id)?.keys);
@@ -122,6 +129,11 @@ function resolve(binding: Binding, editor: PptxEditorInstance, rail: boolean, ca
 function matches(event: KeyboardEvent, keys: string) {
   if (keys.startsWith("Control-")) return event.ctrlKey && !event.metaKey && matchesShortcut(event, keys.replace("Control-", "Mod-"));
   if (matchesShortcut(event, keys)) return true;
+  if (keys === "Mod-−") return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === "-";
+  if (keys === "Mod-=" && event.key === "+" && !event.altKey) return event.metaKey || event.ctrlKey;
+  // Option and Shift can change the reported character on the equals key.
+  if (keys.endsWith("-=") && event.code === "Equal") return (event.metaKey || event.ctrlKey) &&
+    event.altKey === keys.includes("Alt-") && event.shiftKey === keys.includes("Shift-");
   // Shift changes the character for number-row shortcuts.
   const digit = /-([0-9])$/.exec(keys)?.[1];
   return !!digit && event.code === `Digit${digit}` && (event.metaKey || event.ctrlKey) &&
@@ -143,13 +155,13 @@ function run(binding: Binding, editor: PptxEditorInstance, root: HTMLElement, ra
 }
 
 export function handlePresentationShortcut(event: KeyboardEvent, editor: PptxEditorInstance, root: HTMLElement, controls: PresentationShortcutControls) {
-  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || editor.hasPendingComposition()) return false;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || editor.hasPendingComposition()) return false;
   const target = event.target;
   if (!ownsShortcutTarget(root, target)) return false;
   const rail = !!target.closest(railSelector), canvas = !!target.closest(canvasSelector);
   const matched = bindings.find(binding => (!binding.builtIn || (!canvas && ["undo", "redo"].includes(binding.id))) &&
     [binding.keys, ...(binding.aliases ?? [])].some(keys => matches(event, keys)) && resolve(binding, editor, rail, canvas));
-  if (!matched) return false;
+  if (!matched || (event.repeat && matched.control !== "zoomIn" && matched.control !== "zoomOut")) return false;
   run(matched, editor, root, rail, canvas, controls);
   return true;
 }

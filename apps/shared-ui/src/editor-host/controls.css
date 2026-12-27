@@ -1,0 +1,21 @@
+/* Native editor and review controls only. Keep document links and ink colors intact. */
+:root {
+  --native-action: black;
+  --native-on-action: white;
+}
+:root.dark {
+  --native-action: white;
+  --native-on-action: black;
+}
+:is(button, [role="button"], [role="switch"], [role="checkbox"], [role="radio"],
+    [role="tab"], [role^="menuitem"], [data-slot="button"], input, select) {
+  --primary: var(--native-action);
+  --primary-foreground: var(--native-on-action);
+  --control-accent: var(--primary);
+  --link: var(--primary);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --word-primary: var(--primary);
+  --doc-primary: var(--primary);
+  accent-color: var(--primary);
+}

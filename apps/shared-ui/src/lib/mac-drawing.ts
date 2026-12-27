@@ -9,6 +9,7 @@ import { noteDrawingPersistence } from "../editor-host/drawings";
 import { execEditor } from "../editor-host/commands";
 
 type Result = {
+  draftId?: string | null;
   status: "save" | "cancel" | "empty" | "unchanged" | "active" | "discarded";
   source?: FileType;
   preview?: FileType;
@@ -39,7 +40,7 @@ export async function openMacDrawing(editor: Editor, moduleId: string, target?: 
       persistence.publish({ sourceId: result.source.id, previewId: result.preview.id,
         expectedSourceId: result.expectedSourceId ?? null, asCopy: result.asCopy });
       if (!await flushSaves()) throw new Error("Could not save the note. Your drawing draft is retained.");
-      await call("drawing_committed", { moduleId, imageId });
+      await call("drawing_committed", { moduleId, imageId, draftId: result.draftId });
     } else if (result.status === "discarded" && !(IS_MAC && isTauri()) || !target && (
       result.status === "empty" || result.status === "discarded" || result.status === "active" || (result.status === "cancel" && !result.hasChanges)
     )) {

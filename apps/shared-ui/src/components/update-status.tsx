@@ -16,12 +16,12 @@ const UpdateStatus = ({ children }: { children?: ReactNode }) => {
   let onClick: (() => void) | undefined = check;
   switch (status.state) {
     case "checking":
-      icon = <Loader2 className="animate-spin" />;
+      icon = <Loader2 className="motion-safe:animate-spin" />;
       label = "Checking for updates…";
       onClick = undefined;
       break;
     case "downloading":
-      icon = <Download className="animate-pulse" />;
+      icon = <Loader2 className="text-sidebar-primary motion-safe:animate-spin" />;
       label = `Downloading v${status.version}${
         status.progress !== null ? ` (${Math.round(status.progress * 100)}%)` : "…"
       }`;

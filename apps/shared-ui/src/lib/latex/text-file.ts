@@ -6,7 +6,7 @@ export interface TextFile {
   cachedBytes: Uint8Array;
   issue: string | null;
 }
-export const textPath = (path: string) => /\.(tex|bib|sty|cls|txt|json|csv)$/i.test(path);
+export const textPath = (path: string) => /\.(tex|bib|bst|sty|cls|def|cfg|txt|json|csv)$/i.test(path);
 export function decodeText(bytes: Uint8Array): TextFile {
   let text: string, encoding: TextFile["encoding"] = "utf8";
   try { text = new TextDecoder("utf-8", {fatal:true}).decode(bytes); }

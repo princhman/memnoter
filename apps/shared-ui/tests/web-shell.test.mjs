@@ -53,14 +53,14 @@ test("document pickers preserve native filter, receipt, and per-file error shape
     { Ok: { kind: "legacy_doc", name: "old.DOC", base64: "AID/" } },
     { Ok: { kind: "legacy_ppt", name: "lecture.ppt", base64: "c2xpZGVz" } },
   ]);
-  assert.deepEqual(await webShellCall("pick_documents"), [{ Err: "Select a PDF document." }]);
+  assert.deepEqual(await webShellCall("pick_documents"), [{ Err: "Select a PDF or Markdown document." }]);
   assert.deepEqual(await webShellCall("pick_pdfs"), []);
   assert.deepEqual(calls, [
     { command: "add_document_bytes", moduleId: null, name: pdf.name, bytes: [37, 80, 68, 70] },
     { command: "add_document_bytes", moduleId: null, name: bad.name, bytes: [98, 97, 100] },
     { command: "add_document_bytes", moduleId: "module", name: word.name, bytes: [119, 111, 114, 100] },
   ]);
-  assert.deepEqual(picks.map(input => input.accept), [".pdf", ".zip,.pdf,.doc,.ppt,.docx,.pptx,.tex", ".pdf", ".pdf"]);
+  assert.deepEqual(picks.map(input => input.accept), [".pdf", ".pdf,.md,.markdown,.zip,.doc,.ppt,.docx,.pptx,.tex,.memink", ".pdf,.md,.markdown", ".pdf"]);
   assert.ok(picks.every(input => input.type === "file" && input.multiple && input.removed));
 });
 
@@ -133,10 +133,6 @@ test("Anki package selection stages bytes, preserves the original name, and clea
     }
     if (command === "remove_import_file") { staged.delete(args.path); return null; }
     if (command === "read_anki_media") return [[255, 0, 7], []];
-    if (command === "import_anki_module_file") {
-      assert.deepEqual(staged.get(args.path), Uint8Array.of(1, 2, 3));
-      return "module";
-    }
     if (command === "close_anki_package") return null;
     assert.fail(`Unexpected command: ${command}`);
   }, async (path, bytes) => staged.set(path, bytes));
@@ -147,17 +143,16 @@ test("Anki package selection stages bytes, preserves the original name, and clea
   const names = ["image.png", "empty.png"];
   const media = await webShellCall("read_anki_media", { sourceId: session.sourceId, names });
   assert.deepEqual([...new Uint8Array(media)], [3, 0, 0, 0, 255, 0, 7, 0, 0, 0, 0]);
-  assert.equal(await webShellCall("import_anki_module", Uint8Array.of(1, 2, 3)), "module");
   await webShellCall("close_anki_package", { sourceId: session.sourceId });
   assert.equal(await webShellCall("pick_anki_package"), null);
   await assert.rejects(webShellCall("pick_anki_package"), /Invalid Anki package/);
   assert.equal(staged.size, 0);
   assert.deepEqual(calls.map(call => call.command), [
     "open_anki_package", "remove_import_file", "read_anki_media",
-    "import_anki_module_file", "remove_import_file", "close_anki_package", "open_anki_package", "remove_import_file",
+    "close_anki_package", "open_anki_package", "remove_import_file",
   ]);
   assert.deepEqual(calls[2], { command: "read_anki_media", sourceId: "session", names });
-  assert.ok(picks.every(input => input.accept === ".apkg" && !input.multiple && input.removed));
+  assert.ok(picks.every(input => input.accept === ".apkg,.colpkg" && !input.multiple && input.removed));
 });
 
 test("web save-as downloads the original archive bytes and print opens the browser dialog", async t => {

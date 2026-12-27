@@ -87,10 +87,12 @@ function indicatorRect(view: EditorView, insert: number, inline: boolean) {
 
 function autoScroll(view: EditorView, y: number) {
   const container = editorHost.scrollContainer(view.dom);
-  if (!container) return;
+  if (!container) return false;
   const { top, bottom } = container.getBoundingClientRect();
+  const before = container.scrollTop;
   if (y < top + 40) container.scrollTop -= 12;
   else if (y > bottom - 40) container.scrollTop += 12;
+  return before !== container.scrollTop;
 }
 
 function stopCapturing(view: EditorView) {
@@ -110,9 +112,28 @@ export function startImagePointerMove(
   const element = view.nodeDOM(from);
   let moving = false;
   let insert: number | null = null;
+  let previewDoc = view.state.doc;
+  let frame = 0;
+  let pointer = down;
   const indicator = document.createElement("div");
   indicator.className = "note-image-drop-indicator";
 
+  const preview = (event: PointerEvent) => {
+    previewDoc = view.state.doc;
+    const target = targetPosition(view, event, node.isInline);
+    const current = getPos();
+    insert = target !== undefined && current !== undefined ? imageDropPosition(view.state, current, target) : null;
+    indicator.hidden = insert === null;
+    if (insert !== null) Object.assign(indicator.style, Object.fromEntries(
+      Object.entries(indicatorRect(view, insert, node.isInline)).map(([key, value]) => [key, `${value}px`]),
+    ));
+  };
+  const scroll = () => {
+    frame = 0;
+    if (view.isDestroyed || view.state.doc !== previewDoc || !autoScroll(view, pointer.clientY)) return;
+    preview(pointer);
+    frame = requestAnimationFrame(scroll);
+  };
   const update = (event: PointerEvent) => {
     if (event.pointerId !== down.pointerId) return;
     if (!moving) {
@@ -122,16 +143,12 @@ export function startImagePointerMove(
       document.documentElement.classList.add("is-moving-image");
       document.body.append(indicator);
     }
-    autoScroll(view, event.clientY);
-    const target = targetPosition(view, event, node.isInline);
-    const current = getPos();
-    insert = target !== undefined && current !== undefined ? imageDropPosition(view.state, current, target) : null;
-    indicator.hidden = insert === null;
-    if (insert !== null) Object.assign(indicator.style, Object.fromEntries(
-      Object.entries(indicatorRect(view, insert, node.isInline)).map(([key, value]) => [key, `${value}px`]),
-    ));
+    pointer = event;
+    preview(pointer);
+    if (!frame) frame = requestAnimationFrame(scroll);
   };
   const finish = (commit: boolean) => {
+    cancelAnimationFrame(frame);
     window.removeEventListener("pointermove", update);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", pointerCancel);
@@ -140,8 +157,11 @@ export function startImagePointerMove(
     indicator.remove();
     if (element instanceof Element) element.removeAttribute("data-moving");
     document.documentElement.classList.remove("is-moving-image");
+    // The destination belongs to the document the user saw under the marker.
+    // A concurrent edit invalidates it until the next pointer move.
+    if (!commit || !moving || insert === null || view.isDestroyed || !view.editable || view.state.doc !== previewDoc) return;
     const current = getPos();
-    if (!commit || !moving || insert === null || current === undefined || view.isDestroyed) return;
+    if (current === undefined) return;
     const tr = moveImage(view.state, current, insert);
     if (!tr) return;
     // One undo step, apart from typing before or after the move.

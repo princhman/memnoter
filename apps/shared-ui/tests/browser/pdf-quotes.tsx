@@ -14,7 +14,9 @@ import { cropPdfCanvas, normalizePdfRegion } from "@/lib/pdf-quote";
 import { retryFailedImages, discardFailedImages, flushAll, imageStatusStore } from "@/lib/write-lifecycle";
 import { PdfRegionSelection } from "@/components/pdf-region-selection";
 
-import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
+
+const pendingPdfQuote = pdfQuoteStore("quote-module");
 
 const HeadingIdentity = Extension.create({
   name: "headingIdentity",

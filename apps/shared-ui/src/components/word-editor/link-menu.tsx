@@ -52,7 +52,7 @@ export function WordLinkMenu({ editor, selection, editing, setEditing, run }: Pi
   const view = editor.current?.getEditorRef()?.getActiveView();
   const href = link?.href ?? (view ? commands.getHyperlinkAttrs(view.state)?.href : "") ?? "";
   const remove = () => { if (view && selectWordLink(view, href)) run(commands.removeHyperlink); close(); };
-  return createPortal(<div ref={root} className={`${surfaceClass} fixed z-50 flex items-center gap-0.5 p-1`} style={{ ...position, visibility: position ? undefined : "hidden" }} onKeyDown={event => { if (event.key === "Escape") close(); event.stopPropagation(); }}>
+  return createPortal(<div ref={root} className={`${surfaceClass} fixed z-50 flex w-max max-w-[calc(100vw-16px)] items-center gap-0.5 p-1 [&>*]:min-w-0`} style={{ ...position, visibility: position ? undefined : "hidden" }} onKeyDown={event => { if (event.key === "Escape") close(); event.stopPropagation(); }}>
     {editing ? <LinkField initial={href} canRemove={!!href} onRemove={remove} onCancel={close} onLeave={() => { setEditing(false); setLink(null); }} onApply={value => {
       const next = normalizeHref(value);
       if (!next) { remove(); return; }

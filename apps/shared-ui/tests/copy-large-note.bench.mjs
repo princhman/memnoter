@@ -22,7 +22,8 @@ test('massive note select-all and copy remain responsive; TOC ignores in-section
     await page.waitForFunction(() => !!window.openLargeNote);
     const text = Array.from({length: 1000}, (_, i) => `# Section ${i}\n\n## Topic ${i}\n\n${'Some editable paragraph text. '.repeat(10)}\n\n### Details ${i}\n\nA formula $x^2$ here.\n\n${i % 10 === 0 ? '| A | B |\n| --- | --- |\n| cell | value |\n\n$$\nx^2 + y^2\n$$\n\n![image](image.png)\n' : ''}`).join('\n');
     const stats = await page.evaluate(text => window.openLargeNote({name: 'Massive', entries: [{path:'Massive.md', text}, {path:'image.png'}]}), text);
-    await page.waitForTimeout(400);
+    const firstHeading = page.locator('.toc-dash[aria-current="location"][aria-label="Section 0"]');
+    await firstHeading.waitFor();
     let session;
     if (process.env.COPY_PROFILE) { session = await page.context().newCDPSession(page); await session.send('Profiler.enable'); await session.send('Profiler.start'); }
     const inSectionCommits = await page.evaluate(async () => {
@@ -55,6 +56,10 @@ test('massive note select-all and copy remain responsive; TOC ignores in-section
       const plain = data.getData('text/plain'), html = data.getData('text/html');
       return {selection, copy, stages, selectionPlugins, plainLength:plain.length, htmlLength:html.length, complete:plain.includes('Section 999') && plain.includes('value') && html.includes('<table') && html.includes('<img') && html.includes('inline-math')};
     });
+    await page.locator('.tiptap h1').first().evaluate(heading => {
+      heading.scrollIntoView({ behavior: 'instant', block: 'start' });
+    });
+    await firstHeading.waitFor();
     if (session) {
       const {profile} = await session.send('Profiler.stop');
       const counts = new Map();

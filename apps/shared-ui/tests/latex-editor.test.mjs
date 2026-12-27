@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { memoryProject, LatexSession } from '../src/lib/latex/project.ts';
-import { packProject } from '../src/lib/latex/archive.ts';
+import { packProject, unpackProject } from '../src/lib/latex/archive.ts';
 import { outline } from '../src/lib/latex/source.ts';
 import { latexCompletions } from '../src/components/latex-editor/language.ts';
 test('completion resolves project references, bibliography, environments, files and symbols', () => {
@@ -32,6 +32,16 @@ test('newest snapshot wins despite ignored cancellation; errors retain last good
     session.schedule(0); await turn(); jobs[2].resolve({diagnostics:[{severity:'error',file:'main.tex',line:2,message:'Missing brace'}],ms:1}); await turn();
     assert.deepEqual([...session.state.result.pdf],[2]); assert.equal(session.state.compiling,false); assert.equal(session.state.result.diagnostics[0].message,'Missing brace'); assert.ok(states.some(state => state.compiling));
   } finally { session.dispose(); }
+});
+
+test('LaTeX support files remain editable after a cold archive round trip', async () => {
+  const project = memoryProject([['main.tex', 'Main']]);
+  for (const name of ['references.bst', 'layout.def', 'local.cfg']) project.write(name, 'Editable source');
+  const loaded = await unpackProject(await packProject(project));
+  for (const name of ['references.bst', 'layout.def', 'local.cfg']) {
+    assert.equal(loaded.isText(name), true);
+    assert.equal(loaded.read(name), 'Editable source');
+  }
 });
 
 test('writes cannot silently detach a live editor', () => {
@@ -103,16 +113,25 @@ test('an exact document error restores the last settled page after a speculative
   const session=new LatexSession(project,compiler,()=>{}),settle=async()=>{for(let i=0;i<5;i++)await Promise.resolve();};
   try {
     session.schedule(0);t.mock.timers.tick(0);await settle();jobs[0].resolve({pdf:new Uint8Array([5]),diagnostics:[],ms:10});await settle();
-    project.write('main.tex','Half typed source');session.schedule(0);t.mock.timers.tick(0);await settle();
+    assert.deepEqual([...session.state.downloadablePdf], [5]);
+    project.write('main.tex','Half typed source');session.schedule(0);
+    assert.equal(session.state.downloadablePdf, undefined, 'invalidate even before the debounce timer fires');
+    t.mock.timers.tick(0);await settle();
     jobs[1].preview({pdf:new Uint8Array([9]),diagnostics:[],ms:2,instant:true});
     jobs[1].resolve({diagnostics:[{severity:'error',file:'main.tex',line:1,message:'Missing closing brace'}],ms:20});await settle();
     assert.deepEqual([...session.state.result.pdf],[5],'a pdfTeX error cannot leave an unconfirmed candidate on screen');
     assert.equal(session.state.result.diagnostics[0].message,'Missing closing brace');
+    assert.equal(session.state.downloadablePdf, undefined, 'retained preview is not downloadable after errors');
     project.write('main.tex','Fixed source');session.schedule(0);t.mock.timers.tick(0);await settle();
     jobs[2].preview({pdf:new Uint8Array([7]),diagnostics:[],ms:2,instant:true});
     assert.deepEqual([...session.state.result.pdf],[7],'the first correction must still admit the fast preview');
     jobs[2].resolve({pdf:new Uint8Array([8]),diagnostics:[],ms:10});await settle();
     assert.deepEqual([...session.state.result.pdf],[8]);
+    assert.deepEqual([...session.state.downloadablePdf], [8]);
+    project.write('main.tex', 'Editing'); session.schedule(0); t.mock.timers.tick(0); await settle();
+    project.write('main.tex', 'Still editing'); session.schedule();
+    jobs[3].resolve({pdf:new Uint8Array([10]),diagnostics:[],ms:10}); await settle();
+    assert.equal(session.state.downloadablePdf, undefined, 'an older compile finishing during debounce cannot re-enable download');
   } finally {session.dispose();}
 });
 

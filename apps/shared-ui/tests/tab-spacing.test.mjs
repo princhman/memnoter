@@ -28,3 +28,9 @@ test("code Tab and Shift-Tab use the block indentation for a caret or selection"
   assert.equal(run("codeBlock", "a\n  b", 1, 6).textContent, "  a\n    b");
   assert.equal(run("codeBlock", "a\n\tb", 1, 5, true).textContent, "a\nb");
 });
+
+test("Shift-Tab removes a line's own indentation in a mixed code block", () => {
+  const mixed = "\tfirst\n    second";
+  assert.equal(run("codeBlock", mixed, 12, 12, true).textContent, "\tfirst\nsecond");
+  assert.equal(run("codeBlock", mixed, 1, mixed.length + 1, true).textContent, "first\nsecond");
+});

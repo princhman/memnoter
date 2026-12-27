@@ -1,3 +1,4 @@
+import { isShowingModule } from "@/lib/open-module";
 import { modulesCache } from "@/lib/modules";
 import { contentKey } from "@/lib/content";
 import { exclusiveWrite, MUTATIONS } from "@/lib/write-lifecycle";
@@ -40,12 +41,7 @@ const DeleteModule = ({
       forgetModule(moduleId);
       cardsChanged();
       void queryClient.invalidateQueries({ queryKey: dueCountsKey });
-      if (
-        router.state.matches.some(
-          (match) =>
-            "moduleId" in match.params && match.params.moduleId === moduleId,
-        )
-      ) {
+      if (isShowingModule(router.state.matches, moduleId)) {
         await router.navigate({ to: "/", replace: true });
       }
       await queryClient.cancelQueries({ queryKey: contentKey(moduleId) });
@@ -90,7 +86,7 @@ const DeleteModule = ({
             disabled={mutation.isPending}
             onClick={() => mutation.mutate()}
           >
-            {mutation.isPending ? "Deleting..." : "Delete module"}
+            {mutation.isPending ? "Deleting…" : "Delete module"}
           </Button>
         </DialogFooter>
       </DialogContent>

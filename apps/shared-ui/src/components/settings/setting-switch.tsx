@@ -1,7 +1,10 @@
+import { useId } from "react";
 import { Check } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { SettingCopy } from "./settings-copy";
+
+export const settingRowClass = "flex scroll-mt-4 items-start justify-between gap-4";
 
 export function SettingSwitch({ setting, checked, disabled, onCheckedChange, moduleName }: {
   setting: SettingCopy;
@@ -10,8 +13,10 @@ export function SettingSwitch({ setting, checked, disabled, onCheckedChange, mod
   moduleName?: string;
   onCheckedChange: (checked: boolean) => void;
 }) {
+  const labelId = useId();
+  const descriptionId = useId();
   if (moduleName !== undefined) {
-    const label = `${setting.label} for ${moduleName}`;
+    const label = `${setting.label} for ${moduleName || "Untitled module"}`;
     return (
       <Tooltip>
         <span className="relative inline-flex size-4">
@@ -22,10 +27,10 @@ export function SettingSwitch({ setting, checked, disabled, onCheckedChange, mod
               checked={checked}
               disabled={disabled}
               onChange={event => onCheckedChange(event.target.checked)}
-              className={"peer size-full cursor-pointer appearance-none rounded border border-muted-foreground checked:border-primary checked:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50 forced-colors:appearance-auto" /* lint-allow: surface-outline (checkbox control) */}
+              className={"peer size-full cursor-pointer appearance-none rounded border border-muted-foreground checked:border-control-accent checked:bg-control-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50 forced-colors:appearance-auto" /* lint-allow: surface-outline (checkbox control) */}
             />
           } />
-          <Check aria-hidden="true" className="pointer-events-none absolute inset-0 hidden size-full p-0.5 text-primary-foreground peer-checked:block peer-disabled:opacity-50 forced-colors:invisible" />
+          <Check aria-hidden="true" className="pointer-events-none absolute inset-0 hidden size-full p-0.5 text-background peer-checked:block peer-disabled:opacity-50 forced-colors:invisible" />
         </span>
         <TooltipContent className="flex-col items-start">
           <strong className="font-medium">{label}</strong>
@@ -35,12 +40,12 @@ export function SettingSwitch({ setting, checked, disabled, onCheckedChange, mod
     );
   }
   return (
-    <label id={setting.id} className="flex scroll-mt-4 items-start justify-between gap-4">
+    <label id={setting.id} className={settingRowClass}>
       <div className="flex flex-col gap-1">
-        <h2 className="font-medium">{setting.label}</h2>
-        <p id={`${setting.id}-description`} className="text-sm text-muted-foreground">{setting.description}</p>
+        <h2 id={labelId} className="font-medium">{setting.label}</h2>
+        {setting.description && <p id={descriptionId} className="text-sm text-muted-foreground">{setting.description}</p>}
       </div>
-      <Switch aria-describedby={`${setting.id}-description`} checked={checked} disabled={disabled}
+      <Switch className="mt-0.5" aria-labelledby={labelId} aria-describedby={setting.description ? descriptionId : undefined} checked={checked} disabled={disabled}
         onCheckedChange={onCheckedChange} />
     </label>
   );

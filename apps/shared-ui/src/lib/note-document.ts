@@ -1,8 +1,11 @@
+import { audioInline, audioMime, isAudioFile, MAX_AUDIO_BYTES, storedAudioMime } from "./card-audio";
+import { toast } from "sonner";
 import { sectionBlockAt } from "./section-order";
 import { appStore } from "./store";
 import { isStaticRaster } from "./image-correction";
 import type { ImageTransfer } from "./editor-schema";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { TextSelection } from "@tiptap/pm/state";
 import { CommandManager, type Editor } from "@tiptap/core";
 import { addLineAfterPastedImage } from "./editor-schema/image-plugins";
 import { changesOutsideSection, getFocusedSectionRange, sectionContainsRange } from "./section-focus";
@@ -11,13 +14,12 @@ import { absolutePositionToRelativePosition, ProsemirrorBinding, relativePositio
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call as invoke } from "./backend";
 import { applyPendingSaves, enqueueNoteUpdate, saveQueue } from "./saves";
-import { restoreView } from "./view-persistence";
 import { imageFilesOperation, assertWritable, isWriteAdmitted, MUTATIONS, type WritePermit } from "./write-lifecycle";
-import { applySavedContent, contentQueryOptions, acknowledgeCompaction, contentKey, LOAD_ORIGIN, patchContent, type ContentUpdate, loadContent, type FileType, type GetContentResponse } from "./content";
+import { applySavedContent, openNoteDocument, cleanupOpenedNote, noteContentQuery, acknowledgeCompaction, contentKey, LOAD_ORIGIN, patchContent, type ContentUpdate, type FileType, type GetContentResponse } from "./content";
 
 import type { CardTransfer, WithCardTransfers } from "./cloze-clipboard";
 import { parsePdfSource, quoteTarget } from "./pdf-quote";
-import { pendingPdfQuote, type PdfTextQuotePart, type QuoteDraft } from "./pending-pdf-quote";
+import { pdfQuoteStore, type PdfTextQuotePart, type QuoteDraft } from "./pending-pdf-quote";
 
 // Every load (opening a note, the palette outline, indexing) replays the
 // unmerged updates; 231 of them cost a large note ~50ms and ~0.5MB of IPC.
@@ -25,7 +27,7 @@ const COMPACTION_THRESHOLD = 50;
 const COMPACTION_IDLE_MS = 3_000;
 
 export function useNoteDocument(moduleId: string) {
-  const yDoc = useMemo(() => new Y.Doc(), [moduleId]);
+  const { doc: yDoc, changes, keep } = useMemo(() => openNoteDocument(moduleId, saveQueue.pending(moduleId).length > 0), [moduleId]);
   const pendingMoves = useRef<CardTransfer[]>([]);
   const withCardTransfers: WithCardTransfers = useCallback((moves, dispatch) => {
     pendingMoves.current = moves;
@@ -36,31 +38,7 @@ export function useNoteDocument(moduleId: string) {
   const queryClient = useQueryClient();
 
   const editorRef = useRef<Editor | null>(null);
-  // The editor changes a note as it loads, e.g. giving card text ids. That
-  // comes before saving starts, so those changes are kept until it does.
-  const hasLoaded = useRef(false);
-  const isSaving = useRef(false);
-  const loadChanges = useRef<number[][]>([]);
-
-  const { isSuccess, data, error: loadError } = useQuery({
-    ...contentQueryOptions(moduleId),
-    queryFn: async () => {
-      // Taken before reading, so an edit saved meanwhile is in one or the other.
-      const pending = saveQueue.pending(moduleId);
-      // Still in the task that filled the editor, so the note is never
-      // painted unfolded or at the top first. The first load of a session
-      // then awaits file cleanup, so this must not wait for loadContent.
-      const filled = () => {
-        applyPendingSaves(yDoc, pending);
-        const editor = editorRef.current;
-        if (editor && ySyncPluginKey.getState(editor.state)?.doc === yDoc) restoreView(editor, moduleId);
-      };
-      const content = await loadContent(moduleId, yDoc, filled);
-      return content;
-    },
-    // local mutations keep this cache current; focus/remount needs no disk read.
-    staleTime: Infinity,
-  });
+  const { isSuccess, data, error: loadError } = useQuery(noteContentQuery(moduleId));
 
   const filesById = useMemo(() => {
     const map = new Map<string, FileType>();
@@ -78,12 +56,12 @@ export function useNoteDocument(moduleId: string) {
       newState,
       updateId,
     }: {
-      newState: number[];
+      newState: Uint8Array;
       updateId: number;
       representedUpdates: ContentUpdate[];
     }) => {
       assertWritable();
-      await invoke("save_compaction", { moduleId, newState, updateId });
+      await invoke("save_compaction", { moduleId, newState: Array.from(newState), updateId });
     },
     onSuccess: (_, { newState, updateId, representedUpdates }) => {
       acknowledgeCompaction(moduleId, newState, representedUpdates);
@@ -97,7 +75,7 @@ export function useNoteDocument(moduleId: string) {
 
   const uploadFileMutation = useMutation({
     mutationKey: [MUTATIONS.uploadFile],
-    mutationFn: async ({ file, permit }: { file: File; permit?: WritePermit }) => {
+    mutationFn: async ({ file, permit, mimeType = file.type }: { file: File; permit?: WritePermit; mimeType?: string }) => {
       assertWritable(permit);
       const buffer = await file.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
@@ -106,7 +84,7 @@ export function useNoteDocument(moduleId: string) {
       return invoke<FileType>("save_file", {
         moduleId,
         bytes,
-        mimeType: file.type,
+        mimeType,
       });
     },
     onSuccess: (update) => {
@@ -114,26 +92,15 @@ export function useNoteDocument(moduleId: string) {
     },
   });
 
-  // Before the content is applied below, so no change made as it loads is missed.
-  useLayoutEffect(() => {
-    const keep = (update: Uint8Array, origin: unknown) => {
-      if (origin === LOAD_ORIGIN) hasLoaded.current = true;
-      else if (hasLoaded.current && !isSaving.current) {
-        loadChanges.current.push(Array.from(update));
-      }
-    };
-    yDoc.on("update", keep);
-    return () => yDoc.off("update", keep);
-  }, [yDoc]);
-
   // applying updates; before paint, so a switched-to note never shows empty
   useLayoutEffect(() => {
     if (!data) return;
 
-    // Publication reconciles save receipts, including reads that finished late.
-    // Apply that reconciled data even if the raw read already seeded this doc.
+    // Query publication reconciles saves completed during the read. Include
+    // any edits still queued before checking which files the note references.
     applySavedContent(yDoc, data);
     applyPendingSaves(yDoc, saveQueue.pending(moduleId));
+    void cleanupOpenedNote(moduleId, data, yDoc);
   }, [data, moduleId, yDoc]);
 
   // attaching updater
@@ -148,27 +115,37 @@ export function useNoteDocument(moduleId: string) {
     };
 
     persistenceTarget.current = yDoc;
-    isSaving.current = true;
-    for (const update of loadChanges.current.splice(0)) {
+    yDoc.off("update", keep);
+    for (const update of changes.splice(0)) {
       enqueueNoteUpdate(yDoc, moduleId, update);
     }
     yDoc.on("update", handleUpdate);
     return () => {
       persistenceTarget.current = null;
-      isSaving.current = false;
+      yDoc.on("update", keep);
       yDoc.off("update", handleUpdate);
       // Leaving the note: retry any failed saves now rather than after backoff.
       saveQueue.retryNow();
     };
-  }, [isSuccess, moduleId, yDoc]);
+  }, [isSuccess, moduleId, yDoc, keep, changes]);
 
   async function insertImages(
     currentEditor: Editor,
     files: File[],
     position: number,
     transfer?: ImageTransfer,
+    audioOnly = false,
   ) {
     if (currentEditor.isDestroyed || !currentEditor.isEditable) return;
+    files = files.filter(file => {
+      if (!audioOnly && !isAudioFile(file)) return true;
+      if (!audioMime(file.name, file.type)) toast.error(`“${file.name}” uses an unsupported audio format.`);
+      else if (!file.size || file.size > MAX_AUDIO_BYTES) toast.error(`“${file.name}” must be between 1 byte and 10 MB.`);
+      else return true;
+      return false;
+    });
+    if (!files.length) return;
+    const hasAudio = files.some(isAudioFile);
     const { state } = currentEditor;
     const binding: unknown = ySyncPluginKey.getState(state)?.binding;
     if (!(binding instanceof ProsemirrorBinding) || binding.doc !== yDoc) return;
@@ -178,30 +155,52 @@ export function useNoteDocument(moduleId: string) {
     const heading = $heading ? sectionBlockAt(binding.type, $heading.index()) : null;
     // Put images from the start of the title after the heading. Anchor to the
     // heading's trailing edge so a peer's new chapter cannot move the destination.
-    let destination: Y.RelativePosition = $heading && heading instanceof Y.XmlElement && position >= $heading.pos && position <= $heading.pos + 1
+    const afterTitle = $heading && heading instanceof Y.XmlElement && position >= $heading.pos && position <= $heading.pos + 1;
+    let destination: Y.RelativePosition = afterTitle
       ? Y.createRelativePositionFromTypeIndex(binding.type, binding.type.toArray().indexOf(heading) + 1, -1)
       : absolutePositionToRelativePosition(position, binding.type, binding.mapping);
 
+    // Only replace the original text, once, after the first upload succeeds.
+    // A peer can move or edit the selection while the image is being saved.
+    const selection = state.selection;
+    const replacement = transfer === "paste" && !afterTitle && selection instanceof TextSelection && !selection.empty
+      ? {
+          end: absolutePositionToRelativePosition(selection.to, binding.type, binding.mapping),
+          content: state.doc.slice(selection.from, selection.to),
+        }
+      : null;
     let insertedCount = 0;
     const prepareInsertion = (file: File, fileId?: string, adaptive = false) => {
       const { state } = currentEditor;
       const range = getFocusedSectionRange(state);
       const position = relativePositionToAbsolutePosition(yDoc, binding.type, destination, binding.mapping);
-      if (position === null) throw new Error("The image destination was removed.");
+      if (position === null) throw new Error("The attachment destination was removed.");
+      const end = replacement && insertedCount === 0
+        ? relativePositionToAbsolutePosition(yDoc, binding.type, replacement.end, binding.mapping)
+        : null;
+      // Never overwrite text edited since paste, even if the endpoints survive.
+      const to = replacement && end !== null && end > position && state.doc.slice(position, end).eq(replacement.content)
+        ? end : position;
       if ((section && (!range || !(heading instanceof Y.XmlElement) ||
             binding.mapping.get(heading) !== state.doc.nodeAt(range.from))) ||
-          (range && !sectionContainsRange(range, { from: position, to: position }))) {
-        throw new Error("The image destination is outside the focused section.");
+          (range && !sectionContainsRange(range, { from: position, to }))) {
+        throw new Error("The attachment destination is outside the focused section.");
       }
       const tr = state.tr;
+      const audio = audioMime(file.name, file.type);
+      const parent = state.doc.resolve(position).parent;
+      if (audio && parent.isTextblock && !parent.type.contentMatch.matchType(state.schema.nodes.inlineImage)) {
+        throw new Error("Place audio in a note paragraph or card.");
+      }
+      const content = audio ? audioInline(fileId, file.name, audio)
+        : { type: "image", attrs: { fileId, alt: file.name, adaptive } };
       const inserted = new CommandManager({ editor: currentEditor }).createChain(tr)
-        .insertContentAt(position, { type: "image", attrs: { fileId, alt: file.name, adaptive } })
-        .run();
-      if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded image.");
-      const nextPosition = tr.mapping.map(position);
-      if (transfer === "paste" && insertedCount === files.length - 1) addLineAfterPastedImage(tr, range?.to);
+        .insertContentAt({ from: position, to }, content).run();
+      if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded attachment.");
+      const nextPosition = tr.mapping.map(to);
+      if (!audio && transfer === "paste" && insertedCount === files.length - 1) addLineAfterPastedImage(tr, range?.to);
       if (range && changesOutsideSection(tr, range)) {
-        throw new Error("The image destination is outside the focused section.");
+        throw new Error("The attachment destination is outside the focused section.");
       }
       return { tr, nextPosition };
     };
@@ -209,27 +208,31 @@ export function useNoteDocument(moduleId: string) {
     const checkTarget = (permit: WritePermit) => {
       assertWritable(permit);
       if (persistenceTarget.current !== yDoc || currentEditor.isDestroyed) {
-        throw new Error("The original note is closed. Reopen it and add the remaining images, then discard this failed operation.");
+        throw new Error("The original note is closed. Reopen it and add the remaining attachments, then discard this failed operation.");
       }
     };
     return imageFilesOperation(files, {
       checkTarget,
       upload: async (file, permit) => {
-        const adaptive = adapt && await isStaticRaster(file).catch(() => false);
+        const audio = audioMime(file.name, file.type);
+        const adaptive = !audio && adapt && await isStaticRaster(file).catch(() => false);
         checkTarget(permit);
         prepareInsertion(file);
-        const saved = await uploadFileMutation.mutateAsync({ file, permit });
+        const saved = await uploadFileMutation.mutateAsync({ file, permit, mimeType: audio ? storedAudioMime(audio) : file.type });
         return { id: saved.id, adaptive };
       },
       insert: (saved, file) => {
         const { tr, nextPosition } = prepareInsertion(file, saved.id, saved.adaptive);
         currentEditor.view.dispatch(tr);
-        if (currentEditor.state.doc === tr.before) throw new Error("Could not insert the uploaded image.");
+        if (currentEditor.state.doc === tr.before) throw new Error("Could not insert the uploaded attachment.");
         insertedCount++;
         destination = absolutePositionToRelativePosition(nextPosition, binding.type, binding.mapping);
       },
     })
-      .catch(error => console.error("Failed to insert image:", error));
+      .catch(error => {
+        if (hasAudio) toast.error(error instanceof Error ? error.message : "Could not insert audio.");
+        else console.error("Failed to insert image:", error);
+      });
   }
 
   const insertQuote = useCallback((currentEditor: Editor, draft: Extract<QuoteDraft, { kind: "image" }>,
@@ -249,7 +252,7 @@ export function useNoteDocument(moduleId: string) {
     const destination = quoteTarget(currentEditor, target);
     let inserted = false;
     const setStatus = (status: "saving" | "error", error?: unknown) => {
-      pendingPdfQuote.setState(current => current?.id === draft.id && current.moduleId === moduleId
+      pdfQuoteStore(moduleId).setState(current => current?.id === draft.id && current.moduleId === moduleId
         ? { ...current, status, error: error === undefined ? undefined : error instanceof Error ? error.message : String(error) }
         : current);
     };
@@ -305,8 +308,11 @@ export function useNoteDocument(moduleId: string) {
       return {
         type: "pdfTextQuote",
         attrs: { quoteId: crypto.randomUUID(), pdfSource: source },
-        content: part.text.split(/\r?\n/).map(text => ({
-          type: "paragraph", content: text ? [{ type: "text", text }] : [],
+        content: (part.content ?? part.text.split(/\r?\n/).map(text => text ? [text] : [])).map(segments => ({
+          type: "paragraph", content: segments.map(segment => typeof segment === "string" ? { type: "text", text: segment } : {
+            // Quotes hold paragraphs only, so a displayed formula is an inline one in display style.
+            type: "inlineMath", content: [{ type: "text", text: segment.display ? `\\displaystyle ${segment.tex}` : segment.tex }],
+          }),
         })),
       };
     });
@@ -365,7 +371,7 @@ export function useNoteDocument(moduleId: string) {
 
       // Every receipt below the watermark must be represented in this doc.
       applySavedContent(yDoc, currentContent);
-      const newState = Array.from(Y.encodeStateAsUpdate(yDoc));
+      const newState = Y.encodeStateAsUpdate(yDoc);
 
       compactionMutation.mutate({
         newState,

@@ -3,6 +3,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "./components/cards/card-actions.css";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/dm-sans";
 
@@ -17,6 +18,8 @@
 }
 
 :root {
+    /* The width every page shares, a note's included: 48rem, the text column plus room for fold toggles. */
+    --page-width: 48rem;
     --background: oklch(1 0 0);
     --ghost-hover: var(--muted);
     --cloze: color-mix(in oklch, var(--primary) 70%, transparent);
@@ -167,13 +170,25 @@ body {
     -webkit-text-size-adjust: 100%;
 }
 
-.app-header {
+.app-header-path {
     /* The inset ends at the wrapper's right edge, so the difference in widths
-       is its left offset, including every frame of the sidebar transition. */
-    padding-left: max(8px, calc(
-        100% - 100vw + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)
+       is its left offset, including every frame of the sidebar transition.
+       A docked side panel takes its width off the header's right. */
+    --navigation-space: max(8px, calc(
+        100% + var(--docked-panel-width, 0px) - 100vw + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)
         + var(--app-toolbar-controls-width, 6.5rem) + var(--app-traffic-lights-width, 0px) + 12px
     ));
+    padding-left: var(--navigation-space);
+}
+
+/* Let actions wrap below the path before they cover its two menus. */
+.app-header-path:has([data-slot="breadcrumb-separator"]) {
+    min-width: min(100%, calc(var(--navigation-space) + 9rem));
+}
+
+/* A file's tools take their own row rather than squeeze its path. */
+.app-header-path:has([data-slot="breadcrumb-separator"]):has(~ * #pdf-toolbar:not(.hidden):not([data-pdf-ios])) {
+    min-width: min(100%, calc(var(--navigation-space) + 20rem));
 }
 
 .app-scroll-container {
@@ -234,8 +249,8 @@ body {
     display: flow-root;
     /* Fold toggles need 1.4rem left of the text. The scroll container's 1rem
        padding covers most of it, so only the rest is added, on both sides to
-       stay centred. The text column stays 760px. */
-    max-width: calc(760px + 0.8rem);
+       stay centred. The text column is the page width less that. */
+    max-width: var(--page-width);
     margin: 0 auto;
     padding-inline: 0.4rem;
     /* Lets the last line scroll almost to the top of the window. Clicks here
@@ -312,12 +327,27 @@ body {
     }
 }
 
+/* The chat's message box is an editor too, without a note's page layout. */
+.tiptap.message-input {
+    max-width: none;
+    min-height: 3.5rem;
+    margin: 0;
+    padding: 0.75rem 0.75rem 0.25rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+}
+
+.tiptap.message-input p {
+    margin: 0;
+}
+
 .tiptap > *:first-child {
     margin-top: 0;
 }
 
+/* --paragraph-spacing is the Editor setting, 1 by default. */
 .tiptap p {
-    margin: 0.35rem 0;
+    margin: calc(0.35rem * var(--paragraph-spacing, 1)) 0;
 }
 
 .tiptap p.is-editor-empty:first-child::before {
@@ -448,6 +478,7 @@ body {
 }
 
 .tiptap .note-code-block {
+    container: note-code / inline-size;
     display: grid;
     grid-template-columns: minmax(0, 1fr) fit-content(100%);
     margin: 1.25rem 0;
@@ -474,6 +505,20 @@ body {
     min-width: 0;
     padding: 1rem 0.5rem 0 0;
     font-size: 0.75rem;
+}
+
+/* In phone and split panes the picker can take most of every code line.
+   Keep the controls visible in their own row when the block itself is narrow. */
+@container note-code (width < 28rem) {
+    .note-code-toolbar {
+        grid-area: 1 / 1 / 2 / -1;
+        padding-top: 0.5rem;
+    }
+
+    .tiptap .note-code-block pre {
+        grid-area: 2 / 1 / 3 / -1;
+        padding: 0.25rem 1.1rem 1rem;
+    }
 }
 
 .note-code-language {
@@ -514,7 +559,11 @@ body {
     cursor: pointer;
 }
 
-.note-code-language:has(select:hover) {
+.note-code-language:has(select:disabled)::after {
+    visibility: hidden;
+}
+
+.note-code-language:has(select:enabled:hover) {
     background: var(--accent);
     color: var(--accent-foreground);
 }
@@ -910,24 +959,8 @@ body {
     background: color-mix(in oklch, black 55%, transparent);
 }
 .image-crop-dialog {
-    width: min(44rem, 100%);
-    max-height: min(90vh, 52rem);
-    overflow: auto;
-    padding: 1.25rem;
-    border-radius: 0.75rem;
-    background: var(--background);
-    color: var(--foreground);
-    box-shadow: 0 12px 40px color-mix(in oklch, black 28%, transparent);
-}
-.image-crop-dialog h2 {
-    margin: 0;
-    font-size: 1.1rem;
-    font-weight: 600;
-}
-.image-crop-dialog > p {
-    margin: 0.35rem 0 1rem;
-    color: var(--muted-foreground);
-    font-size: 0.85rem;
+    max-width: min(44rem, calc(100vw - 2rem));
+    max-height: min(calc(100dvh - 2rem), 52rem);
 }
 .image-crop-preview {
     display: flex;
@@ -943,7 +976,7 @@ body {
 .image-crop-frame > img {
     display: block;
     max-width: 100%;
-    max-height: min(60vh, 32rem);
+    max-height: min(60dvh, 32rem);
     width: auto;
     height: auto;
     margin: 0;
@@ -964,6 +997,7 @@ body {
     position: absolute;
     box-sizing: border-box;
     border: 2px solid white;
+    box-shadow: inset 0 0 0 1px rgb(0 0 0 / 45%);
     cursor: move;
     touch-action: none;
 }
@@ -987,17 +1021,6 @@ body {
 .image-crop-handle-ne { top: -7px; right: -7px; cursor: nesw-resize; }
 .image-crop-handle-se { bottom: -7px; right: -7px; cursor: nwse-resize; }
 .image-crop-handle-sw { bottom: -7px; left: -7px; cursor: nesw-resize; }
-.image-crop-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 0.5rem;
-    margin-top: 1rem;
-}
-.image-crop-error {
-    color: var(--destructive);
-    font-size: 0.85rem;
-}
-
 /* Inline math, styled to match the app's theme tokens (shadcn / Tailwind vars).
    Light/dark is handled by the CSS variables, so no media queries are needed. */
 
@@ -1011,7 +1034,8 @@ body {
         "SFMono-Regular", "Cascadia Code", "Liberation Mono", Menlo, monospace;
     font-size: 0.86em;
     padding: 0.18em 0.35em;
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .tiptap .inline-math.is-editing::before,
@@ -1081,6 +1105,30 @@ body {
     padding: 0 0.25em;
 }
 
+/* Include both panes in the popup's measured bounds. On phones, keep
+   suggestions above the scrollable example instead of pushing it offscreen. */
+.note-latex-menu {
+    display: grid;
+    width: min(31rem, 100vw - 1rem);
+    grid-template-columns: minmax(0, 1fr) 15rem;
+    --panel-height: min(18rem, var(--suggestion-max-height, 18rem));
+}
+
+.note-latex-menu > div { max-height: var(--panel-height); }
+
+@media (width >= 32rem) {
+    .note-latex-menu-reversed { grid-template-columns: 15rem minmax(0, 1fr); }
+    .note-latex-menu-reversed > :first-child { grid-column: 2; grid-row: 1; }
+}
+
+@media (width < 32rem) {
+    .note-latex-menu {
+        width: min(20rem, 100vw - 1rem);
+        grid-template-columns: minmax(0, 1fr);
+        --panel-height: min(10rem, var(--suggestion-max-height, 20rem) / 2);
+    }
+}
+
 /* ---------- Floating live preview (while editing): popover look ---------- */
 .tiptap .inline-math-preview {
     position: relative;
@@ -1093,7 +1141,9 @@ body {
 
 .tiptap .inline-math-preview > span {
     position: absolute;
-    bottom: 1.4em;
+    visibility: hidden;
+    width: max-content;
+    top: 0;
     left: 0;
     z-index: var(--z-popup);
     padding: 0.35rem 0.65rem;
@@ -1109,7 +1159,15 @@ body {
     gap: 0.5rem;
 }
 
+/* Scroll only the formula so both conversion actions remain reachable. */
+.tiptap .inline-math-preview > span > :first-child {
+    min-width: 0;
+    overflow-x: auto;
+    pointer-events: auto;
+}
+
 .tiptap .inline-math-preview-actions {
+    flex: none;
     display: flex;
     gap: 0.125rem;
     padding-left: 0.375rem;
@@ -1282,15 +1340,30 @@ body {
 }
 
 .tiptap .math-block-cloze[aria-pressed="true"] {
-    color: var(--cloze);
+    color: var(--cloze-text);
 }
 
 /* ---------- Floating table of contents ---------- */
+/* Narrow notes need room for the Contents rail even when the Files pane
+   takes most of a wide window. Keep that space stable as headings change. */
+.note-with-pdfs > .app-scroll-container {
+    container: note-pane / inline-size;
+}
+
+@container note-pane (width < 840px) {
+    .note-with-pdfs .toc {
+        right: calc(1rem + var(--pdf-pane-width, 0px) + var(--agent-pane-width, 0px));
+    }
+    .toc .toc-rail, .toc .toc-dash { padding-left: 0; }
+    .toc .toc-dash > span { max-width: 1rem; }
+    .tiptap { padding-right: 1.75rem; }
+}
+
 .toc {
     position: fixed;
     z-index: var(--z-sticky);
     top: 50%;
-    right: calc(1.25rem + var(--pdf-pane-width, 0px));
+    right: calc(1.25rem + var(--pdf-pane-width, 0px) + var(--agent-pane-width, 0px));
     transform: translateY(-50%);
 }
 
@@ -1663,6 +1736,14 @@ body {
     color: var(--color-emerald-400);
 }
 
+/* A suspended card shows a pause mark in place of the dot. */
+.tiptap .card-info[data-state="suspended"]::before {
+    width: 6px;
+    height: 7px;
+    border-radius: 0;
+    background: linear-gradient(to right, currentColor 2px, transparent 2px 4px, currentColor 4px);
+}
+
 .tiptap .card-info[data-due] {
     opacity: 1;
 }
@@ -1770,6 +1851,71 @@ body {
     font-size: 0.6875rem;
 }
 
+.tiptap .card-info-controls,
+.tiptap .card-info-flags {
+    display: flex;
+    gap: 0.25rem;
+    margin-top: 0.375rem;
+}
+
+.tiptap .card-info-flags[hidden] {
+    display: none;
+}
+
+.tiptap .card-info-flags {
+    justify-content: space-between;
+    gap: 0;
+}
+
+.tiptap .card-info-control,
+.tiptap .card-info-swatch {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-height: 1.75rem;
+    border: 0;
+    border-radius: 0.375rem;
+    color: var(--popover-foreground);
+    font: inherit;
+    cursor: pointer;
+    outline: none;
+    transition: background-color 120ms ease;
+}
+
+.tiptap .card-info-control {
+    flex: 1;
+    padding: 0.25rem 0.5rem;
+    background: var(--muted);
+}
+
+.tiptap .card-info-swatch {
+    width: 1.75rem;
+    background: transparent;
+}
+
+.tiptap .card-info-control svg,
+.tiptap .card-info-swatch svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+}
+
+.tiptap .card-info-control:hover,
+.tiptap .card-info-swatch:hover {
+    background: color-mix(in oklch, var(--muted), var(--foreground) 6%);
+}
+
+.tiptap .card-info-swatch[aria-pressed="true"] {
+    background: var(--muted);
+    box-shadow: inset 0 0 0 1px var(--muted-foreground); /* lint-allow: surface-outline (the chosen colour) */
+}
+
+.tiptap .card-info-control:focus-visible,
+.tiptap .card-info-swatch:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+}
+
 .tiptap .card-info-footer {
     padding: 0.375rem;
     border-top: 1px solid var(--border);
@@ -1845,22 +1991,27 @@ body {
     box-shadow: inset 0 -2px 0 0 var(--cloze);
 }
 
-.tiptap .cloze-math .inline-math-widget {
+.tiptap .cloze-math.inline-math-widget {
     border-radius: 0;
     background-color: var(--cloze-bg);
     box-shadow: inset 0 -2px 0 0 var(--cloze);
 }
 
-.tiptap .cloze-math .inline-math-widget:hover {
+.tiptap .cloze-math.inline-math-widget:hover {
     background-color: var(--accent);
 }
 
-.tiptap .cloze-math .inline-math-widget.is-selected {
+.tiptap .cloze-math.inline-math-widget.is-selected {
     background-color: var(--inline-math-selection);
 }
 
 .card-face .katex {
     font-size: 1.1em;
+}
+
+/* Reserve room for both faces, the review controls and the surrounding UI. */
+.review-face-image {
+  max-height: clamp(4rem, calc((100dvh - 27rem) / 2), 21rem);
 }
 
 /* A cloze note reviews block by block; list items keep their marker. */
@@ -1880,13 +2031,13 @@ body {
     content: "\2022";
 }
 
-.occlusion-dialog { margin: auto; width: min(960px, 95vw); max-height: 94vh; overflow: auto; padding: 24px; border: none; border-radius: 12px; background: var(--background); color: var(--foreground); box-shadow: 0 12px 40px color-mix(in oklch, black 28%, transparent); }
-.occlusion-dialog::backdrop { background: color-mix(in oklch, black 55%, transparent); }
-.occlusion-dialog h2 { margin: 0; font-size: 1.1rem; font-weight: 600; }
-.occlusion-dialog > p { margin: 0.35rem 0 0.75rem; color: var(--muted-foreground); font-size: 0.85rem; }
+.occlusion-dialog {
+    max-width: min(60rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+}
 .occlusion-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.75rem; }
-.occlusion-frame { position: relative; width: fit-content; max-width: 100%; margin: auto; line-height: 0; touch-action: none; user-select: none; }
-.occlusion-frame img { display: block; max-width: 100%; max-height: 60vh; pointer-events: none; }
+.occlusion-frame { position: relative; width: fit-content; max-width: 100%; margin: auto; line-height: 0; user-select: none; }
+.occlusion-frame img { display: block; max-width: 100%; max-height: 60dvh; pointer-events: none; }
 .occlusion-frame svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .occlusion-mask { fill: var(--color-sky-500); fill-opacity: 0.6; stroke: white; stroke-width: 1.5px; cursor: move; }
 .occlusion-mask.is-selected { fill: var(--color-amber-500); fill-opacity: 0.7; }
@@ -1895,6 +2046,7 @@ body {
 .occlusion-target { fill: var(--color-amber-500); stroke: white; stroke-width: 1.5px; }
 .occlusion-answer { fill: none; stroke: var(--color-amber-500); stroke-width: 3px; }
 .occlusion-other { fill: var(--muted); stroke: var(--muted-foreground); stroke-width: 1px; cursor: pointer; }
+.occlusion-other:focus-visible { outline: none; stroke: var(--ring); stroke-width: 3px; }
 .occlusion-other:hover { fill: color-mix(in oklch, var(--muted) 85%, var(--foreground)); }
 .occlusion-other.is-peeked { fill: transparent; stroke-dasharray: 4 3; }
 /* The card a mask belongs to, as a tab in its top-left corner in the mask's
@@ -1902,7 +2054,7 @@ body {
 .occlusion-number { position: absolute; margin: 3px; padding: 0 5px; border-radius: 4px; background: var(--color-sky-700); color: white; font-size: 11px; font-weight: 600; line-height: 16px; pointer-events: none; }
 .occlusion-number.is-selected { background: var(--color-amber-800); }
 /* The selected mask's box, with the crop dialog's handles. */
-.occlusion-selection { position: absolute; cursor: move; outline: 1.5px dashed white; outline-offset: 2px; }
+.occlusion-selection { position: absolute; cursor: move; outline: 1.5px dashed white; outline-offset: 2px; box-shadow: 0 0 0 4px rgb(0 0 0 / 45%); }
 
 .tiptap .heading-number {
   color: var(--muted-foreground);
@@ -1945,6 +2097,11 @@ body {
     select.form-menu-select,
     select.form-menu-select::picker(select) {
         appearance: base-select;
+    }
+
+    /* The customizable select lines its value up at the top otherwise. */
+    select.form-menu-select {
+        align-items: center;
     }
 
     select.form-menu-select:focus-visible {
@@ -2079,6 +2236,13 @@ body {
 .tiptap .inline-math-widget.is-selected * {
     color: var(--foreground) !important;
 }
+/* Reading-mode separators already draw an arrow over their hidden colons. */
+@media (forced-colors: none) {
+    .tiptap .card-block:not(.card-block-active) .card-sep.text-range-selected {
+        color: transparent !important;
+    }
+}
+
 .tiptap .text-range-selected :is(mark, code, .inline-math-widget) {
     background-color: transparent;
 }
@@ -2162,6 +2326,7 @@ body {
   border-radius: 4px;
   cursor: pointer;
 }
+body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility: hidden; }
 .table-edge-column { width: 18px; }
 .table-edge-row { height: 18px; }
 .table-caret-toolbar {
@@ -2171,8 +2336,35 @@ body {
   flex-wrap: wrap;
   max-width: calc(100vw - 16px);
   gap: 2px;
-  padding: 4px;
+  padding: 2px 4px;
   border-radius: 8px;
+}
+.note-table-controls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.note-table-controls :is(.table-edge, .table-caret-toolbar) {
+  position: absolute;
+  pointer-events: auto;
+}
+.note-table-controls .table-edge-column {
+  left: var(--table-column-left);
+  top: var(--table-top);
+  width: var(--table-column-width);
+  overflow: hidden;
+  height: var(--table-height);
+}
+.note-table-controls .table-edge-row {
+  left: var(--table-left);
+  top: var(--table-row-top);
+  width: var(--table-width);
+}
+.note-table-controls .table-caret-toolbar {
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
 }
 .table-selection-toolbar {
   max-width: min(100%, calc(100vw - 1rem));
@@ -2211,11 +2403,7 @@ body {
   stroke: var(--control-accent);
 }
 
-/* Keep the previous revision visible while its replacement downloads. */
 .note-image-block[data-loading] { position: relative; min-height: 96px; }
-.note-image-block[data-loading] .note-image-host { opacity: 0.45; }
-.note-image-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; pointer-events: none; font-size: 14px; color: var(--foreground); }
-.note-image-loading > span { padding: 4px 8px; border-radius: 6px; background: var(--background); }
 /* Overlaid, so marking a drawing unsaved never shifts the text around it. */
 .note-image-unsaved { position: absolute; top: 8px; left: 8px; z-index: 1; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; pointer-events: none; color: var(--primary-foreground); background: var(--primary); box-shadow: var(--floating-shadow); }
 /* Pages have explicit dimensions; isolate their text layers during sidebar
@@ -2226,6 +2414,7 @@ body {
     content-visibility: auto;
 }
 .pdf-page .textLayer { user-select: text; }
+.pdf-viewer { --textglide-color: var(--primary); --textglide-opacity: 0.25; }
 
 
 /* The reader owns pinch scaling; one-finger PDF scrolling remains native. */
@@ -2318,7 +2507,7 @@ body {
     .pdf-viewer[data-pdf-ios]:not([data-pdf-ipad]) .pdf-reader-tools input[aria-label="Page number"], #pdf-toolbar[data-pdf-ios]:not([data-pdf-ipad]) input[aria-label="Page number"] {
         min-width: 44px;
         min-height: 44px;
-        padding: 0 4px 0 10px;
+        padding: 0 4px;
         border-radius: 999px;
         font-size: 16px;
         font-weight: 600;
@@ -2338,7 +2527,7 @@ body {
        round button, not a full-size target that dominates the menu. */
     .pdf-viewer .pdf-floating-menu {
         padding: 4px;
-        border-radius: 999px;
+        border-radius: 24px;
     }
     .pdf-viewer .pdf-floating-menu:has(> div + div) { border-radius: 22px; }
     .pdf-viewer .pdf-floating-menu > div:first-child button:not(.pdf-page button) {
@@ -2350,7 +2539,7 @@ body {
         gap: 6px;
     }
     .pdf-viewer .pdf-floating-menu > div:first-child button:not(.pdf-page button) svg { width: 17px; height: 17px; }
-    .pdf-viewer .pdf-floating-menu > div:first-child button[aria-label="Highlight colour"]:not(.pdf-page button) { padding-inline: 8px; min-width: 0; gap: 4px; }
+    .pdf-viewer .pdf-floating-menu > div:first-child button[aria-label="Highlight colour"]:not(.pdf-page button) { padding-inline: 8px; min-width: 45px; gap: 4px; }
     .pdf-viewer .pdf-floating-menu button[aria-label="Highlight colour"] > span { width: 12px; height: 12px; flex: none; box-shadow: 0 0 0 1.5px color-mix(in oklch, var(--foreground) 35%, transparent); }
     /* Colour swatches: 36px round targets around the drawn dot. */
     .pdf-viewer [aria-label="Highlight colours"] { gap: 2px; padding: 2px 0; }
@@ -2397,9 +2586,21 @@ body {
 [data-sonner-toast][data-styled="true"] [data-button] {
   max-width: 100%;
   height: auto;
-  min-height: 24px;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* Sonner's unlayered button styles otherwise override the app's Button utilities. */
+.toaster[data-sonner-toaster] [data-sonner-toast][data-styled="true"] button[data-button] {
+  background: revert-layer;
+  border: revert-layer;
+  border-radius: revert-layer;
+  box-shadow: revert-layer;
+  color: revert-layer;
+  display: revert-layer;
+  font-size: revert-layer;
+  padding-inline: revert-layer;
+  transition: revert-layer;
 }
 
 /* Reserve the opener's exact text width, like ordinary card separators. */
@@ -2431,9 +2632,17 @@ body {
 .card-group-question > .card-info::before { flex: none; }
 .card-group-hint { margin-left: 1em; color: var(--muted-foreground); font-size: 0.7em; user-select: none; }
 .card-group-placeholder { user-select: none; color: var(--muted-foreground); pointer-events: none; }
+/* Out of flow, so the line and the caret stay where they are. */
+.note-start-hint .tiptap[contenteditable="true"] > p:only-child:has(> br.ProseMirror-trailingBreak:only-child)::before {
+    content: "Type / for commands, or question :: answer for a flashcard";
+    float: left;
+    height: 0;
+    color: var(--muted-foreground);
+    pointer-events: none;
+}
 /* Match cloze answer lines, including rendered formulas, only on dot hover. */
 .card-group-answer-hover .card-group-answer-text,
-.card-group-answer-hover .card-group-answer-math .inline-math-widget,
+.card-group-answer-hover .card-group-answer-math.inline-math-widget,
 :is(.card-group-answer-hover.card-group-answer-formula, .card-group-answer-hover .card-group-answer-formula) .math-block-widget .katex-display {
     background-color: var(--cloze-bg);
     box-shadow: inset 0 -2px 0 0 var(--cloze);
@@ -2442,8 +2651,11 @@ body {
 /* Styled like a link (same colour and underline as .tiptap a), so it reads as
    something to click; the @ tells it apart from a web link. */
 .mention-chip { display: inline; }
-/* The button is an atomic inline, so the underline must be set on it. */
-.mention-chip button {
+/* A button is an atomic inline, so the underline must be set on it. The chat
+   uses inline text instead, so a long mention wraps like the words around it. */
+.mention-chip :is(button, [role="button"]) {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   cursor: pointer;
   font: inherit;
   text-align: inherit;
@@ -2452,7 +2664,12 @@ body {
   text-decoration-color: color-mix(in srgb, var(--link) 45%, transparent);
   text-underline-offset: 0.18em;
 }
-.mention-chip button:hover { text-decoration-color: var(--link); }
+.mention-chip :is(button:enabled, [role="button"]:not([aria-disabled])):hover { text-decoration-color: var(--link); }
+.mention-chip :is(button:disabled, [aria-disabled="true"]) {
+  color: var(--muted-foreground);
+  text-decoration: none;
+  cursor: default;
+}
 
 /* The worksheet and its reference each keep their own scroll position. */
 .app-scroll-container:has(.worksheet-beside[data-split]):not(.worksheet-beside-main, .worksheet-beside-content *) {
@@ -2561,6 +2778,7 @@ body {
 }
 
 .tiptap.table-resize-cursor, .tiptap.table-resize-cursor * { cursor: col-resize !important; }
+.tiptap.table-row-resize-cursor, .tiptap.table-row-resize-cursor * { cursor: row-resize !important; }
 .table-column-resize-handle {
   position: fixed;
   width: 2px;
@@ -2636,3 +2854,54 @@ body {
     --code-name: #9cc9f5;
     --code-comment: #a6b3be;
 }
+
+/* A recording's position: a small thumb that reads on light and dark. */
+.recording-position {
+  appearance: none;
+  height: 1rem;
+  background: transparent;
+}
+.recording-position::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(to right, var(--primary) var(--played), color-mix(in oklab, var(--foreground) 22%, transparent) var(--played));
+}
+.recording-position::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.recording-position:disabled { cursor: default; }
+.recording-position:disabled::-webkit-slider-thumb { visibility: hidden; }
+.recording-position:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+/* The agent's replies: document rhythm at the width of the side panel. */
+.agent-reply { overflow-wrap: break-word; line-height: 1.6; }
+.agent-reply > * + * { margin-top: calc(1em * var(--paragraph-spacing, 1)); }
+.agent-reply :is(h1, h2, h3, h4) { font-weight: 600; line-height: 1.35; }
+.agent-reply h1 { font-size: 1.25em; }
+.agent-reply h2 { font-size: 1.125em; }
+.agent-reply :is(h3, h4) { font-size: 1em; }
+.agent-reply > * + :is(h1, h2, h3, h4) { margin-top: calc(1.5em * var(--paragraph-spacing, 1)); }
+.agent-reply > :is(h1, h2, h3, h4) + * { margin-top: 0.4em; }
+.agent-reply :is(ul, ol) { padding-left: 1.25rem; }
+.agent-reply ul { list-style: disc; }
+/* Room for two digits, which the narrow panel would otherwise cut. */
+.agent-reply ol { padding-left: 1.75rem; }
+.agent-reply ol { list-style: decimal; }
+.agent-reply li + li, .agent-reply li > :is(ul, ol) { margin-top: calc(0.4em * var(--paragraph-spacing, 1)); }
+.agent-reply li::marker { color: var(--muted-foreground); }
+.agent-reply strong { font-weight: 600; }
+.agent-reply blockquote { padding-left: 0.75rem; color: var(--muted-foreground); }
+.agent-reply code { border-radius: 0.375rem; background: var(--muted); padding: 0.1em 0.3em; font-size: 0.9em; }
+.agent-reply pre { overflow-x: auto; border-radius: 0.75rem; background: var(--muted); padding: 0.75rem; line-height: 1.5; }
+.agent-reply pre code { background: none; padding: 0; }
+.agent-reply table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.agent-reply :is(th, td) { padding: 0.3rem 1rem 0.3rem 0; text-align: left; vertical-align: top; white-space: nowrap; }
+.agent-reply th { font-weight: 600; }
+.agent-reply tbody tr:nth-child(odd) { background: color-mix(in oklab, var(--muted) 60%, transparent); }
+.agent-reply :is(th, td):first-child { padding-left: 0.5rem; }
+.agent-reply .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.25rem 0; margin: 0; }
+.agent-reply hr { display: none; }

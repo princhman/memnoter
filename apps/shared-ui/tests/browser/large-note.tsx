@@ -36,7 +36,9 @@ const paint = () => new Promise<void>(resolve => requestAnimationFrame(() => set
 Object.assign(window, {
   prepareFolderImport,
   async openLargeNote(folder: ImportFolder) {
+    const closing = activeEditor ? performance.now() : null;
     mount?.unmount(); activeEditor?.destroy(); activeDoc?.destroy(); root.replaceChildren();
+    const teardown = closing === null ? null : performance.now() - closing;
     const plan = await prepareFolderImport(folder);
     // Reproduce import normalization, then reopening the saved Yjs snapshot.
     const scratch = new Y.Doc();
@@ -87,7 +89,7 @@ Object.assign(window, {
     }
     editor.view.updateState(editor.state.reconfigure({ plugins: editor.state.plugins }));
     let nodes = 0; editor.state.doc.descendants(() => { nodes++; });
-    const stats = { nodes, characters: editor.state.doc.textContent.length, opening };
+    const stats = { nodes, characters: editor.state.doc.textContent.length, opening, teardown };
     const positions: number[] = [];
     editor.state.doc.descendants((node, pos) => { if (node.type.name === "paragraph" && node.textContent.length > 20) positions.push(pos + 5); });
     Object.assign(window, { editor, timings, doc, paint, stats, positions, tocCommits,

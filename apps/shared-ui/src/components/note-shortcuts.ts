@@ -4,7 +4,8 @@ import { action, matchesShortcut } from "@/lib/shortcuts";
 import { isLinkEditorOpen } from "@/lib/link-editor";
 import { IS_APPLE } from "@/lib/platform";
 import { noteInsertShortcuts, type InsertCommandOptions } from "./insert-menu";
-import { alignTable, tableActions, tableAlignments } from "./table-bubble-actions";
+import { alignTable } from "@/lib/table-alignment";
+import { tableActions, tableAlignments } from "./table-bubble-actions";
 
 export function noteInsertCommands(editor: Editor, options: InsertCommandOptions) {
   return noteInsertShortcuts.map(item => ({
@@ -24,16 +25,16 @@ export function noteInsertCommands(editor: Editor, options: InsertCommandOptions
 export function noteShortcutPlugin(editor: Editor, options: InsertCommandOptions, suggestionKey: PluginKey) {
   const commands = [
     ...noteInsertCommands(editor, options),
-    { ...action("section.parent"), run: () => editor.commands.insertSection("parent") },
+    ...(options.sections === false ? [] : [{ ...action("section.parent"), run: () => editor.commands.insertSection("parent") },
     { ...action("section.headingAbove"), run: () => editor.can().insertHeadingAbove() &&
-      editor.chain().setTextSelection(editor.state.selection.head).insertHeadingAbove().run() },
-    ...(["list", "block"] as const).flatMap(kind => [
+      editor.chain().setTextSelection(editor.state.selection.head).insertHeadingAbove().run() }]),
+    ...(options.flashcards === false ? [] : [...(["list", "block"] as const).flatMap(kind => [
       { ...action(`card.insert.${kind}`), run: () => editor.commands.insertGroupCard(kind) },
       { ...action(`card.make.${kind}`), run: () => editor.commands.makeGroupCard(kind) },
       { ...action(`card.remove.${kind}`), run: () => editor.commands.removeGroupCard(kind) },
     ]),
     { ...action("card.joinClozes"), run: () => editor.commands.joinClozes() },
-    { ...action("card.makeNote"), run: () => editor.commands.makeClozeNote() },
+    { ...action("card.makeNote"), run: () => editor.commands.makeClozeNote() }]),
     ...[...tableActions.map(([, command]) => command), "toggleHeaderRow" as const].map(command => ({
       ...action(`table.${command}`),
       run: () => editor.isActive("table") && editor.can()[command]() && editor.commands[command](),

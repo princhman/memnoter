@@ -17,8 +17,10 @@ import { queryClient } from "@/lib/query-client";
 import { SavedImage, InlineImage } from "@/lib/editor-schema/images";
 import { usePdfQuoteRegions } from "@/lib/use-pdf-quote-regions";
 import { PdfQuoteRegions } from "@/components/pdf-quote-regions";
-import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
 import { saveQueue } from "@/lib/saves";
+
+const pendingPdfQuote = pdfQuoteStore("regions-module");
 
 const HeadingIdentity = Extension.create({ name: "headingIdentity", addGlobalAttributes: () => [{ types: ["heading"], attributes: { "data-toc-id": { default: null } } }] });
 

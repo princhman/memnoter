@@ -3,7 +3,6 @@ import * as Y from "yjs";
 export const pdfInkColor = (color: string) => color === "primary" ? "var(--primary)" : color;
 
 export type InkPoint = { x: number; y: number };
-export const INK_COLORS = ["primary", "#dc2626", "#16834b", "#2563eb"] as const;
 type MarkBase = { page: number; color: string };
 export type PdfCanvasMarkInput = MarkBase & (
   | { kind: "ink"; points: InkPoint[]; width: number }

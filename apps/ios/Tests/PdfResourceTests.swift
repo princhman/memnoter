@@ -21,6 +21,27 @@ import WebKit
 }
 
 final class PdfResourceTests: XCTestCase {
+    @MainActor func testDeletedFileFilterReturnsToAllModules() {
+        XCTAssertNil(FilesView.validFilter("deleted", moduleIDs: ["other"]))
+        XCTAssertNil(FilesView.validFilter("deleted", moduleIDs: []))
+        XCTAssertNil(FilesView.validFilter(nil, moduleIDs: ["other"]))
+        XCTAssertEqual(FilesView.validFilter("other", moduleIDs: ["other"]), "other")
+    }
+
+    func testLibraryUsesStoredDocumentKindWhenOpeningAndRenaming() {
+        for (kind, suffix, label) in [("docx", "docx", "Document"), ("pptx", "pptx", "Presentation"),
+                                      ("latex", "tex", "LaTeX"), ("latex", "zip", "LaTeX"), ("pdf", "pdf", "PDF"),
+                                      ("handwriting", "memink", "Handwriting")] {
+            let document = LibraryDocument(id: "id", moduleId: "", moduleName: "", name: "Original.\(suffix)",
+                                           kind: kind, size: 1, pageCount: nil, createdAt: 0, available: true)
+            XCTAssertEqual(document.displayName, "Original")
+            XCTAssertEqual(document.metadata, label)
+            XCTAssertEqual(document.renamed(" New "), "New.\(suffix)")
+            XCTAssertEqual(document.renamed("New.\(suffix.uppercased())"), "New.\(suffix)")
+            XCTAssertNil(document.renamed(".\(suffix)"))
+        }
+    }
+
     @MainActor func testStandaloneReaderDisplaysUnassignedPdf() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

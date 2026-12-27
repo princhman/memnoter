@@ -1,11 +1,12 @@
 import { Kbd } from "@/components/ui/kbd";
-import { menuItemClass, menuSurfaceClass } from "@/components/ui/surface";
+import { menuItemClass } from "@/components/ui/surface";
 import { action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { useModules } from "@/lib/modules";
 import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,11 +15,15 @@ import {
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMatchRoute, useNavigate } from "@tanstack/react-router";
 import { appStore, setModulePage } from "@/lib/store";
-import { capabilities, call as invoke } from "../lib/backend.ts";
+import { capabilities, isTauri, call as invoke } from "../lib/backend.ts";
 import { openDesktopWindow } from "@/lib/desktop-windows";
 import { IS_WINDOWS } from "@/lib/platform";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { FileText, Search, SquareChevronRight } from "lucide-react";
+import { AppWindow, ArrowLeft, ArrowUpRight, Download, FileText, Maximize, PanelLeft, Search, SquareChevronRight } from "lucide-react";
+import { MiddleTruncate } from "./middle-truncate";
+import { repeatsNoteLabel } from "./file-breadcrumb-parts";
+import { ToolButton } from "./ui/tool-button";
+import { useOpenModuleId } from "@/lib/open-module";
 import { headingNumbers } from "@/lib/heading-numbering";
 import { headingTitleHtml } from "@/components/table-of-contents";
 import type { Node as PMNode } from "@tiptap/pm/model";
@@ -36,6 +41,7 @@ import {
   useCommands,
   type Command,
 } from "@/lib/commands";
+import { exportCardsLabel, requestCardExport } from "@/lib/card-export";
 import { FIND_EVENT, requestApp } from "@/lib/app-events";
 import { requestFind } from "@/lib/find-request";
 import { getRecentModuleIds } from "@/lib/recent-modules";
@@ -86,12 +92,31 @@ function useDebounced<T>(value: T, delay: number) {
   return debounced;
 }
 
+const matchClass = "rounded-sm bg-primary/20 text-inherit dark:bg-primary/30";
+
+// Commands match word prefixes, including keywords that may not be in the title.
+function CommandTitle({ title, query }: { title: string; query: string }) {
+  if (!query) return title;
+  const words = query.toLowerCase().split(/\s+/).sort((a, b) => b.length - a.length);
+  return title.split(/([\p{L}\p{N}]+)/u).map((part, i) => {
+    const prefix = i % 2 ? words.find(word => part.toLowerCase().startsWith(word)) : undefined;
+    return prefix ? <Fragment key={i}><mark className={matchClass}>{part.slice(0, prefix.length)}</mark>{part.slice(prefix.length)}</Fragment> : part;
+  });
+}
+
+function SectionTitle({ title, query }: { title: string; query: string }) {
+  if (!query) return title;
+  const start = title.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
+  if (start < 0) return title;
+  return <>{title.slice(0, start)}<mark className={matchClass}>{title.slice(start, start + query.length)}</mark>{title.slice(start + query.length)}</>;
+}
+
 function Marked({ text }: { text: string }) {
   return splitMarked(text).map((segment, index) =>
     segment.marked ? (
       <mark
         key={index}
-        className="rounded-sm bg-primary/20 text-inherit dark:bg-primary/30"
+        className={matchClass}
       >
         {segment.text}
       </mark>
@@ -101,15 +126,14 @@ function Marked({ text }: { text: string }) {
   );
 }
 
-function useBuiltinCommands() {
+function useBuiltinCommands(cardScope?: string) {
   const { toggleSidebar } = useSidebar();
   const { activeEditor } = useActiveEditor();
   const hasEditor = !!activeEditor;
-  const matchModule = useMatchRoute()({ to: "/$moduleId" });
-  const currentModule = matchModule ? matchModule.moduleId : null;
+  const currentModule = useOpenModuleId();
 
   useCommand({
-    ...action("sidebar.toggle"),
+    ...action("sidebar.toggle"), icon: PanelLeft,
     run: toggleSidebar,
   });
 
@@ -127,7 +151,7 @@ function useBuiltinCommands() {
         toggling = false;
       }
     };
-    const unregister = registerCommand({ ...entry, keywords: ["fullscreen"], run });
+    const unregister = registerCommand({ ...entry, icon: Maximize, keywords: ["fullscreen"], run });
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (!matchesShortcut(event, entry.keys)) return;
       event.preventDefault();
@@ -143,22 +167,31 @@ function useBuiltinCommands() {
 
   useEffect(() => {
     if (!capabilities.windowControls) return;
-    return registerCommand({ ...action("window.new"), run: async () => { await openDesktopWindow(); } });
+    return registerCommand({ ...action("window.new"), icon: AppWindow, run: async () => { await openDesktopWindow(); } });
   }, []);
 
   useEffect(() => {
     if (!capabilities.windowControls || !currentModule) return;
     return registerCommand({
-      id: "window.openNote", title: "Open in new window",
+      id: "window.openNote", icon: ArrowUpRight, title: "Open in new window",
       run: async () => { await openDesktopWindow(currentModule); },
     });
   }, [currentModule]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    return registerCommand({
+      id: "cards.export", title: exportCardsLabel, icon: Download,
+      keywords: ["Anki", "CSV"],
+      run: () => requestCardExport({ moduleId: cardScope }),
+    });
+  }, [cardScope]);
 
   // Only offered while a note is open; the request would otherwise wait.
   useEffect(() => {
     if (!hasEditor) return;
     return registerCommand({
-      ...action("find.open"),
+      ...action("find.open"), icon: Search,
       keywords: ["search"],
       run: () => requestApp(FIND_EVENT),
     });
@@ -167,7 +200,8 @@ function useBuiltinCommands() {
 
 // Where a drilled-in palette is, in the window breadcrumb's shape:
 // Module / Notes › Section / Subsection, with … before longer paths.
-function PalettePath({ name, trail, titleHtml, inputRef, onModule, onHeading }: {
+function PalettePath({ name, trail, titleHtml, numbers, inputRef, onModule, onHeading }: {
+  numbers?: Map<number, string>;
   name: string;
   inputRef: React.RefObject<HTMLInputElement | null>;
   titleHtml?: Map<number, string>;
@@ -176,33 +210,34 @@ function PalettePath({ name, trail, titleHtml, inputRef, onModule, onHeading }: 
   onHeading: (pos: number) => void;
 }) {
   // The last two sections, as in the window breadcrumb; earlier ones open from "…".
-  const shown = trail.slice(-2);
+  const shown = trail.length === 1 && !numbers?.has(trail[0].pos) && repeatsNoteLabel(trail[0].title, name)
+    ? [] : trail.slice(-2);
   const hidden = trail.slice(0, -2);
   // Long titles shorten with an ellipsis; the current one keeps the most room.
-  const crumb = (title: string, run: (() => void) | null, html?: string) => {
-    const content = html ? <span dangerouslySetInnerHTML={{ __html: html }} /> : title;
+  const crumb = (title: string, run: (() => void) | null, html?: string, number?: string) => {
+    const content = <>{number && `${number}\u00a0`}{html ? <span dangerouslySetInnerHTML={{ __html: html }} /> : title}</>;
     return run
       ? <BreadcrumbLink title={title} className="block min-w-0 truncate" render={<button type="button" onMouseDown={event => event.preventDefault()} onClick={run} />}>{content}</BreadcrumbLink>
       : <BreadcrumbPage title={title} className="block min-w-0 truncate">{content}</BreadcrumbPage>;
   };
-  return <Breadcrumb className="mr-auto min-w-0 flex-1 overflow-hidden text-xs">
+  return <Breadcrumb className="mr-auto min-w-0 basis-full overflow-hidden text-xs sm:flex-1">
     <BreadcrumbList className="flex-nowrap gap-1.5 text-xs whitespace-nowrap sm:gap-1.5 [&>[data-slot=breadcrumb-separator]]:shrink-0">
-      <BreadcrumbItem className="max-w-[8rem] min-w-0 shrink-0 overflow-hidden">{crumb(name, trail.length ? onModule : null)}</BreadcrumbItem>
+      <BreadcrumbItem className="min-w-0 overflow-hidden">{crumb(name, trail.length ? onModule : null)}</BreadcrumbItem>
       <BreadcrumbSeparator>/</BreadcrumbSeparator>
       <BreadcrumbItem className="shrink-0">Notes</BreadcrumbItem>
-      {hidden.length > 0 && <><BreadcrumbSeparator /><BreadcrumbItem className="shrink-0">
+      {hidden.length > 0 && <><BreadcrumbSeparator>›</BreadcrumbSeparator><BreadcrumbItem className="shrink-0">
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Show parent sections" />}><BreadcrumbEllipsis className="size-4" /></DropdownMenuTrigger>
           <DropdownMenuContent align="start" side="top" finalFocus={inputRef}>
             {hidden.map(heading => <DropdownMenuItem key={heading.pos} onClick={() => onHeading(heading.pos)}>
-              <span className="min-w-0 truncate">{titleHtml?.has(heading.pos) ? <span dangerouslySetInnerHTML={{ __html: titleHtml.get(heading.pos)! }} /> : heading.title}</span>
+              <span className="min-w-0 truncate">{numbers?.get(heading.pos) && `${numbers.get(heading.pos)}\u00a0`}{titleHtml?.has(heading.pos) ? <span dangerouslySetInnerHTML={{ __html: titleHtml.get(heading.pos)! }} /> : heading.title}</span>
             </DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>
       </BreadcrumbItem></>}
       {shown.map((heading, index) => <Fragment key={heading.pos}>
-        {index === 0 && hidden.length === 0 ? <BreadcrumbSeparator /> : <BreadcrumbSeparator>/</BreadcrumbSeparator>}
-        <BreadcrumbItem className={cn("min-w-0 overflow-hidden", index === shown.length - 1 ? "flex-[0_1_auto]" : "flex-[0_2_auto]")}>{crumb(heading.title, index === shown.length - 1 ? null : () => onHeading(heading.pos), titleHtml?.get(heading.pos))}</BreadcrumbItem>
+        {index === 0 && hidden.length === 0 ? <BreadcrumbSeparator>›</BreadcrumbSeparator> : <BreadcrumbSeparator>/</BreadcrumbSeparator>}
+        <BreadcrumbItem className={cn("min-w-0 overflow-hidden", index === shown.length - 1 ? "flex-[0_1_auto]" : "flex-[0_2_auto]")}>{crumb(heading.title, index === shown.length - 1 ? null : () => onHeading(heading.pos), titleHtml?.get(heading.pos), numbers?.get(heading.pos))}</BreadcrumbItem>
       </Fragment>)}
     </BreadcrumbList>
   </Breadcrumb>;
@@ -238,12 +273,12 @@ const outlineQuery = (moduleId: string) => ({
   },
 });
 
-export function CommandPalette() {
+export function CommandPalette({ cardScope }: { cardScope?: string }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [actionIndex, setActionIndex] = useState(0);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
   const openRef = useRef(false);
   openRef.current = open;
   const [scope, setScope] = useState<{ moduleId: string; name: string; parent: number | null; moduleQuery: string } | null>(null);
@@ -272,7 +307,7 @@ export function CommandPalette() {
   const commands = useCommands();
   const listId = useId();
 
-  useBuiltinCommands();
+  useBuiltinCommands(cardScope);
 
   // Captured on window, so the editor's own key handling never sees it.
   useEffect(() => {
@@ -285,7 +320,7 @@ export function CommandPalette() {
       if (!isWriteAdmitted() || isRestoring()) return;
       // Inside the palette, the same keys open its actions, like Raycast;
       // Escape closes the palette.
-      if (openRef.current) { setActionsOpen(value => !value); setActionIndex(0); return; }
+      if (openRef.current) { actionsTrigger.current?.click(); return; }
       restoreFocus.current = true;
       setOpen(true);
     };
@@ -389,8 +424,10 @@ export function CommandPalette() {
   const itemsKey = items.map((item) => item.key).join("\n");
   const active = items[Math.min(activeIndex, items.length - 1)];
 
+  const staleNote = !!trimmed && (trimmed !== debouncedQuery || search.isPlaceholderData);
+
   // What the highlighted row can do; the first is the footer's main action.
-  const actions: { label: string; keys: string; run: () => void }[] = !active ? [] : [
+  const actions: { label: string; keys: string; run: () => void }[] = !active || (active.kind === "note" && staleNote) ? [] : [
     { label: active.kind === "command" ? "Run command" : active.kind === "note" ? "Open note" : "Open section", keys: "Enter", run: () => activate(active) },
     ...(active.kind === "note" || (active.kind === "heading" && active.hasChildren) ? [{ label: "Browse sections", keys: "Mod-Enter", run: () => drill(active) }] : []),
     ...(active.kind === "note" && capabilities.windowControls ? [{
@@ -404,7 +441,7 @@ export function CommandPalette() {
   ];
   const runAction = (index: number) => { const chosen = actions[index]; setActionsOpen(false); chosen?.run(); };
   useEffect(() => { if (!open) setActionsOpen(false); }, [open]);
-  useEffect(() => setActionsOpen(false), [active?.key]);
+  useEffect(() => setActionsOpen(false), [active?.key, staleNote]);
 
   // Read the highlighted module's sections ahead of a drill-in, after a short
   // pause so arrowing through the list doesn't load every note.
@@ -417,12 +454,23 @@ export function CommandPalette() {
 
   useEffect(() => setActiveIndex(0), [itemsKey]);
 
-  useEffect(() => {
-    if (!active) return;
-    document
-      .getElementById(`${listId}-${active.key}`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [active, listId]);
+  useLayoutEffect(() => {
+    if (!open || !active) return;
+    const option = document.getElementById(`${listId}-${active.key}`);
+    option?.scrollIntoView({ block: "nearest" });
+    // A match at the end of a long name can otherwise sit behind the ellipsis.
+    const title = option?.querySelector<HTMLElement>("[data-result-title]");
+    if (!title) return;
+    const match = title.querySelector("mark");
+    if (match && title.scrollWidth > title.clientWidth) {
+      const bounds = title.getBoundingClientRect();
+      const hit = match.getBoundingClientRect();
+      if (hit.right > bounds.right || hit.left < bounds.left) {
+        title.scrollLeft += hit.left - bounds.left - Math.max(0, (bounds.width - hit.width) / 2);
+      }
+    }
+    return () => { title.scrollLeft = 0; };
+  }, [active, listId, open, trimmed]);
 
   const handleOpenChange = (next: boolean) => {
     if (next) restoreFocus.current = true;
@@ -437,7 +485,7 @@ export function CommandPalette() {
 
   const drill = (item: Item) => {
     if (item.kind === "note") {
-      if (trimmed && (trimmed !== debouncedQuery || search.isPlaceholderData)) return;
+      if (staleNote) return;
       setScope({ moduleId: item.moduleId, name: item.name, parent: null, moduleQuery: query });
     } else if (item.kind === "heading" && item.hasChildren) {
       setScope(current => current && { ...current, parent: item.heading.pos });
@@ -447,7 +495,10 @@ export function CommandPalette() {
   };
   const back = () => {
     if (!scope) return;
-    if (parent) setScope({ ...scope, parent: parent.ancestors[parent.ancestors.length - 1]?.pos ?? null });
+    if (parent) {
+      setQuery("");
+      setScope({ ...scope, parent: parent.ancestors[parent.ancestors.length - 1]?.pos ?? null });
+    }
     else { setQuery(scope.moduleQuery); setScope(null); }
     setActiveIndex(0);
   };
@@ -478,7 +529,7 @@ export function CommandPalette() {
     }
 
     // Results still on screen from the previous query are not this query's.
-    if (trimmed && (trimmed !== debouncedQuery || search.isPlaceholderData)) return;
+    if (staleNote) return;
 
     const terms = trimmed ? findTermsFor(trimmed, item.snippet ?? "") : [];
     const isOpenNote = showingNote(item.moduleId);
@@ -491,24 +542,22 @@ export function CommandPalette() {
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (actionsOpen) {
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        setActionIndex(index => (index + step + actions.length) % Math.max(1, actions.length));
-        return;
-      }
-      if (event.key === "Enter") { event.preventDefault(); runAction(actionIndex); return; }
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setActionsOpen(false); return; }
-      setActionsOpen(false);
-    }
+    const input = event.currentTarget;
+    const atEnd = input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
     const count = items.length;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!count) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setActiveIndex((index) => (Math.min(index, count - 1) + step + count) % count);
-    } else if (event.key === "ArrowRight" || matchesShortcut(event.nativeEvent, "Mod-Enter")) {
+      setActiveIndex((index) => {
+        let next = Math.min(index, count - 1);
+        for (let i = 0; i < count; i++) {
+          next = (next + step + count) % count;
+          if (!staleNote || items[next].kind !== "note") return next;
+        }
+        return index;
+      });
+    } else if ((atEnd && matchesShortcut(event.nativeEvent, "ArrowRight")) || matchesShortcut(event.nativeEvent, "Mod-Enter")) {
       event.preventDefault();
       if (active) drill(active);
     } else if (scope && !query && (event.key === "ArrowLeft" || event.key === "Backspace")) {
@@ -523,6 +572,9 @@ export function CommandPalette() {
   const optionId = (item: Item) => `${listId}-${item.key}`;
   const isSearching = !scope && trimmed !== "" && (trimmed !== debouncedQuery || search.isFetching);
 
+  const searchFailed = !scope && !!trimmed && !isSearching && search.isError;
+  const outlineFailed = scope && !live && storedOutline.isError && !storedOutline.isFetching;
+
   return (
     <Dialog
       open={open}
@@ -536,22 +588,24 @@ export function CommandPalette() {
       }}
     >
       <DialogContent
-        showCloseButton={false}
         initialFocus={inputRef}
         finalFocus={() => restoreFocus.current}
-        className={instantClose ? "top-[18vh] translate-y-0 gap-0 overflow-hidden p-0 shadow-2xl ring-0 sm:max-w-2xl data-open:zoom-in-100 data-closed:animate-none" : "top-[18vh] translate-y-0 gap-0 overflow-hidden p-0 shadow-2xl ring-0 sm:max-w-2xl data-open:zoom-in-100"}
+        className={cn("top-[18dvh] flex max-h-[80dvh] translate-y-0 flex-col gap-0 overflow-hidden p-0 shadow-2xl ring-0 sm:max-w-2xl data-open:zoom-in-100", instantClose && "data-closed:animate-none")}
       >
         <DialogTitle className="sr-only">Search modules and commands</DialogTitle>
-        <div className="flex items-center gap-2 border-b border-border px-3">
-          <Search className="size-4 shrink-0 text-muted-foreground" />
+        <div className="flex shrink-0 items-center gap-2 border-b border-border pl-3 pr-11">
+          {scope ? <ToolButton label={parent ? "Back to parent section" : "Back to modules"} className="-ml-1.5"
+            onMouseDown={event => event.preventDefault()} onClick={() => { back(); inputRef.current?.focus(); }}>
+            <ArrowLeft />
+          </ToolButton> : <Search className="size-4 shrink-0 text-muted-foreground" />}
           <input
             ref={inputRef}
             role="combobox"
             aria-expanded={items.length > 0}
             aria-controls={listId}
             aria-autocomplete="list"
-            aria-activedescendant={active ? optionId(active) : undefined}
-            aria-label="Search modules and commands"
+            aria-activedescendant={active && !actionsOpen && actions.length > 0 ? optionId(active) : undefined}
+            aria-label={scope ? "Find a section" : "Search modules and commands"}
             className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             placeholder={scope ? "Find a section" : "Search modules and commands"}
             value={query}
@@ -563,11 +617,16 @@ export function CommandPalette() {
             onKeyDown={handleKeyDown}
           />
         </div>
+        {(searchFailed || outlineFailed) && <div className="flex items-center gap-2 px-3 py-1 text-sm">
+          <span role="alert">{outlineFailed ? "Could not load headings." : "Could not search notes."}</span>
+          <Button variant="ghost" size="sm" onClick={() => { inputRef.current?.focus(); void (outlineFailed ? storedOutline : search).refetch(); }}>Retry</Button>
+        </div>}
         <div
           id={listId}
           role="listbox"
           aria-label="Results"
-          className="max-h-[min(24rem,60vh)] overflow-y-auto p-1"
+          aria-busy={isSearching || (!!scope && !live && storedOutline.isFetching)}
+          className="min-h-0 max-h-[min(24rem,60dvh)] overflow-y-auto p-1"
         >
           {groups.map((group) => (
             <div
@@ -579,24 +638,25 @@ export function CommandPalette() {
               <div
                 id={`${listId}-${group.id}`}
                 role="presentation"
-                className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground"
+                className={group.id === "headings" ? "sr-only" : "px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground"}
               >
-                {group.id === "headings" && parent && titleHtml?.has(parent.pos)
-                  ? <span dangerouslySetInnerHTML={{ __html: titleHtml.get(parent.pos)! }} /> : group.label}
+                {group.id === "notes" && staleNote ? "Searching…" : group.label}
               </div>
               {group.items.map((item) => (
                 <div
                   key={item.key}
                   id={optionId(item)}
                   role="option"
-                  aria-selected={item === active}
+                  aria-selected={item === active && !(item.kind === "note" && staleNote)}
+                  aria-disabled={item.kind === "note" && staleNote ? true : undefined}
                   className={cn(
-                    item.kind === "command" ? menuItemClass : "flex items-start gap-2 rounded-md px-2 py-1.5 text-sm",
-                    "cursor-default aria-selected:bg-accent aria-selected:text-accent-foreground",
+                    menuItemClass, item.kind !== "command" && "items-start",
+                    "cursor-default aria-disabled:cursor-progress aria-selected:bg-accent aria-selected:text-accent-foreground",
                   )}
                   // Keep focus, and so typing, in the input.
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseMove={() => {
+                    if (item.kind === "note" && staleNote) return;
                     if (item !== active) setActiveIndex(items.indexOf(item));
                   }}
                   onClick={() => activate(item)}
@@ -605,30 +665,36 @@ export function CommandPalette() {
                     <>
                       <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate">
+                        <div data-result-title className="truncate" title={item.name}>
                           <Marked text={item.nameMarked ?? item.name} />
                         </div>
                         {item.snippet && (
-                          <div className="line-clamp-2 text-xs text-muted-foreground">
+                          <div className="line-clamp-2 text-xs whitespace-normal wrap-anywhere text-muted-foreground">
                             <Marked text={item.snippet} />
                           </div>
                         )}
                       </div>
-                      {item === active && <Kbd>{formatKeys("Mod-Enter")}</Kbd>}
+                      <Kbd className={item === active && !staleNote ? undefined : "invisible"}>{formatKeys("Mod-Enter")}</Kbd>
                     </>
                   ) : item.kind === "heading" ? (
                     <>
                       {headingNumberMap?.get(item.heading.pos) && <span className="shrink-0 tabular-nums text-muted-foreground">{headingNumberMap.get(item.heading.pos)}</span>}
-                      <span className="min-w-0 flex-1 truncate">{titleHtml?.has(item.heading.pos) ? <span dangerouslySetInnerHTML={{ __html: titleHtml.get(item.heading.pos)! }} /> : item.heading.title}
-                        {trimmed && item.heading.ancestors.length > 0 && <span className="block truncate text-xs text-muted-foreground">{item.heading.ancestors.map(heading => heading.title).join(" › ")}</span>}
+                      <span className="min-w-0 flex-1">
+                        <span data-result-title className="block truncate [&_.katex]:text-[1em]" title={item.heading.title}>
+                          {titleHtml?.has(item.heading.pos) ? <span dangerouslySetInnerHTML={{ __html: titleHtml.get(item.heading.pos)! }} /> : <SectionTitle title={item.heading.title} query={trimmed} />}
+                        </span>
+                        {trimmed && item.heading.ancestors.length > 0 && <span className="block text-xs text-muted-foreground"><MiddleTruncate text={item.heading.ancestors.map(heading => {
+                          const number = headingNumberMap?.get(heading.pos);
+                          return number ? `${number} ${heading.title}` : heading.title;
+                        }).join(" / ")} /></span>}
                       </span>
-                      {item.hasChildren && item === active && <Kbd>{formatKeys("Mod-Enter")}</Kbd>}
+                      {item.hasChildren && <Kbd className={item === active ? undefined : "invisible"}>{formatKeys("Mod-Enter")}</Kbd>}
                     </>
                   ) : (
                     <>
                       {item.command.icon ? <item.command.icon /> : <SquareChevronRight />}
-                      <span className="min-w-0 flex-1 truncate">
-                        {item.command.title}
+                      <span data-result-title className="min-w-0 flex-1 truncate" title={item.command.title}>
+                        <CommandTitle title={item.command.title} query={trimmed} />
                       </span>
                       {item.command.shortcut && (
                         <Kbd>
@@ -641,35 +707,35 @@ export function CommandPalette() {
               ))}
             </div>
           ))}
-          {items.length === 0 && (
+          {items.length === 0 && !searchFailed && !outlineFailed && (
             <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-              {scope && storedOutline.isError ? "Could not load headings" : scope && storedOutline.isFetching ? "Loading headings…" : isSearching ? "Searching…" : trimmed ? "No matches" : scope ? "No headings" : "No modules yet"}
+              {scope && !live && storedOutline.isFetching ? "Loading headings…" : isSearching ? "Searching…" : trimmed ? "No matches" : scope ? "No headings" : "No modules yet"}
             </div>
           )}
         </div>
-        <div className="relative flex items-center gap-3 px-3 py-1.5 text-xs text-muted-foreground">
-          {scope ? <PalettePath name={scope.name} trail={parent ? [...parent.ancestors, parent] : []} titleHtml={titleHtml} inputRef={inputRef}
+        <div className="relative flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-muted-foreground">
+          {scope ? <PalettePath name={scope.name} numbers={headingNumberMap} trail={parent ? [...parent.ancestors, parent] : []} titleHtml={titleHtml} inputRef={inputRef}
             onModule={() => { setScope({ ...scope, parent: null }); setQuery(""); setActiveIndex(0); }}
             onHeading={pos => { setScope({ ...scope, parent: pos }); setQuery(""); setActiveIndex(0); }} />
-            : <span className="mr-auto">Modules and commands</span>}
+            : null}
           {actions[0] && <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => runAction(0)}
-            className="flex shrink-0 items-center gap-2 rounded-md px-1.5 py-1 whitespace-nowrap text-foreground hover:bg-accent">
+            className="flex shrink-0 items-center gap-2 rounded-md px-1.5 py-1 whitespace-nowrap text-foreground hover:bg-accent focus-visible:outline-hidden focus-visible:inset-ring-2 focus-visible:inset-ring-ring">
             {actions[0].label.split(" ")[0]} <Kbd>{formatKeys(actions[0].keys)}</Kbd>
           </button>}
-          <button type="button" aria-expanded={actionsOpen} onMouseDown={event => event.preventDefault()} onClick={() => { setActionsOpen(value => !value); setActionIndex(0); }}
-            className="flex shrink-0 items-center gap-2 rounded-md px-1.5 py-1 whitespace-nowrap hover:bg-accent aria-expanded:bg-accent">
-            Actions <Kbd>{formatKeys(action("palette.open").keys)}</Kbd>
-          </button>
-          {actionsOpen && actions.length > 0 && <div role="menu" aria-label="Actions" className={cn(menuSurfaceClass, "absolute right-2 bottom-full mb-1 max-w-[calc(100%-1rem)]")}>
-            {actions.map((item, index) => <div key={item.label} role="menuitem" aria-selected={index === actionIndex}
-              onMouseDown={event => event.preventDefault()} onMouseMove={() => setActionIndex(index)} onClick={() => runAction(index)}
-              className={cn(menuItemClass, "cursor-default aria-selected:bg-accent aria-selected:text-accent-foreground")}>
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>{item.keys && <Kbd>{formatKeys(item.keys)}</Kbd>}
-            </div>)}
-          </div>}
+          <DropdownMenu open={actionsOpen && actions.length > 0} onOpenChange={setActionsOpen}>
+            <DropdownMenuTrigger ref={actionsTrigger} disabled={!actions.length}
+              className="flex shrink-0 items-center gap-2 rounded-md px-1.5 py-1 whitespace-nowrap hover:bg-accent aria-expanded:bg-accent focus-visible:outline-hidden focus-visible:inset-ring-2 focus-visible:inset-ring-ring disabled:opacity-50">
+              Actions <Kbd>{formatKeys(action("palette.open").keys)}</Kbd>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="end" aria-label="Actions" finalFocus={inputRef}>
+              {actions.map((item, index) => <DropdownMenuItem key={item.label} onClick={() => runAction(index)}>
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>{item.keys && <Kbd>{formatKeys(item.keys)}</Kbd>}
+              </DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         <div aria-live="polite" className="sr-only">
-          {open && !isSearching && trimmed
+          {open && !isSearching && !searchFailed && !outlineFailed && trimmed
             ? `${items.length} ${items.length === 1 ? "result" : "results"}`
             : ""}
         </div>

@@ -229,11 +229,14 @@ test("a drawing keeps its previous preview and shows progress until the replacem
   let browser;
   try {
     await server.listen(); browser = await webkit.launch();
-    const page = await browser.newPage();
+    const page = await browser.newPage({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
     await page.addInitScript(() => {
+      // Exercise the portable preview without the Mac recoloring path.
+      Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
       window.installTestBridge({ tauri: { invoke: (command, args) => {
         if (command === "resolve_card_image") {
           if (args.fileId === "missing-file") return Promise.reject(new Error("Not downloaded"));
+          if (args.fileId === "preview-first") return new Promise(resolve => { window.releaseFirst = resolve; });
           if (args.fileId === "preview-broken") return Promise.resolve("data:image/png;base64,invalid");
           if (args.fileId.startsWith("preview-next")) return new Promise(resolve => { window.releasePreview = resolve; });
           return Promise.resolve(window.firstPreview);
@@ -252,7 +255,12 @@ test("a drawing keeps its previous preview and shows progress until the replacem
     });
     // The outgoing crossfade copy can coexist with the live preview briefly.
     const preview = page.locator(".note-image-host img").first();
+    await page.waitForFunction(() => typeof window.releaseFirst === "function");
+    await page.getByRole("status").waitFor();
+    await page.evaluate(() => window.releaseFirst(window.firstPreview));
     await page.waitForFunction(() => document.querySelector(".note-image-host img")?.naturalWidth > 0);
+    // naturalWidth can be set before the load handler records the first revision.
+    await page.getByRole("status").waitFor({ state: "hidden" });
     await page.evaluate(() => { editor.commands.setNodeSelection(0); editor.commands.updateAttributes("image", { fileId: "preview-next", drawing: { version: 1, sourceId: "source-next", previewId: "preview-next" } }); });
     await page.getByRole("status").waitFor();
     assert.equal(await preview.getAttribute("src"), sources[0]);

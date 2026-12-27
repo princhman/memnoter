@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "lucide-react";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
@@ -21,14 +21,27 @@ export function PresentationLinkEditor({ editor }: { editor: PptxEditorInstance 
   const [state, setState] = useState<{ x: number; y: number; edit: boolean } | null>(null);
   useEffect(() => {
     const root = anchor.current?.closest(".presentation-editor"); if (!root) return;
-    const open = (event?: Event) => { if (event instanceof CustomEvent && event.detail !== editor) return; const bounds = root.getBoundingClientRect(); setState({ x: Math.min(bounds.left + 24, window.innerWidth - 340), y: bounds.top + 76, edit: true }); };
+    const open = (event?: Event) => { if (event instanceof CustomEvent && event.detail !== editor) return; const bounds = root.getBoundingClientRect(); setState({ x: bounds.left + 24, y: bounds.top + 76, edit: true }); };
     const click = (event: Event) => {
       if (!(event instanceof PointerEvent) || !(event.target instanceof Element) || !event.target.closest(".presentation-canvas")) return;
-      requestAnimationFrame(() => { if (editor.snapshot().format?.link) setState({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 340)), y: Math.min(event.clientY + 16, window.innerHeight - 60), edit: false }); else setState(null); });
+      requestAnimationFrame(() => { if (editor.snapshot().format?.link) setState({ x: event.clientX, y: event.clientY + 16, edit: false }); else setState(null); });
     };
     window.addEventListener("presentation-link", open); root.addEventListener("pointerup", click);
     return () => { window.removeEventListener("presentation-link", open); root.removeEventListener("pointerup", click); };
   }, [editor]);
+  useLayoutEffect(() => {
+    const panel = popup.current;
+    if (!panel || !state) return;
+    const place = () => {
+      panel.style.left = `${Math.max(8, Math.min(state.x, window.innerWidth - panel.offsetWidth - 8))}px`;
+      panel.style.top = `${Math.max(8, Math.min(state.y, window.innerHeight - panel.offsetHeight - 8))}px`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(panel);
+    window.addEventListener("resize", place);
+    return () => { observer.disconnect(); window.removeEventListener("resize", place); };
+  }, [state]);
   useEffect(() => {
     if (!state) return;
     const outside = (event: PointerEvent) => { if (event.target instanceof Node && !popup.current?.contains(event.target)) setState(null); };
@@ -40,7 +53,7 @@ export function PresentationLinkEditor({ editor }: { editor: PptxEditorInstance 
   }, [editor, state]);
   const close = () => { setState(null); editor.focus(); };
   const remove = () => { editor.exec({ type: "setLink", url: null }); close(); };
-  return <><span ref={anchor} hidden />{state && createPortal(<div ref={popup} className={`${surfaceClass} fixed z-50 max-w-[calc(100vw-16px)] p-1`} style={{ left: Math.max(8, state.x), top: state.y }} onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") close(); }}>{state.edit ? <LinkField initial={editor.snapshot().format?.link ?? ""} canRemove={!!editor.snapshot().format?.link} onRemove={remove} onCancel={close} onLeave={close} onApply={input => { if (editor.exec({ type: "setLink", url: normalizeHref(input) }).ok) close(); }} /> : <LinkPreview onOpen={href => openPresentationLink(href, target => {
+  return <><span ref={anchor} hidden />{state && createPortal(<div ref={popup} className={`${surfaceClass} fixed z-50 w-max max-w-[calc(100vw-16px)] p-1`} onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") close(); }}>{state.edit ? <LinkField initial={editor.snapshot().format?.link ?? ""} canRemove={!!editor.snapshot().format?.link} onRemove={remove} onCancel={close} onLeave={close} onApply={input => { if (editor.exec({ type: "setLink", url: normalizeHref(input) }).ok) close(); }} /> : <LinkPreview onOpen={href => openPresentationLink(href, target => {
     const snapshot = editor.snapshot();
     const numbered = /^#slide-(\d+)$/.exec(target);
     const index = numbered ? Number(numbered[1]) - 1 : target === "#first-slide" ? 0 : target === "#last-slide" ? snapshot.slides.length - 1 : snapshot.currentSlide + (target === "#next-slide" ? 1 : -1);

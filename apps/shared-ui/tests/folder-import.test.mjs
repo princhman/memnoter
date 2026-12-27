@@ -56,6 +56,7 @@ test("formatting removes navigation and unsupported embeds while retaining code 
   assert.equal(all(plan.document, "text").filter(n => n.marks?.some(m => m.type === "link")).length, 0);
   const kept = await prepareFolderImport(folder, () => {}, { keepFrontMatter: true, removeNoteLinks: false, removeUnsupportedEmbeds: false });
   assert.equal(all(kept.document, "codeBlock")[0].content[0].text, "owner: Me");
+  assert.ok(all(kept.document, "text").some(n => n.text === "Vault" && n.marks?.some(m => m.attrs?.href === "Vault.md")));
   assert.ok(all(kept.document, "text").some(n => n.text.includes("[embed: slides.pdf#page=52]")));
   assert.ok(all(kept.document, "text").some(n => n.marks?.some(m => m.type === "link")));
 });

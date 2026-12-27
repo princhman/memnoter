@@ -13,7 +13,12 @@ test('failed answer isolation, explicit conflict recovery, and lifecycle drainin
   const page = await browser.newPage(); t.after(() => page.close());
   await page.addInitScript(() => {
     window.saved = [];
+    window.batches = [];
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command === 'worksheet_answer_documents_load') {
+        window.batches.push(args.leafPartIds);
+        return args.leafPartIds.map(id => ({ document: [0, 0], expected: id, plainText: null }));
+      }
       if (command === 'worksheet_answer_document_load') return { document: [0, 0], expected: 'fresh', plainText: null };
       if (command === 'worksheet_answer_document_save') {
         window.saved.push(args);
@@ -40,6 +45,12 @@ test('failed answer isolation, explicit conflict recovery, and lifecycle drainin
     function Owner() { answers = useWorksheetAnswers('m', 'a'); legacy = useWorksheetAnswers('m', 'legacy'); React.useEffect(() => { ready = true; }, []); return null; }
     const root = createRoot(document.body.appendChild(document.createElement('div')));
     await act(async () => { root.render(React.createElement(Owner)); });
+    const loaded = await act(async () => {
+      const first = await Promise.all(['b', 'a', 'b'].map(id => answers.loadDocument('r', id)));
+      await answers.loadDocument('r', 'b');
+      return first.map(answer => answer.expected);
+    });
+    const batches = window.batches.slice();
     await act(async () => {
       answers.setDocument('r', 'bad', [0, 0], 'stale', 'bad', true);
       answers.setDocument('r', 'good', [0, 0], 'base', 'good', true);
@@ -80,9 +91,9 @@ test('failed answer isolation, explicit conflict recovery, and lifecycle drainin
     while (!document.querySelector('.tiptap')) await new Promise(resolve => setTimeout(resolve, 10));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
     await act(async () => { root.unmount(); });
-    return { isolated, strictBlocked, legacyRecovery, retainedBeforeConfirmation, openedEmptyWrites, rebased: window.saved.some(x => x.leafPartId === 'bad' && x.expected === 'fresh'), durableAtExit };
+    return { loaded, batches, isolated, strictBlocked, legacyRecovery, retainedBeforeConfirmation, openedEmptyWrites, rebased: window.saved.some(x => x.leafPartId === 'bad' && x.expected === 'fresh'), durableAtExit };
   }, server.config.cacheDir);
-  assert.deepEqual(result, { isolated: true, strictBlocked: true, legacyRecovery: true, retainedBeforeConfirmation: true, openedEmptyWrites: 0, rebased: true, durableAtExit: true });
+  assert.deepEqual(result, { loaded: ['b', 'a', 'b'], batches: [['b', 'a'], ['b']], isolated: true, strictBlocked: true, legacyRecovery: true, retainedBeforeConfirmation: true, openedEmptyWrites: 0, rebased: true, durableAtExit: true });
 });
 
 test('Linux worksheet drawing publishes editable assets only after durable answer acknowledgement and reopens', async t => {
@@ -209,6 +220,7 @@ test('remote sync refreshes an open worksheet and keeps conflicting local typing
     localStorage.setItem('worksheet-open:sync-test', 'a');
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command === 'question_bank_get' && args.moduleId === 'sync-test') return window.bank;
+      if (command === 'worksheet_answer_documents_load') return args.leafPartIds.map(() => window.savedAnswer);
       if (command === 'worksheet_answer_document_load') return window.savedAnswer;
       if (command === 'worksheet_answer_document_save') {
         window.lastExpected = args.expected;
@@ -339,4 +351,47 @@ test('remote sync refreshes an open worksheet and keeps conflicting local typing
   await page.getByRole('alert').filter({ hasText: /^This answer changed elsewhere Your draft is retained\.$/ }).waitFor();
   assert.match(await answer.innerText(), /Synced after local save my draft/);
   assert.equal(await page.evaluate(() => window.lastExpected), 'Synced after local save');
+});
+
+test('worksheet image paste follows its destination through edits during upload', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command === 'save_file') {
+        await new Promise(resolve => { window.finishUpload = resolve; });
+        return { id: 'photo', path: 'photo.png', file_type: args.mimeType };
+      }
+      if (command.startsWith('plugin:')) return 1;
+      if (command === 'sync_status') return { enabled: false, account: null };
+      return [];
+    } } });
+  });
+  await page.goto(url);
+  await page.evaluate(async cacheDir => {
+    const { default: React } = await import(`/@fs/${cacheDir}/deps/react.js`);
+    const { default: { createRoot } } = await import(`/@fs/${cacheDir}/deps/react-dom_client.js`);
+    const { WorksheetAnswerEditor } = await import('/src/components/worksheet-answer-editor.tsx');
+    createRoot(document.body.appendChild(document.createElement('div'))).render(React.createElement(WorksheetAnswerEditor, {
+      moduleId: 'm', attemptId: 'a', revisionId: 'r', leafPartId: 'p', label: 'Paste',
+      load: async () => ({ document: [0, 0], expected: 'base', plainText: null }),
+      save: () => {}, flush: () => {}, flushDurable: async () => {},
+    }));
+  }, server.config.cacheDir);
+  const answer = page.locator('.worksheet-answer-input');
+  await answer.evaluate(node => {
+    const editor = node.editor;
+    editor.commands.insertContent('Target');
+    editor.commands.setTextSelection(7);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(['photo'], 'photo.png', { type: 'image/png' }));
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await page.waitForFunction(() => !!window.finishUpload);
+  await answer.evaluate(node => {
+    node.editor.commands.insertContentAt(1, 'Earlier ');
+    window.finishUpload();
+  });
+  await answer.locator('.node-image').waitFor({ state: 'attached' });
+  assert.equal(await answer.evaluate(node => node.editor.state.doc.firstChild.textContent), 'Earlier Target');
 });

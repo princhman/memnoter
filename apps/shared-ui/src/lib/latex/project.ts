@@ -64,13 +64,14 @@ export function memoryProject(files: Iterable<readonly [string, string | Uint8Ar
 export interface LatexDiagnostic { severity: "error" | "warning"; file: string; line: number; message: string; excerpt?: string }
 export interface CompileResult { pdf?: Uint8Array; synctex?: Uint8Array; diagnostics: LatexDiagnostic[]; ms: number; finalPass?: boolean; instant?: boolean; instantDisabled?: boolean }
 export interface LatexCompiler { readonly instantPreview?: boolean; compile(project: LatexProject, signal: AbortSignal, onPreview?: (result: CompileResult) => void): Promise<CompileResult> }
-export type CompileState = { compiling: boolean; result: CompileResult };
+export type CompileState = { compiling: boolean; result: CompileResult; downloadablePdf?: Uint8Array };
 
 // Snapshot source at the compile boundary. Queued edits follow a useful result;
 // an explicitly superseded engine run can never replace its successor.
 export class LatexSession {
   private abort: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private revision = 0;
   private pendingSince: number | undefined;
   private queued = false;
   private previewReady = false;
@@ -84,6 +85,9 @@ export class LatexSession {
     this.project = project; this.compiler = compiler; this.changed = changed;
   }
   schedule(delay = this.compiler.instantPreview ? 8 : Math.max(25, Math.min(150, this.lastCompileMs / 40))) {
+    // The preview may retain the last good PDF. Only export the latest source.
+    this.revision++;
+    if (this.state.downloadablePdf) this.publish({ ...this.state, downloadablePdf: undefined });
     if (delay === 0) this.abort?.abort();
     clearTimeout(this.timer);
     this.pendingSince ??= Date.now();
@@ -102,6 +106,7 @@ export class LatexSession {
     clearTimeout(this.timer);
     this.pendingSince = undefined;
     this.abort?.abort();
+    const revision = this.revision;
     const abort = new AbortController(); this.abort = abort;
     this.publish({ ...this.state, compiling: true });
     try {
@@ -127,7 +132,8 @@ export class LatexSession {
       this.lastCompileMs = result.ms;
       const failed = result.diagnostics.some(d => d.severity === "error");
       if (!failed && result.pdf) this.lastGoodPdf = result.pdf;
-      this.publish({ compiling: false, result: { ...result, finalPass: true, pdf: failed ? this.lastGoodPdf : result.pdf ?? this.state.result.pdf } });
+      const downloadablePdf = revision === this.revision && !failed && !result.instant ? result.pdf : undefined;
+      this.publish({ compiling: false, downloadablePdf, result: { ...result, finalPass: true, pdf: failed ? this.lastGoodPdf : result.pdf ?? this.state.result.pdf } });
     } catch (error) {
       if (abort.signal.aborted) return;
       this.publish({ compiling: false, result: { ...this.state.result, pdf: this.lastGoodPdf, finalPass: true, diagnostics: [{ severity: "error", file: this.project.mainFile, line: 0, message: error instanceof Error ? error.message : String(error) }] } });

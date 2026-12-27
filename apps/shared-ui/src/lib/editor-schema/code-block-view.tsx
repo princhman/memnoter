@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
-import { Check, Copy } from "lucide-react";
+import { Check, CircleAlert, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Node } from "@tiptap/pm/model";
@@ -59,10 +59,10 @@ function CopyCodeButton({ getText }: { getText: () => string }) {
 
   return (
     <>
-      <IconTooltip label="Copy code">
+      <IconTooltip label={status || "Copy code"}>
         <Button type="button" size="icon-xs" variant="ghost" className="text-muted-foreground"
           aria-label="Copy code" onMouseDown={event => event.preventDefault()} onClick={copy}>
-          {status === "Copied" ? <Check /> : <Copy />}
+          {status === "Copied" ? <Check /> : status === "Copy failed" ? <CircleAlert className="text-destructive" /> : <Copy />}
         </Button>
       </IconTooltip>
       <span className="sr-only" role="status">{status}</span>

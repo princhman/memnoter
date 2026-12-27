@@ -1,3 +1,4 @@
+import { recoverOnboardingModule } from "./lib/onboarding";
 import { Toaster } from "@/components/ui/sonner";
 import { publishDirtyDocuments } from "./lib/documents";
 import React from "react";
@@ -10,6 +11,7 @@ import { listenToMenu } from "./lib/app-events";
 import { startWindowEvents } from "./lib/desktop-windows";
 import { queryClient } from "./lib/query-client";
 import { fitToVisibleViewport } from "./lib/platform";
+import { preloadNoteFontsWhenIdle } from "./lib/preload-fonts";
 import { isWebHost } from "./lib/backend";
 import { startWebCore } from "./lib/web-core/client";
 import { startWebFiles } from "./lib/web-core/files";
@@ -57,6 +59,7 @@ async function start() {
   } else {
     await startWindowEvents().catch(error => console.error("Could not start desktop window events:", error));
   }
+  await recoverOnboardingModule().catch(error => console.error("Could not clean up the interrupted tour:", error));
   void publishDirtyDocuments().catch(error => console.error("Could not publish pending documents:", error));
   const router = createAppRouter();
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
@@ -67,6 +70,7 @@ async function start() {
       </QueryClientProvider>
     </React.StrictMode>,
   );
+  preloadNoteFontsWhenIdle();
 }
 
 void start().catch((error: unknown) => {

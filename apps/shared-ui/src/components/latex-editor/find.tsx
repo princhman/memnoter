@@ -27,7 +27,7 @@ export function LatexFind({ view, close, request, readOnly, ref }: {
     input.current?.select();
   }, [request]);
   useEffect(() => {
-    view.current?.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: term, replace: replacement, caseSensitive: matchCase, wholeWord: whole })) }); count();
+    view.current?.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: term, replace: replacement, literal: true, caseSensitive: matchCase, wholeWord: whole })) }); count();
   }, [view, term, replacement, matchCase, whole]);
   useEffect(() => {
     const editor = view.current; if (!editor || !term) return;
@@ -68,7 +68,7 @@ export function LatexFind({ view, close, request, readOnly, ref }: {
       event.preventDefault();
       event.stopPropagation();
     }}>
-      <FindBarView className="absolute right-3 top-2 z-30" searchInput={input} replaceInput={replace}
+      <FindBarView searchInput={input} replaceInput={replace}
         searchTerm={term} setSearchTerm={setTerm} replaceTerm={replacement} setReplaceTerm={setReplacement}
         showReplace={showReplace} setShowReplace={setShowReplace} caseSensitive={matchCase} setCaseSensitive={setMatchCase}
         option={{ kind: "wholeWords", pressed: whole, onToggle: () => setWhole(v => !v) }}

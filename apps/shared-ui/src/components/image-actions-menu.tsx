@@ -17,7 +17,7 @@ export function ImageActionsMenu({ label, finalFocus, className, sideOffset, chi
 }) {
   return <DropdownMenu>
     <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="note-image-menu-button" aria-label={label} />}><Ellipsis /></DropdownMenuTrigger>
-    <DropdownMenuContent align="end" sideOffset={sideOffset} className={className ?? "min-w-60"} finalFocus={finalFocus}>{children}</DropdownMenuContent>
+    <DropdownMenuContent align="end" sideOffset={sideOffset ?? (document.documentElement.classList.contains("native-tablet") ? 10 : undefined)} className={className ?? "note-image-actions-menu min-w-[min(15rem,var(--available-width))]"} finalFocus={finalFocus}>{children}</DropdownMenuContent>
   </DropdownMenu>;
 }
 

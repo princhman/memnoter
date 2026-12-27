@@ -1,6 +1,7 @@
 import { Extension } from "@tiptap/core";
 import { Fragment, type Node } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
+import { getFoldedRanges } from "./heading-fold";
 import { getFocusedSectionRange } from "./section-focus";
 
 type Direction = "up" | "down";
@@ -47,6 +48,12 @@ function moveBlocks(
         const siblingFrom =
           direction === "up" ? blocksFrom - siblingNode.nodeSize : blocksTo;
         const siblingTo = siblingFrom + siblingNode.nodeSize;
+
+        // A one-block swap can detach an invisible child from its heading.
+        // Require the user to expand that section before reordering its lines.
+        if (depth === 0 && getFoldedRanges(state).some(fold =>
+          Math.min(blocksFrom, siblingFrom) < fold.to && Math.max(blocksTo, siblingTo) > fold.heading
+        )) return true;
 
         // Don't move blocks into or across the parts hidden by section focus.
         const section = depth === 0 ? getFocusedSectionRange(state) : null;

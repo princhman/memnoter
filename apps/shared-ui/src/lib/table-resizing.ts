@@ -7,8 +7,13 @@ import type { Node } from "@tiptap/pm/model";
 
 const minimumWidth = 48;
 
-type Border = { table: HTMLTableElement; node: Node; pos: number; column: number; edgeX: number };
-type Drag = Border & { pointer: number; x: number; clientX: number; left: number; widths: number[]; preview: number[]; scale: boolean; doc: Node; tableStyle: string; columnStyles: string[] };
+type Border = { table: HTMLTableElement; node: Node; pos: number; row: boolean; leading: boolean; index: number; edge: number };
+type Drag = Border & {
+  pointer: number; start: number; pointerPos: number; origin: number; movement: number;
+  sizes: number[]; preview: number[]; scale: boolean; doc: Node;
+  tableStyle: string; columnStyles: string[]; width: number; height: number; offset: number;
+  wrapper: HTMLElement; translate: string; rowPreview?: HTMLStyleElement;
+};
 
 // WebKit reports zero-sized <col> rectangles. Measure actual cells, preferring
 // unmerged cells; if every row is merged, retain the saved proportions.
@@ -38,8 +43,15 @@ function measureColumns({ table, node }: Border) {
   return widths;
 }
 
-// Preview only the existing colgroup; the single commit uses the stock colwidth
-// attribute. TableView also applies remote widths and works in read-only editors.
+// Keep row previews outside the editable tbody so ProseMirror never parses
+// intermediate heights into a document transaction.
+function rowPreview(table: HTMLTableElement, pointer: number) {
+  const style = table.ownerDocument.createElement("style");
+  table.dataset.rowPreview = String(pointer);
+  table.ownerDocument.head.append(style);
+  return style;
+}
+
 export function tableResizing() {
   let view: EditorView;
   let drag: Drag | null = null;
@@ -48,42 +60,73 @@ export function tableResizing() {
 
   const paint = (border: Border | null) => {
     hovered = border;
-    view.dom.classList.toggle("table-resize-cursor", !!border);
+    view.dom.classList.toggle("table-resize-cursor", !!border && !border.row);
+    view.dom.classList.toggle("table-row-resize-cursor", !!border?.row);
     line.hidden = !border;
     if (!border) return;
     const rect = border.table.getBoundingClientRect();
-    const x = drag ? rect.left + drag.preview.slice(0, border.column + 1).reduce((sum, width) => sum + width, 0) : border.edgeX;
-    const clip = tableViewport(border.table);
-    const top = Math.max(rect.top, clip.top), bottom = Math.min(rect.bottom, clip.bottom);
-    line.hidden = x < clip.left || x > clip.right || top >= bottom;
-    Object.assign(line.style, { left: `${Math.max(clip.left, Math.min(x - 1, clip.right - 2))}px`, top: `${top}px`, height: `${Math.max(0, bottom - top)}px` });
+    const clip = tableViewport(border.table, !!drag?.row);
+    const edge = drag ? drag.edge + drag.movement : border.edge;
+    if (border.row) {
+      const left = Math.max(rect.left, clip.left), right = Math.min(rect.right, clip.right);
+      line.hidden = edge < clip.top || edge > clip.bottom || left >= right;
+      Object.assign(line.style, { top: `${edge - 1}px`, left: `${left}px`, width: `${Math.max(0, right - left)}px`, height: "2px" });
+    } else {
+      const top = Math.max(rect.top, clip.top), bottom = Math.min(rect.bottom, clip.bottom);
+      line.hidden = (!drag?.leading && (edge < clip.left || edge > clip.right)) || top >= bottom;
+      Object.assign(line.style, { left: `${drag?.leading ? edge - 1 : Math.max(clip.left, Math.min(edge - 1, clip.right - 2))}px`, top: `${top}px`, height: `${Math.max(0, bottom - top)}px`, width: "2px" });
+    }
   };
   const findBorder = (event: PointerEvent): Border | null => {
     if (!view.editable || event.pointerType !== "mouse" || !(event.target instanceof Element)) return null;
-    const cell = event.target.closest("td, th");
+    let cell = event.target.closest("td, th");
+    // A collapsed outer border can hit the wrapper, particularly on the
+    // left of a right-aligned table. Probe just inside its nearest edge.
+    if (!cell) {
+      const candidate = event.target.closest(".tableWrapper")?.querySelector("table");
+      if (!candidate) return null;
+      const box = candidate.getBoundingClientRect();
+      if (event.clientX < box.left - 5 || event.clientX > box.right + 5 ||
+          event.clientY < box.top - 5 || event.clientY > box.bottom + 5) return null;
+      cell = candidate.ownerDocument.elementFromPoint(
+        Math.max(box.left + 2, Math.min(event.clientX, box.right - 2)),
+        Math.max(box.top + 2, Math.min(event.clientY, box.bottom - 2)),
+      )?.closest("td, th") ?? null;
+      if (cell?.closest("table") !== candidate) return null;
+    }
     const table = cell?.closest("table");
     if (!cell || !table || !view.dom.contains(table)) return null;
     const rect = cell.getBoundingClientRect();
-    const left = Math.abs(event.clientX - rect.left) <= 5;
-    if (!left && Math.abs(event.clientX - rect.right) > 5) return null;
+    const left = Math.abs(event.clientX - rect.left), right = Math.abs(event.clientX - rect.right);
+    const top = Math.abs(event.clientY - rect.top), bottom = Math.abs(event.clientY - rect.bottom);
+    if (Math.min(left, right, top, bottom) > 5) return null;
+    const row = Math.min(top, bottom) < Math.min(left, right);
+    const before = row ? top < bottom : left < right;
+    const edge = row ? (before ? rect.top : rect.bottom) : (before ? rect.left : rect.right);
     const $cell = view.state.doc.resolve(view.posAtDOM(cell, 0) + 1);
     for (let depth = $cell.depth; depth > 0; depth--) {
       if ($cell.node(depth).type.spec.tableRole !== "table") continue;
       const node = $cell.node(depth), pos = $cell.before(depth);
-      const map = TableMap.get(node);
-      const start = map.colCount($cell.before(depth + 2) - pos - 1);
-      const column = left ? start - 1 : start + $cell.node(depth + 2).attrs.colspan - 1;
-      return column >= 0 ? { table, node, pos, column, edgeX: left ? rect.left : rect.right } : null;
+      const span = TableMap.get(node).findCell($cell.before(depth + 2) - pos - 1);
+      const boundary = row ? (before ? span.top : span.bottom) : (before ? span.left : span.right);
+      return { table, node, pos, row, edge, leading: boundary === 0, index: Math.max(0, boundary - 1) };
     }
     return null;
   };
   const restore = (current: Drag) => {
+    if (current.row) return;
     current.table.style.cssText = current.tableStyle;
     current.table.querySelectorAll("col").forEach((col, i) => { col.style.cssText = current.columnStyles[i] ?? ""; });
   };
   const cleanup = () => {
     const current = drag;
     drag = null;
+    delete line.dataset.resizingTable;
+    if (current?.rowPreview) {
+      current.rowPreview.remove();
+      delete current.table.dataset.rowPreview;
+    }
+    if (current?.leading) current.wrapper.style.translate = current.translate;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", finish);
     window.removeEventListener("pointercancel", cancel);
@@ -100,23 +143,47 @@ export function tableResizing() {
   };
   const preview = () => {
     if (!drag) return;
-    // Horizontal scrolling moves the table under a stationary pointer. Include
-    // that movement so the grabbed border stays under the pointer.
-    const left = drag.table.getBoundingClientRect().left;
-    const delta = drag.clientX - drag.x + drag.left - left;
-    const width = drag.widths[drag.column];
-    const prefix = drag.widths.slice(0, drag.column + 1).reduce((sum, value) => sum + value, 0);
-    const ratio = Math.max(1 + delta / prefix, minimumWidth / Math.min(...drag.widths));
-    const { scale, column: activeColumn } = drag;
-    drag.preview = drag.widths.map((value, column) => Math.round(scale ? value * ratio : column === activeColumn ? Math.max(minimumWidth, width + delta) : value));
-    const cols = drag.table.querySelectorAll("col");
-    drag.preview.forEach((value, column) => { const col = cols[column]; if (col) { col.style.width = `${value}px`; col.style.minWidth = ""; } });
-    drag.table.style.width = `${drag.preview.reduce((sum, value) => sum + value, 0)}px`;
-    drag.table.style.minWidth = "";
+    const { table, sizes, row, index, leading, scale } = drag;
+    const rect = table.getBoundingClientRect();
+    const origin = row ? rect.top : rect.left;
+    const scroll = origin - drag.origin;
+    const delta = (drag.pointerPos - drag.start - scroll) * (leading ? -1 : 1);
+    const minimum = row ? 24 : minimumWidth;
+    const prefix = sizes.slice(0, leading ? sizes.length : index + 1).reduce((sum, size) => sum + size, 0);
+    const ratio = Math.max(1 + delta / prefix, Math.min(1, minimum / Math.min(...sizes)));
+    drag.preview = sizes.map((size, i) => Math.round(scale ? size * ratio : i === index ? Math.max(Math.min(size, minimum), size + delta) : size));
+    if (row) {
+      const style = drag.rowPreview!;
+      const selector = `table[data-row-preview="${drag.pointer}"] > tbody > tr`;
+      style.textContent = drag.preview.map((height, i) => scale || i === index
+        ? `${selector}:nth-child(${i + 1}) { height: ${height}px !important; }` : "").join("");
+      // Content can hold a row taller than requested. Follow its actual edge.
+      const resized = table.getBoundingClientRect();
+      if (leading) drag.wrapper.style.translate = `0 ${drag.height - resized.height}px`;
+      const rowRect = table.rows[index].getBoundingClientRect();
+      drag.movement = (leading ? rowRect.top : rowRect.bottom) - drag.edge;
+    } else {
+      const cols = table.querySelectorAll("col");
+      drag.preview.forEach((value, column) => { const col = cols[column]; if (col) { col.style.width = `${value}px`; col.style.minWidth = ""; } });
+      const width = drag.preview.reduce((sum, value) => sum + value, 0);
+      table.style.width = `${width}px`;
+      table.style.minWidth = "";
+      if (leading) {
+        // Pin the opposite edge while dragging, then restore the saved
+        // alignment on release. Translate only the overflow past the gutter.
+        const offset = drag.offset + drag.width - width;
+        table.style.marginLeft = `${Math.max(0, offset)}px`;
+        drag.wrapper.style.translate = `${Math.min(0, offset)}px 0`;
+      }
+      const left = table.getBoundingClientRect().left;
+      const edge = leading ? left : left + drag.preview.slice(0, index + 1).reduce((sum, value) => sum + value, 0);
+      drag.movement = edge - drag.edge;
+    }
     paint(drag);
-    // Shrinking at the scroll limit can make the browser clamp scrollLeft.
-    // That automatic adjustment must not feed back into another width change.
-    drag.left += drag.table.getBoundingClientRect().left - left;
+    // Exclude the preview's own motion and any scroll clamping from the
+    // pointer delta. Actual scrolling between moves still follows the pointer.
+    const after = table.getBoundingClientRect();
+    drag.origin += (row ? after.top : after.left) - origin;
   };
   const scroll = () => {
     if (drag) preview();
@@ -125,29 +192,37 @@ export function tableResizing() {
   const move = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointer) return;
     if (!event.buttons) { cancel(); return; }
-    drag.clientX = event.clientX;
+    drag.pointerPos = drag.row ? event.clientY : event.clientX;
     preview();
     event.preventDefault();
   };
   const finish = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointer) return;
-    drag.clientX = event.clientX;
+    drag.pointerPos = drag.row ? event.clientY : event.clientX;
     preview();
     const current = cleanup();
     if (!current) return;
     restore(current);
-    if (current.preview.every((width, i) => width === Math.round(current.widths[i]))) return;
-    const map = TableMap.get(current.node);
+    if (current.preview.every((width, i) => width === Math.round(current.sizes[i]))) return;
     const tr = view.state.tr;
-    const seen = new Set<number>();
-    map.map.forEach((offset, index) => {
-      if (seen.has(offset)) return;
-      seen.add(offset);
-      const cell = current.node.nodeAt(offset);
-      if (!cell) return;
-      const column = index % map.width;
-      tr.setNodeMarkup(current.pos + 1 + offset, null, { ...cell.attrs, colwidth: current.preview.slice(column, column + cell.attrs.colspan) });
-    });
+    if (current.row) {
+      current.node.forEach((row, offset, i) => {
+        if (current.preview[i] !== Math.round(current.sizes[i])) {
+          tr.setNodeMarkup(current.pos + 1 + offset, null, { ...row.attrs, height: current.preview[i] });
+        }
+      });
+    } else {
+      const map = TableMap.get(current.node);
+      const seen = new Set<number>();
+      map.map.forEach((offset, index) => {
+        if (seen.has(offset)) return;
+        seen.add(offset);
+        const cell = current.node.nodeAt(offset);
+        if (!cell) return;
+        const column = index % map.width;
+        tr.setNodeMarkup(current.pos + 1 + offset, null, { ...cell.attrs, colwidth: current.preview.slice(column, column + cell.attrs.colspan) });
+      });
+    }
     const history = yUndoPluginKey.getState(view.state)?.undoManager;
     history?.stopCapturing();
     view.dispatch(tr);
@@ -162,12 +237,23 @@ export function tableResizing() {
           if (event.button !== 0 || drag) return false;
           const border = findBorder(event);
           if (!border) return false;
-          const widths = measureColumns(border);
-          if (!widths.length || widths.some(width => width <= 0)) return false;
-          drag = { ...border, pointer: event.pointerId, x: event.clientX, clientX: event.clientX, left: border.table.getBoundingClientRect().left, widths, preview: widths.map(Math.round), scale: event.shiftKey, doc: view.state.doc, tableStyle: border.table.style.cssText, columnStyles: Array.from(border.table.querySelectorAll("col"), col => col.style.cssText) };
-          const offset = border.table.getBoundingClientRect().left - (border.table.parentElement?.getBoundingClientRect().left ?? 0) + (border.table.parentElement?.scrollLeft ?? 0);
-          border.table.style.marginLeft = `${offset}px`;
-          border.table.style.marginRight = "0";
+          const sizes = border.row ? Array.from(border.table.rows, row => row.getBoundingClientRect().height) : measureColumns(border);
+          if (!sizes.length || sizes.some(size => size <= 0)) return false;
+          const rect = border.table.getBoundingClientRect();
+          const wrapper = border.table.parentElement;
+          if (!wrapper) return false;
+          const offset = rect.left - wrapper.getBoundingClientRect().left + wrapper.scrollLeft;
+          const start = border.row ? event.clientY : event.clientX;
+          drag = { ...border, pointer: event.pointerId, start, pointerPos: start, origin: border.row ? rect.top : rect.left, movement: 0,
+            sizes, preview: sizes.map(Math.round), scale: event.shiftKey, doc: view.state.doc,
+            wrapper, offset, translate: wrapper.style.translate, width: rect.width, height: rect.height,
+            rowPreview: border.row ? rowPreview(border.table, event.pointerId) : undefined,
+            tableStyle: border.table.style.cssText, columnStyles: Array.from(border.table.querySelectorAll("col"), col => col.style.cssText) };
+          if (!border.row) {
+            border.table.style.marginLeft = `${offset}px`;
+            border.table.style.marginRight = "0";
+          }
+          line.dataset.resizingTable = "";
           paint(border);
           window.addEventListener("pointermove", move);
           window.addEventListener("pointerup", finish);

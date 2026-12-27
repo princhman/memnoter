@@ -123,6 +123,79 @@ pub(crate) fn save_item(
     crate::sync::record_file_folder_item(tx, item)
 }
 
+/// Puts a new document in the folder at `path` ("Lectures/Week 1") among its
+/// module's files, creating what is missing. One already placed stays put.
+pub fn file_in_folder(db: &Db, document_id: &str, path: &str) -> CommandResult<()> {
+    use FileFolderItem::{Folder, Placement};
+    let mut conn = db.lock()?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let items = read(&tx)?;
+    if items
+        .iter()
+        .any(|item| matches!(item, Placement { id, .. } if id == document_id))
+    {
+        return Ok(());
+    }
+    let owner: Option<String> = tx
+        .query_row(
+            "select module_id from documents where id=?1",
+            [document_id],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    let mut parent: Option<String> = None;
+    for wanted in path.split('/').map(str::trim).filter(|name| !name.is_empty()) {
+        let existing = items.iter().find_map(|item| match item {
+            Folder {
+                id,
+                name,
+                parent_id,
+                module_id,
+                deleted: false,
+                ..
+            } if *parent_id == parent
+                && *module_id == owner
+                && name.trim().to_lowercase() == wanted.to_lowercase() =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        });
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let id = uuid::Uuid::new_v4().to_string();
+                save_item(
+                    &tx,
+                    &Folder {
+                        id: id.clone(),
+                        name: wanted.to_owned(),
+                        parent_id: parent.take(),
+                        module_id: owner.clone(),
+                        sort_order: 0,
+                        deleted: false,
+                    },
+                )?;
+                id
+            }
+        };
+        parent = Some(id);
+    }
+    if parent.is_some() {
+        save_item(
+            &tx,
+            &Placement {
+                id: document_id.to_owned(),
+                folder_id: parent,
+                sort_order: 0,
+            },
+        )?;
+    }
+    tx.commit().map_err(db_err)
+}
+
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderContents {
@@ -321,16 +394,7 @@ pub fn place_folder(db: &Db, id: String, target: FolderPlacementTarget) -> Comma
             );
         }
         for doc_id in docs_to_reown {
-            tx.execute(
-                "update documents set module_id=?2 where id=?1",
-                rusqlite::params![doc_id, target.module_id],
-            )
-            .map_err(db_err)?;
-            tx.execute(
-                "update files set module_id=?2 where id=?1 and file_type='application/pdf'",
-                rusqlite::params![doc_id, target.module_id.as_deref().unwrap_or_default()],
-            )
-            .map_err(db_err)?;
+            documents::set_owner(&tx, doc_id, target.module_id.as_deref())?;
             sync::record_document_move(&tx, doc_id, target.module_id.as_deref())?;
         }
     }

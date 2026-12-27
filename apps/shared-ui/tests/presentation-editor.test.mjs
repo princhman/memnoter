@@ -36,7 +36,7 @@ test('presentation edits, slide operations and immediate close preserve the deck
     }, { base64: source.toString('base64') });
     const url = `http://localhost:${server.httpServer.address().port}/files/deck`;
     await page.goto(`http://localhost:${server.httpServer.address().port}/files?module=module`);
-    await page.getByRole('button', { name: 'choose files', exact: true }).click();
+    await page.getByRole('button', { name: 'Add files…', exact: true }).click();
     await page.getByRole('button', { name: /^Lecture/ }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Open full screen', exact: true }).click();
     await page.locator('.presentation-canvas .pptx-surface__slide').waitFor();
@@ -96,8 +96,8 @@ test('presentation edits, slide operations and immediate close preserve the deck
     const bounds = await outline.boundingBox(); assert.ok(bounds);
     await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down(); await page.mouse.move(bounds.x + bounds.width / 2 + 70, bounds.y + bounds.height / 2 + 40, { steps: 10 }); await page.mouse.up();
     await page.getByRole('button', { name: 'Slide 1', exact: true }).click();
-    await page.keyboard.press('Control+c');
-    await page.keyboard.press('Control+v');
+    await page.keyboard.press('ControlOrMeta+c');
+    await page.keyboard.press('ControlOrMeta+v');
     await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 3);
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('.presentation-slide').length === 2);
@@ -209,7 +209,14 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
         const surface = page.locator(selector);
         const actual = await surface.screenshot({ animations: 'disabled' });
         const bitmap = selector === surfaces[1];
-        if (bitmap) await surface.evaluate(element => element.replaceChildren(window.fontPreview.cloneNode(true)));
+        if (bitmap) {
+          await surface.evaluate(element => element.replaceChildren(window.fontPreview.cloneNode(true)));
+          const scale = await surface.locator('svg').evaluate(svg => {
+            const matrix = svg.getScreenCTM();
+            return Math.abs(matrix.a / matrix.d - 1);
+          });
+          assert.ok(scale < 0.001, 'the 4:3 slide retains its proportions in the widescreen rail');
+        }
         const target = `${selector} text`;
         const diagnostic = await page.locator(target).evaluateAll(nodes => nodes.filter(node => node.textContent === 'Title of the first slide').map(node => ({ family: node.getAttribute('font-family'), computed: getComputedStyle(node).fontFamily, weight: getComputedStyle(node).fontWeight, loaded: [...document.fonts].some(face => face.family === node.getAttribute('font-family')?.split(',')[0] && face.status === 'loaded') })));
         assert.equal(diagnostic.length, 1);
@@ -241,6 +248,16 @@ test('app slide and thumbnail pixels use bundled Calibri and Cambria substitutes
         else assert.equal(differences[0], 0, `${family}: app ${selector} paints the bundled face pixels`);
         assert.ok(differences[1] > 10, `${family}: app ${selector} must differ from Arial`);
         await override('');
+      }
+      if (family === 'Calibri') {
+        await page.getByRole('button', { name: 'New slide layouts', exact: true }).click();
+        const layout = page.locator('.presentation-layout-preview svg').first();
+        await layout.waitFor();
+        const ratio = await layout.evaluate(svg => {
+          const bounds = svg.getBoundingClientRect();
+          return bounds.width / bounds.height;
+        });
+        assert.ok(Math.abs(ratio - 4 / 3) < 0.01, 'layout picker preserves the deck aspect ratio');
       }
       await page.close();
     }

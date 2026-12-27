@@ -1,10 +1,10 @@
 #![cfg(target_os = "wasi")]
 
-use memnoter_core::{anki::Sessions, dispatch, sync, CommandResult, Core};
+use memnoter_core::{anki::{export, Sessions}, dispatch, sync, CommandResult, Core};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
 
 thread_local! {
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
@@ -109,10 +109,29 @@ pub extern "C" fn run_command(command_len: usize) -> bool {
                         Err(error) => Err(message(error)),
                     }
                 }
-                "import_anki_module_file" => {
-                    let args: PathArgs = serde_json::from_str(args).map_err(message)?;
-                    let bytes = std::fs::read(staged_path(&args.path)?).map_err(message)?;
-                    json(memnoter_core::import_binary_module(core, &bytes)?)
+                "begin_anki_media" => {
+                    let args: SessionArgs = serde_json::from_str(args).map_err(message)?;
+                    ANKI.with_borrow_mut(|sessions| {
+                        json(sessions.begin_media(args.source_id, core.data_dir())?)
+                    })
+                }
+                "discard_anki_media" => {
+                    let args: StagingArgs = serde_json::from_str(args).map_err(message)?;
+                    // Already committed or closed imports have nothing left to discard.
+                    let _ = ANKI.with_borrow_mut(|sessions| sessions.take_media(&args.staging_id));
+                    json(())
+                }
+                "export_cards" => {
+                    let args: ExportArgs = serde_json::from_str(args).map_err(message)?;
+                    let path = staged_path(&args.path)?;
+                    // The Worker runs one command at a time, so nothing can cancel this one.
+                    json(export::export(
+                        core,
+                        &path,
+                        args.options,
+                        &AtomicBool::new(false),
+                        |_| {},
+                    )?)
                 }
                 _ => dispatch(core, command, args).map_err(message),
             }?;
@@ -142,6 +161,12 @@ enum BinaryCommand {
         file_id: String,
         module_id: String,
         file_type: String,
+    },
+    StageAnkiMedia {
+        staging_id: String,
+    },
+    ImportAnkiModule {
+        staging_id: String,
     },
 }
 
@@ -210,6 +235,15 @@ pub extern "C" fn run_binary_command(args_len: usize) -> bool {
                     )?;
                     serde_json::to_vec(&result).map_err(message)
                 }
+                BinaryCommand::StageAnkiMedia { staging_id } => {
+                    ANKI.with_borrow_mut(|sessions| sessions.stage_media(&staging_id, bytes))?;
+                    serde_json::to_vec(&()).map_err(message)
+                }
+                BinaryCommand::ImportAnkiModule { staging_id } => {
+                    let id = ANKI
+                        .with_borrow_mut(|sessions| sessions.commit_media(&staging_id, core, bytes))?;
+                    serde_json::to_vec(&id).map_err(message)
+                }
             }
         })
     }))
@@ -231,6 +265,18 @@ struct MediaArgs {
 #[serde(rename_all = "camelCase")]
 struct SessionArgs {
     source_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StagingArgs {
+    staging_id: String,
+}
+
+#[derive(Deserialize)]
+struct ExportArgs {
+    path: String,
+    options: export::Options,
 }
 
 fn json(value: impl Serialize) -> CommandResult<String> {

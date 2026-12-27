@@ -19,7 +19,7 @@ import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 export function FileBreadcrumbList({ children }: { children: ReactNode }) {
-  return <BreadcrumbList className="flex-nowrap gap-x-2.5 whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">{children}</BreadcrumbList>;
+  return <BreadcrumbList className="flex-nowrap gap-x-2.5 @max-[20rem]/path:gap-x-[7px] whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">{children}</BreadcrumbList>;
 }
 
 const sectionNumbers = new WeakMap<PMNode, Map<number, string>>();
@@ -81,11 +81,20 @@ export function useNoteBreadcrumb(editor: Editor | null) {
   return { sectionPath, onWholeNote };
 }
 
-export function NoteSectionBreadcrumbs({ editor, sectionPath, windowDragRegion }: {
+// A lone heading named after its module would read “Logic / Notes › Logic”.
+// Keep nested parents available for navigation and preserve numbered labels.
+export function repeatsNoteLabel(title: string, moduleName?: string) {
+  const label = title.trim().toLocaleLowerCase();
+  return label === "notes" || label === moduleName?.trim().toLocaleLowerCase();
+}
+
+export function NoteSectionBreadcrumbs({ editor, sectionPath, windowDragRegion, moduleName }: {
+  moduleName?: string;
   editor: Editor | null;
   sectionPath: ReturnType<typeof useNoteBreadcrumb>["sectionPath"];
   windowDragRegion?: boolean;
 }) {
+  if (sectionPath.length === 1 && !sectionPath[0].number && repeatsNoteLabel(sectionPath[0].title, moduleName)) return null;
   const hiddenSections = sectionPath.slice(0, -2);
   const visibleSections = sectionPath.slice(-2);
   const focusedSection = sectionPath[sectionPath.length - 1];
@@ -128,13 +137,13 @@ export function NoteSectionBreadcrumbs({ editor, sectionPath, windowDragRegion }
       {visibleSections.map((crumb, index) => (
         <Fragment key={crumb.pos}>
           <BreadcrumbSeparator>{index === 0 && hiddenSections.length === 0 ? "›" : "/"}</BreadcrumbSeparator>
-          <BreadcrumbItem>
+          <BreadcrumbItem className={crumb === focusedSection ? undefined : "shrink-[2]"}>
             {crumb === focusedSection ? (
               <BreadcrumbPage data-tauri-drag-region={windowDragRegion ? "deep" : undefined}><SectionTitle {...crumb} /></BreadcrumbPage>
             ) : (
               <BreadcrumbLink
                 render={
-                  <button type="button" onClick={() => editor?.commands.showSection(crumb.pos)}>
+                  <button type="button" className="rounded-sm focus-visible:outline-hidden focus-visible:inset-ring-2 focus-visible:inset-ring-ring" onClick={() => editor?.commands.showSection(crumb.pos)}>
                     <SectionTitle {...crumb} />
                   </button>
                 }

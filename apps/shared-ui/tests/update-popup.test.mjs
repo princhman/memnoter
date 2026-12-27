@@ -103,6 +103,22 @@ test("update dialogs preserve local work, prioritize required updates and thrott
     await dialog.getByRole("heading", { name: "Update available", exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Later", exact: true }).click();
     await page.getByRole("textbox", { name: "Local note" }).fill("Available after optional Later too");
+
+    await page.evaluate(() => {
+      localStorage.removeItem("memnoter-release-popup-shown");
+      localStorage.setItem("test-available-version", "99.0.3");
+    });
+    await page.reload();
+    await dialog.getByRole("heading", { name: "Update available", exact: true }).waitFor();
+    await page.clock.install();
+    await page.evaluate(() => localStorage.setItem("test-available-version", ""));
+    await dialog.getByRole("button", { name: "Download update" }).click();
+    await dialog.getByRole("heading", { name: "No update available" }).waitFor();
+    await page.clock.fastForward(11_000);
+    await dialog.getByRole("button", { name: "Check again", exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Download update" }).count(), 0);
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    assert.notEqual(await page.evaluate(() => localStorage.getItem("memnoter-dismissed-release")), "v99.0.3");
     await context.close();
   } finally { await browser?.close(); await server.close(); }
 });

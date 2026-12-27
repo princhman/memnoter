@@ -30,3 +30,27 @@ for (const action of ["toggleFold", "setFolds", "foldCurrentSection"]) {
     } finally { editor.destroy(); }
   });
 }
+
+test("moving a line cannot split a folded heading from its hidden paragraphs", () => {
+  const editor = new Editor({ element: null, extensions: editorExtensions({ collaborative: false }), content: {
+    type: "doc", content: [
+      { type: "heading", attrs: { level: 1, "data-toc-id": "a" }, content: [{ type: "text", text: "A" }] },
+      { type: "paragraph", content: [{ type: "text", text: "secret" }] },
+      { type: "heading", attrs: { level: 1, "data-toc-id": "b" }, content: [{ type: "text", text: "B" }] },
+    ],
+  } });
+  editor.view.updateState(editor.state.reconfigure({ plugins: editor.extensionManager.plugins }));
+  try {
+    editor.commands.setTextSelection(1);
+    editor.commands.setFolds(["a"]);
+    const before = editor.state.doc;
+    for (const [pos, key, keyCode] of [[1, "ArrowDown", 40], [12, "ArrowUp", 38]]) {
+      editor.commands.setTextSelection(pos);
+      assert.ok(editor.state.plugins.some(plugin => plugin.props.handleKeyDown?.(editor.view, {
+        key, keyCode, altKey: true, preventDefault() {},
+      })));
+      assert.ok(editor.state.doc.eq(before));
+      assert.deepEqual(getFoldedIds(editor.state), ["a"]);
+    }
+  } finally { editor.destroy(); }
+});

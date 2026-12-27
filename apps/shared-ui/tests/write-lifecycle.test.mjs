@@ -258,6 +258,27 @@ test('unsafe or destroyed targets remain blocked until explicit discard without 
   assert.equal(imageStatusStore.state.errors.length, 0);
 });
 
+test('close drains the canvas even when it mounts after the close request', async () => {
+  const { watchWindowClose, writeOperation } = await import('../src/lib/write-lifecycle.ts');
+  for (const late of [false, true]) {
+    const ready = deferred();
+    const mount = deferred();
+    const order = [];
+    const editing = writeOperation(async () => {
+      if (late) await mount.promise;
+      const stop = watchWindowClose(() => { order.push('draft'); ready.resolve(); });
+      await ready.promise;
+      stop();
+      order.push('finished');
+    });
+    await tick();
+    const closing = exclusiveWrite(async () => { order.push('close'); }, { kind: late ? 'exit' : 'close' });
+    mount.resolve();
+    await Promise.all([editing, closing]);
+    assert.deepEqual(order, ['draft', 'finished', 'close']);
+  }
+});
+
 test('failed image continuation blocks normal exit; explicit discard still waits for native operations', async () => {
   const upload = deferred();
   const native = deferred();

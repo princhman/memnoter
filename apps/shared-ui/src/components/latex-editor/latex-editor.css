@@ -1,17 +1,28 @@
 .latex-editor { container-type: inline-size; }
-.latex-toolbar svg, .latex-editor header svg, .latex-header-controls svg { width: 15px; height: 15px; }
+.latex-toolbar > div { display: flex; align-items: center; gap: 4px; }
+@container (max-width: 900px) {
+  .latex-editor .latex-toolbar { column-gap: .75rem; }
+}
+@container (max-width: 680px) {
+  .latex-editor .latex-toolbar { column-gap: .5rem; }
+}
 .latex-preview .pdf-reader-tools { display: none; }
-.latex-preview .pdf-page { box-shadow: 0 2px 12px #0000000d; }
-.latex-splitter { background: color-mix(in srgb, var(--muted) 65%, var(--background)); }
+/* The draggable area stays wider than the visible rail, like Slides. */
+.latex-splitter::before { content: ""; position: absolute; inset: 0 -2px; }
+.latex-splitter:is(:hover, :focus-visible, :active)::after {
+  content: "";
+  position: absolute;
+  inset: 0 1px;
+  background: var(--primary);
+}
 .latex-source .cm-tooltip-autocomplete { padding: 4px; border-radius: 12px; }
 .latex-source .cm-tooltip-autocomplete > ul { max-height: 256px; font: 13px/24px var(--font-sans); }
-.latex-source .cm-tooltip-autocomplete > ul > li { height: 32px; box-sizing: border-box; display: flex; align-items: center; gap: 24px; padding: 4px 8px; border-radius: 8px; }
-.latex-source .cm-completionDetail { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted-foreground); }
+.latex-source .cm-tooltip-autocomplete > ul > li { height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 8px; }
+.latex-source .cm-completionDetail { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted-foreground); }
 .latex-source .cm-lint-marker-error { background-image: none; position: relative; }
 .latex-source .cm-lint-marker-error::after { content: ''; display: block; width: 4px; height: 10px; margin: 5px auto; border-radius: 2px; background: var(--destructive); }
 .latex-source .cm-matchingEnvironment { border-radius: 2px; outline: 1px solid color-mix(in srgb, var(--foreground) 20%, transparent); }
 .latex-editor .latex-source .cm-lint-marker-error { content: normal; background-image: none; }
-.latex-editor .latex-source .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--font-sans); font-size: 13px; line-height: 24px; }
 .latex-setup-progress { appearance: none; border: 0; border-radius: 999px; background: var(--muted); overflow: hidden; }
 .latex-setup-progress::-webkit-progress-bar { background: var(--muted); }
 .latex-setup-progress::-webkit-progress-value { background: var(--primary); }
@@ -23,4 +34,70 @@
 .latex-source { padding-right: 4.75rem; }
 .latex-editor [aria-label="LaTeX source"] { container-type: inline-size; }
 .latex-editor [aria-label="LaTeX source"] > .toc { position: absolute; right: 1.25rem; }
-.latex-editor .toc-popup { max-width: min(22rem, calc(100cqw - 5rem)); }
+/* This outline uses a single panel. Anchor it inside the source, toward the
+   text, with the same rail gap as Notes. */
+.latex-editor .toc-popup {
+  right: calc(100% + 6px);
+  --toc-panel-width: calc(100cqw - 5.5rem);
+}
+
+@container (max-width: 420px) {
+  .latex-editor .latex-toolbar { padding-inline: .375rem; }
+  .latex-editor .latex-reader-header { gap: .25rem; padding-inline: .375rem; }
+  .latex-editor .latex-toolbar > div { gap: .125rem; }
+  .latex-source { padding-right: 2.5rem; }
+  .latex-editor .toc-popup { --toc-panel-width: calc(100cqw - 3rem); }
+  .latex-editor [aria-label="LaTeX source"] > .toc { right: .5rem; }
+  .latex-editor .toc .toc-rail, .latex-editor .toc .toc-dash { padding-left: 0; }
+  .latex-editor .toc .toc-dash > span { max-width: 1rem; }
+}
+
+/* Match the amber Find highlights in Notes, including in dark mode. */
+.latex-source .latex-find-match { border-radius: 2px; background: oklch(0.88 0.16 90 / 0.55); }
+.latex-source .latex-find-current { background: oklch(0.8 0.17 65); }
+.dark .latex-source .latex-find-match { background: oklch(0.34 0.045 85); }
+.dark .latex-source .latex-find-current { background: oklch(0.38 0.06 60); }
+
+/* Keep long command names, asset paths and diagnostic text inside the pane. */
+.latex-editor .latex-source .cm-tooltip.cm-tooltip-autocomplete > ul {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 24px;
+  min-width: min(15.625rem, calc(100cqw - 2rem));
+  max-width: min(28rem, calc(100cqw - 2rem));
+}
+.latex-source .cm-completionLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.latex-editor .latex-source .cm-tooltip-lint {
+  max-width: min(28rem, calc(100cqw - 2rem));
+  padding: 4px;
+  font: 0.875rem/1.4 var(--font-sans);
+}
+.latex-editor .latex-source .cm-diagnostic {
+  margin-left: 0;
+  padding: 4px 6px;
+  border-left: none;
+  overflow-wrap: anywhere;
+}
+.latex-source .cm-diagnostic::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: .375rem;
+  height: .375rem;
+  margin-right: .5rem;
+  border-radius: 50%;
+  background: var(--destructive);
+}
+.latex-source .cm-diagnostic-warning::before { background: #b88922; }
+
+.latex-editor .latex-source .cm-tooltip-autocomplete ul li:is(:hover, [aria-selected="true"]) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.latex-editor .latex-source .cm-tooltip-autocomplete ul li:is(:hover, [aria-selected="true"]) .cm-completionDetail {
+  color: inherit;
+}

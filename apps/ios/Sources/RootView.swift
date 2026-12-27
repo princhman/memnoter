@@ -12,14 +12,23 @@ struct RootView: View {
     @State private var phoneColumn: NavigationSplitViewColumn = .sidebar
     private let isPhone = UIDevice.current.userInterfaceIdiom == .phone
     private var phoneSplitLayout: Bool { isPhone && horizontalSizeClass == .regular }
+    private var showCompactSidebarButton: Bool {
+        isPhone && horizontalSizeClass == .compact && !returnToFiles
+            && !returningToTodo
+            && !(selected == "questions" && session?.worksheetChrome != nil)
+    }
     private var canToggleSidebar: Bool { !isPhone || horizontalSizeClass == .regular }
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     /// Whether the sidebar column is really on screen; overlay and swipe presentation don't always update `columnVisibility`.
     @State private var sidebarOnScreen = true
     @AppStorage("selectedDestination") private var savedDestination = "home"
     private var selected: String? {
-        get { savedDestination }
-        nonmutating set { savedDestination = newValue ?? "home" }
+        // The sidebar has no Home row: on iPad, Home's place opens Review, as on the computer.
+        get { savedDestination == "home" && !isPhone && !store.modules.isEmpty ? "review" : savedDestination }
+        nonmutating set {
+            if selected == "todo", newValue != "todo" { todoSourceRequest.cancel() }
+            savedDestination = newValue ?? "home"
+        }
     }
     @AppStorage("skipCardsCreatedToday") private var skipCardsCreatedToday = false
     @AppStorage("sidebarVisible") private var sidebarVisible = true
@@ -29,9 +38,24 @@ struct RootView: View {
         nonmutating set { savedQuestionsScope = newValue ?? "" }
     }
     @State private var reviewModule: String?
+    @AppStorage("todoModuleScope") private var savedTodoScope = ""
+    private var todoScope: String? {
+        get { store.modules.contains { $0.id == savedTodoScope } ? savedTodoScope : nil }
+        nonmutating set {
+            if newValue != todoScope { todoSourceRequest.cancel() }
+            savedTodoScope = newValue ?? ""
+        }
+    }
+    private var todoListActive: Bool { selected == "todo" && (!isPhone || phoneSplitLayout || phoneColumn == .detail) }
+    @State private var todos = TodoStore()
+    @State private var todoCapture: TodoCapture?
+    @State private var returningToTodo = false
+    @State private var todoSourceRequest = TodoSourceRequest()
+    @State private var todoPdf: TodoPdfDestination?
     @State private var search = ""
     @State private var hits: [SearchHit] = []
-    @State private var showSearch = false
+    /// The review bar's own back button replaces the breadcrumb: in a study, Statistics or Cards.
+    @State private var reviewHidesBreadcrumb = false
     @State private var showSettings = false
     @State private var editingName = false
     @State private var rename: NoteModule?
@@ -42,7 +66,16 @@ struct RootView: View {
     @State private var prototypeDrawingAvailable = false
     @State private var showingPdfImporter = false
     @State private var pdfImportModuleId: String?
+    @State private var importWarning: String?
     @State private var filesModuleFilter: String?
+    @State private var librarySession: WebSession?
+    @State private var previewFile: LibraryDocument?
+    @State private var previewExpanded = false
+    @State private var previewLoaded = false
+    // Switching Files previews keeps the bar, list and old page as they are.
+    @State private var previewSwitching = false
+    @State private var previewCover: UIView?
+    private var immersive: Bool { (librarySession ?? session)?.immersivePreviewOpen == true }
     @State private var find = ""
     @State private var showingContents = false
     @State private var showingFind = false
@@ -54,13 +87,25 @@ struct RootView: View {
     @State private var folder: SidebarItem?
     @State private var folderName = ""
     @State private var deletingFolder: SidebarItem?
-    @AppStorage("sidebarSectionsEnabled") private var sidebarSectionsEnabled = false
+    @AppStorage("sidebarSectionsEnabled") private var defaultSections = false
+    @AppStorage("foldableBlocksInOutline") private var defaultBlocks = false
+    @AppStorage("moduleNavigation") private var moduleNavigation = ModuleNavigation()
+    @AppStorage("learnAhead") private var learnAhead = false
+    @AppStorage("autoCorrectPastedImages") private var adaptImages = false
+    @AppStorage("lectureRecording") private var lectureRecording = false
+    private func sectionsEnabled(_ id: String) -> Bool { moduleNavigation.sections[id] ?? defaultSections }
+    private var sidebarSectionsEnabled: Bool { store.modules.contains { sectionsEnabled($0.id) } }
     @State private var expandedSidebarModules: Set<String> = []
     @State private var savedSidebarSections: [String: SidebarSectionSnapshot] = [:]
     @State private var sidebarSectionRevisions: [String: Int] = [:]
+    @State private var movingSidebarSection = false
     @State private var sidebarEditMode: EditMode = .inactive
     @State private var detailWidth: CGFloat = 0
+    @State private var inkAnchor: CGRect?
     @State private var pdfToolsContentWidth: CGFloat = 0
+    // Rebuilds the trailing bar item once a PDF's tools have grown in, so the
+    // bar measures them again instead of pushing them off screen.
+    @State private var trailingRelayout = 0
     @State private var primaryLibraryDocumentId: String?
     @State private var standaloneLibraryDocument: LibraryDocument?
     var module: NoteModule? { store.modules.first { $0.id == selected } }
@@ -69,6 +114,7 @@ struct RootView: View {
         case "questions": questionsModule
         case "files": filesModuleFilter
         case "review": reviewModule
+        case "todo": todoScope
         default: module?.id
         }
     }
@@ -76,13 +122,16 @@ struct RootView: View {
     private var primaryFileContent: Bool {
         if isPhone { return session?.pdfReader != nil }
         guard let reader = session?.pdfReader else { return false }
-        return reader.fullscreen || (reader.activeId != nil && reader.activeId == primaryLibraryDocumentId)
+        return reader.fullscreen || session?.pdfCoveringNote == true
     }
+    private var libraryPdf: Bool { selected == "files" && previewFile?.kind == "pdf" }
     private var tabletBreadcrumbWidth: CGFloat {
-        let leading: CGFloat = tabletShowsSidebarButton ? 100 : 48
+        let leading: CGFloat = (tabletShowsSidebarButton ? 56 : 0) + (tabletBackAction != nil ? 56 : 0) + 36
         let trailing: CGFloat
-        if session?.pdfReader != nil {
-            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 112)
+        // A previewed PDF reserves room for its tools once they show, so the
+        // breadcrumb keeps its width while the file is switching.
+        if (libraryPdf && librarySession?.pdfReader != nil) || session?.pdfReader != nil {
+            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 132) + lectureInNoteTools
         } else if selected == "questions" {
             trailing = 180
         } else {
@@ -90,9 +139,13 @@ struct RootView: View {
         }
         return max(100, detailWidth - leading - trailing)
     }
+    /// A recording lecture joins the note's tool group, so the bar leaves room for it.
+    private var lectureInNoteTools: CGFloat {
+        store.lecture != nil && showsLectureControl && lectureJoinsNoteTools ? 52 : 0
+    }
     private var tabletPdfToolsWidth: CGFloat {
         // Leave room for the breadcrumb, sidebar and the pane toggle in the navigation bar.
-        max(88, detailWidth - (primaryFileContent ? 320 : 410))
+        return max(88, detailWidth - (primaryFileContent ? 320 : 410) - lectureInNoteTools - (tabletShowsSidebarButton && tabletBackAction != nil ? 48 : 0))
     }
     private var currentSection: String {
         if selected == "questions" { return primaryFileContent ? "files" : "questions" }
@@ -100,17 +153,25 @@ struct RootView: View {
         return selected ?? "home"
     }
     private var breadcrumbItem: String? {
+        // A previewed file names itself in the breadcrumb, so it needs no title row.
+        if selected == "files", !isPhone, let previewFile { return previewFile.displayName }
         guard module != nil || selected == "questions" else { return nil }
         if primaryFileContent { return session?.pdfReader?.activeId != nil ? session?.pdfReader?.title : nil }
         if selected == "questions" { return session?.worksheetChrome?.title }
-        return session?.state.focusedSectionPath.last?.title ?? module?.name
+        guard let session, let crumb = session.state.focusedSectionPath.last else { return module?.name }
+        // The full outline carries the same numbering as Contents, including folded ancestors.
+        if let number = session.allHeadings.first(where: { $0.id == crumb.id })?.number {
+            return "\(number) \(crumb.title)"
+        }
+        return crumb.title
     }
     private var sectionTitle: String {
         if selected == "questions" { return "Questions" }
+        if selected == "todo" { return "Todo" }
         return module?.name ?? (selected == "review" ? "Review" : selected == "files" ? "Files" : "Home")
     }
     private var sidebarDestination: String? {
-        if ["questions", "files", "review"].contains(selected ?? ""), let sectionScope { return sectionScope }
+        if ["questions", "files", "review", "todo"].contains(selected ?? ""), let sectionScope { return sectionScope }
         return selected
     }
     private var navigationWithPresentations: AnyView {
@@ -123,12 +184,15 @@ struct RootView: View {
                     if let session, session.ready {
                         _ = try await session.callEditor(.applyRemote, ["result": payload], parameters: ["result"])
                     }
+                    if let librarySession, librarySession.ready {
+                        _ = try await librarySession.callEditor(.applyRemote, ["result": payload], parameters: ["result"])
+                    }
                     if sidebarSectionsEnabled, let updates = (payload as? [String: Any])?["updates"] as? [[String: Any]] {
                         let updated = Set(updates.compactMap { $0["moduleId"] as? String })
                         for id in updated.intersection(expandedSidebarModules) { sidebarSectionRevisions[id, default: 0] += 1 }
                     }
                     await store.refresh()
-                    if let selected, selected != "home", selected != "review", selected != "files", selected != "questions", !store.modules.contains(where: { $0.id == selected }) { self.selected = "home" }
+                    if let selected, !isDestination(selected) { self.selected = "home"; returningToTodo = false }
                 } catch { store.error = error.localizedDescription }
             }
         }
@@ -141,6 +205,7 @@ struct RootView: View {
                 if let questionsModule, !store.modules.contains(where: { $0.id == questionsModule }) { self.questionsModule = nil }
                 session = restored
                 store.sync?.onFile = { module, json in
+                    NotificationCenter.default.post(name: .reviewFileArrived, object: client)
                     if let session, session.ready {
                         _ = try await session.callEditor(.fileStored, ["module": module, "file": try JSONSerialization.jsonObject(with: Data(json.utf8))], parameters: ["module", "file"])
                     }
@@ -160,6 +225,10 @@ struct RootView: View {
                 else { restored.onReady = restoreNavigation }
             }
         }
+        .task(id: store.client != nil) { await refreshTodos() }
+        .onReceive(NotificationCenter.default.publisher(for: .syncDidApply)) { _ in Task { await refreshTodos() } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in todos.today = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in todos.today = Date() }
         .task(id: SidebarTrackingRequest(generation: session?.generation, ready: session?.ready == true, enabled: sidebarSectionsEnabled)) {
             if !sidebarSectionsEnabled {
                 expandedSidebarModules.removeAll()
@@ -203,7 +272,7 @@ struct RootView: View {
         // branches so it has a stable presenter across focus changes.
         .sheet(isPresented: Binding(get: { isPhone && showingContents }, set: { if isPhone { showingContents = $0 } })) {
             if let session {
-                ContentsSheet(session: session, moduleName: module?.name ?? "Note") { showingContents = false }
+                ContentsSheet(session: session, moduleName: module?.name ?? "Note", showBlocks: module.flatMap { moduleNavigation.blocks[$0.id] } ?? defaultBlocks) { showingContents = false }
             }
         }
         .rootViewBoundary()
@@ -246,14 +315,27 @@ struct RootView: View {
                 } catch { store.error = error.localizedDescription }
             }
         }
-        .sheet(isPresented: $showSettings) { if let client = store.client { SettingsView(sync: store.sync, client: client, modules: store.modules, setChapterNumbering: setChapterNumbering, beforeRestore: { try await session?.flush(); store.sync?.pause() }, restored: { session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
-        .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: [.pdf], allowsMultipleSelection: true, onCompletion: importPdfs)
+        .sheet(isPresented: $showSettings) { if let client = store.client { SettingsView(sync: store.sync, client: client, modules: store.modules, currentModule: module?.id, setChapterNumbering: setChapterNumbering,
+            adaptExistingImages: {
+                guard let session, session.ready else { throw URLError(.cannotConnectToHost) }
+                _ = try await session.callEditor(.adaptExistingImages)
+            }, flushEditor: { try await librarySession?.flushForBackup(); try await session?.flushForBackup() }, restored: { discardLibraryPreview(); session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
+        .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: DocumentImport.contentTypes, allowsMultipleSelection: true, onCompletion: importPdfs)
+        .alert("Some presentation content could not be converted", isPresented: Binding(get: { importWarning != nil }, set: { if !$0 { importWarning = nil } })) {
+            Button("OK") { importWarning = nil }
+        } message: { Text(importWarning ?? "") }
         .rootViewBoundary()
     }
 
     private var navigationWithAlerts: AnyView {
         navigationWithPresentations
             .background { UpdateNoticeView(required: store.sync?.updateRequired == true) }
+        .todoCapturePanel(client: store.client, store: todos, capture: $todoCapture)
+        .modifier(LectureNotices(store: store))
+        .alert("Todo", isPresented: Binding(get: { todos.error != nil && todoCapture == nil },
+                                           set: { if !$0 { todos.error = nil } })) {
+            Button("OK") { todos.error = nil }
+        } message: { Text(todos.error ?? "") }
         .alert("Memnoter", isPresented: Binding(get: { store.error != nil || session?.error != nil }, set: { if !$0 { store.error = nil; session?.error = nil } })) { Button("OK") { store.error = nil; session?.error = nil } } message: { Text(store.error ?? session?.error ?? "") }
         .rootViewBoundary()
     }
@@ -263,6 +345,23 @@ struct RootView: View {
         .onChange(of: session?.questionsOpen) { _, _ in synchronizeQuestions() }
         .onChange(of: session?.questionsModuleId) { _, _ in synchronizeQuestions() }
         .onChange(of: session?.requestedModule) { _, _ in handleModuleRequest() }
+        .onChange(of: session?.generation, initial: true) { _, _ in
+            session?.noteTodoAction = { [weak session] in
+                if let session { captureNoteTodo(session) }
+            }
+        }
+        .onChange(of: session?.requestedTodoCapture?.id) { _, _ in
+            guard selected == "questions", let capture = session?.requestedTodoCapture,
+                  store.modules.contains(where: { $0.id == capture.moduleId }) else { return }
+            session?.requestedTodoCapture = nil
+            todoCapture = capture
+        }
+        .onChange(of: librarySession?.requestedModule) { _, destination in
+            guard let destination, let viewer = librarySession else { return }
+            viewer.requestedModule = nil
+            guard !busy, destination == previewFile?.moduleId, previewLoaded else { return }
+            navigate(destination, transferringQuote: true)
+        }
         .onChange(of: session?.requestedPdfImport) { _, _ in handlePdfImportRequest() }
         .onChange(of: showingPdfImporter) { _, shown in
             if !shown { handleModuleRequest(); handlePdfImportRequest() }
@@ -275,8 +374,18 @@ struct RootView: View {
 
     var body: AnyView {
         navigationWithRequests
-        .onChange(of: session?.imagePreviewOpen) { _, open in
-            if open == true {
+        .overlay {
+            if let session = librarySession ?? session {
+                PdfInkOverlay(session: session, anchor: $inkAnchor)
+                    .disabled(librarySession != nil && (busy || !previewLoaded))
+            }
+        }
+        .tint(Color("BrandAccent"))
+        .onChange(of: phoneSplitLayout && primaryFileContent) { _, editing in
+            if editing { columnVisibility = .detailOnly }
+        }
+        .onChange(of: immersive || previewExpanded) { _, open in
+            if open {
                 previewColumnVisibility = columnVisibility
                 columnVisibility = .detailOnly
             } else if let previous = previewColumnVisibility {
@@ -285,14 +394,35 @@ struct RootView: View {
             }
         }
         .onChange(of: columnVisibility) { _, visibility in
-            if isPhone || session?.imagePreviewOpen == true { return }
+            if isPhone || immersive || previewExpanded { return }
             if visibility == .all { sidebarVisible = true }
             else if visibility == .detailOnly { sidebarVisible = false }
         }
+        .onChange(of: session?.pdfReader != nil) { _, open in
+            guard open, !isPhone else { return }
+            Task { try? await Task.sleep(for: .milliseconds(300)); trailingRelayout += 1 }
+        }
         .onChange(of: showingFind) { _, shown in findFocused = shown }
+        .onChange(of: store.modules.map(\.id), initial: true) { previous, ids in
+            if previous != ids { filesModuleFilter = FilesView.validFilter(filesModuleFilter, moduleIDs: ids) }
+            todos.updateComposerModules(Set(ids))
+        }
+        .onChange(of: selected) { _, _ in
+            showingFind = false
+            find = ""
+        }
+        .onChange(of: todoListActive) { _, active in
+            if !active { todoSourceRequest.cancel() }
+        }
+        .onChange(of: sidebarOnScreen) { _, visible in
+            if visible, isPhone, !phoneSplitLayout { todoSourceRequest.cancel() }
+        }
         .onChange(of: image) { _, item in
-            guard let item, let id = session?.questionsOpen == true ? session?.worksheetAnswerModule : module?.id, let client = store.client else { return }
-            let answerTarget = session?.worksheetAnswerID
+            guard let item else { return }
+            guard let session, session.state.editable,
+                  let id = session.questionsOpen ? session.worksheetAnswerModule : module?.id,
+                  let client = store.client else { image = nil; return }
+            let answerTarget = session.worksheetAnswerID
             busy = true
             Task {
                 defer { busy = false; image = nil }
@@ -302,12 +432,16 @@ struct RootView: View {
                        capacity < Int64(data.count) {
                         throw CocoaError(.fileWriteOutOfSpace)
                     }
+                    @MainActor func canInsertPhoto() -> Bool {
+                        self.session === session && session.state.editable && answerTarget == session.worksheetAnswerID &&
+                            (answerTarget != nil ? session.worksheetAnswerModule == id && session.questionsOpen : !session.questionsOpen && module?.id == id)
+                    }
+                    guard canInsertPhoto() else { store.error = "The photo could not be inserted because the editor changed."; return }
                     let file: SavedFile = try await client.call("save_file", FileArgs(moduleId: id, bytes: Array(data), mimeType: item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"))
-                    guard answerTarget == session?.worksheetAnswerID,
-                          (answerTarget != nil ? session?.worksheetAnswerModule == id && session?.questionsOpen == true : module?.id == id) else { throw DrawingFailure.changed }
-                    let inserted = try await session?.execute(.insertImage, ["fileId": file.id, "alt": "Photo"]) as? Bool
+                    guard canInsertPhoto() else { store.error = "The photo could not be inserted because the editor changed."; return }
+                    let inserted = try await session.execute(.insertImage, ["fileId": file.id, "alt": "Photo"]) as? Bool
                     if inserted != true { throw URLError(.cannotCreateFile) }
-                    try await session?.flush()
+                    try await session.flush()
                 } catch { store.error = String(describing: error) }
             }
         }
@@ -318,7 +452,9 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { updateKeyboard($0, hiding: true) }
         .onReceive(NotificationCenter.default.publisher(for: .cardsDidChange)) { _ in Task { await store.refresh() } }
         .onReceive(NotificationCenter.default.publisher(for: .coreDidWrite)) { _ in store.sync?.nudge() }
-        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await store.refresh(); await session?.updateCardPreference() } }
+        .onChange(of: learnAhead) { _, _ in Task { await session?.updatePreferences() } }
+        .onChange(of: adaptImages) { _, _ in Task { await session?.updatePreferences() } }
+        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await store.refresh(); await session?.updatePreferences() } }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 backgroundWork?.cancel()
@@ -334,13 +470,18 @@ struct RootView: View {
                         UIApplication.shared.endBackgroundTask(task)
                     }
                     do {
+                        try await librarySession?.flush()
                         try await session?.worksheetDrawing.cancel()
                         try await session?.flush()
                         _ = try await store.sync?.pushAndWait()
                     } catch is CancellationError { }
                     catch { store.error = String(describing: error) }
                 }
-            } else { backgroundWork?.cancel(); store.sync?.resume(); Task { await store.refresh() } }
+            } else {
+                todos.today = Date()
+                todos.settleExpiredChecks()
+                backgroundWork?.cancel(); store.sync?.resume(); Task { await store.refresh(); await refreshTodos() }
+            }
         }
         .rootViewBoundary()
     }
@@ -365,31 +506,29 @@ struct RootView: View {
             } detail: {
                 detail
             }
+            // Keep one native sidebar and let the split view preserve the detail
+            // width while presenting it, so WebKit needn't reflow mid-slide.
+            .navigationSplitViewStyle(.prominentDetail)
         }
     }
 
     private var sidebar: AnyView {
-        RootSidebarList(selection: Binding(get: { sidebarDestination }, set: { if let destination = $0, isDestination(destination) { if destination == "review" { reviewModule = nil }; if destination == "files" { filesModuleFilter = nil }; navigate(destination) } }), destinations: sidebarDestinations, modules: sidebarModules, results: sidebarResults)
+        RootSidebarList(selection: Binding(get: { sidebarDestination }, set: { if let destination = $0, isDestination(destination) { selectSidebarDestination(destination) } }), destinations: sidebarDestinations, modules: sidebarModules, results: sidebarResults)
         .listStyle(.sidebar)
         .background { SidebarPresenceProbe(onScreen: $sidebarOnScreen) }
         .refreshable { await manualSync() }
         .environment(\.editMode, $sidebarEditMode)
-        .searchable(text: $search, isPresented: $showSearch, prompt: "Search notes")
         .background {
-            Button("Search modules") { if isPhone { phoneColumn = .sidebar }; columnVisibility = .all; showSearch = true }
-                .keyboardShortcut("k").hidden().accessibilityHidden(true)
             Button("New module", action: newModule).keyboardShortcut("n").hidden().accessibilityHidden(true)
-        }
-        .task(id: search) {
-            guard let client = store.client else { return }
-            do { let results: [SearchHit] = try await client.call("search_notes", SearchArgs(query: search)); if !Task.isCancelled { hits = results } }
-            catch { store.error = String(describing: error) }
         }
         .rootViewBoundary()
         .navigationTitle("Memnoter")
         .navigationBarTitleDisplayMode(isPhone ? .inline : .automatic)
         .toolbar(removing: .sidebarToggle)
         .toolbar {
+            if isPhone, let recorder = store.lecture, recorder.active != nil {
+                ToolbarItem(placement: .topBarLeading) { LectureControl(recorder: recorder) }
+            }
             // Keep separate native items for sidebar transitions. Inset the glyphs toward
             // each other because the system toolbar retains its minimum item spacing.
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -437,21 +576,41 @@ struct RootView: View {
         .rootViewBoundary()
     }
 
+    private func selectSidebarDestination(_ destination: String) {
+        if destination == "review" { reviewModule = nil }
+        if destination == "files" { filesModuleFilter = nil }
+        if destination == "todo" { todoScope = nil }
+        navigate(destination)
+    }
+
     private var sidebarDestinations: AnyView {
         AnyView(Group {
-            destinationLink("home") { Label("Home", systemImage: "house") }
+            destinationLink("files") { Label("Files", systemImage: "doc.text") }
+            if session != nil {
+                destinationLink("questions") { Label("Questions", systemImage: "questionmark.circle") }
+            }
             destinationLink("review") {
                 HStack {
                     Label("Review", systemImage: "rectangle.stack")
                     Spacer()
-                    Text("\(store.counts.reduce(0) { $0 + $1.learning }) / \(store.counts.reduce(0) { $0 + $1.review }) / \(store.counts.reduce(0) { $0 + $1.new })")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                        .accessibilityLabel("\(store.counts.reduce(0) { $0 + $1.learning }) learn, \(store.counts.reduce(0) { $0 + $1.review }) due, \(store.counts.reduce(0) { $0 + $1.new }) new")
+                    ReviewCountLabel(learning: store.counts.reduce(0) { $0 + $1.learning },
+                                     due: store.counts.reduce(0) { $0 + $1.review },
+                                     new: store.counts.reduce(0) { $0 + $1.new })
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
-            destinationLink("files") { Label("Files", systemImage: "doc.text") }
-            if session != nil {
-                destinationLink("questions") { Label("Questions", systemImage: "questionmark.circle") }
+            destinationLink("todo") {
+                HStack {
+                    Label("Todo", systemImage: "checklist")
+                    Spacer()
+                    if todos.dueCount > 0 {
+                        Text(todos.dueCount.formatted()).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                            .accessibilityLabel("\(todos.dueCount) due")
+                    }
+                }
+                .accessibilityIdentifier("sidebar.todo")
             }
         })
     }
@@ -459,13 +618,16 @@ struct RootView: View {
         AnyView(Group {
             Section {
                 let rows = SidebarLayout.rows(items: store.sidebarItems, modules: store.modules)
-                if sidebarSectionsEnabled && !sidebarEditMode.isEditing {
+                if sidebarSectionsEnabled && sidebarEditMode.isEditing && UIDevice.current.userInterfaceIdiom == .pad {
+                    tabletSidebarEditingRows(rows)
+                } else if sidebarSectionsEnabled && !sidebarEditMode.isEditing {
                     ForEach(rows) { row in
                         switch row {
                         case .folder(let item): folderRow(item)
                         case .module(let item, let module):
-                            moduleRow(module, inFolder: item.folder_id != nil, showsSections: true)
-                            if expandedSidebarModules.contains(module.id) {
+                            let enabled = sectionsEnabled(module.id)
+                            moduleRow(module, inFolder: item.folder_id != nil, showsSections: enabled)
+                            if enabled && expandedSidebarModules.contains(module.id) {
                                 sidebarSectionRows(module, inFolder: item.folder_id != nil)
                             }
                         }
@@ -503,12 +665,79 @@ struct RootView: View {
             }
         })
     }
+
+    private func tabletSidebarEditingRows(_ rows: [SidebarRow]) -> some View {
+        // Keep one List row per element so onMove offsets include the expanded chapters.
+        let editingRows = rows.flatMap { row -> [SidebarEditingRow] in
+            guard case .module(let item, let module) = row, sectionsEnabled(module.id),
+                  expandedSidebarModules.contains(module.id),
+                  let snapshot = session?.sidebarSections(for: module.id) ?? savedSidebarSections[module.id],
+                  snapshot.error == nil else { return [.item(row)] }
+            let canMove = snapshot.sections.count > 1 && session?.ready == true && !movingSidebarSection
+            return [.item(row)] + snapshot.sections.map {
+                .section(module, $0, inFolder: item.folder_id != nil, canMove: canMove)
+            }
+        }
+        return ForEach(editingRows) { row in
+            switch row {
+            case .item(.folder(let item)):
+                folderRow(item)
+            case .item(.module(let item, let module)):
+                moduleRow(module, inFolder: item.folder_id != nil, showsSections: sectionsEnabled(module.id))
+            case .section(let module, let section, let inFolder, let canMove):
+                SidebarChapterRow(
+                    module: module, section: section,
+                    focused: selected == module.id && session?.sidebarSections(for: module.id)?.focusedKey == section.key,
+                    inFolder: inFolder
+                ) { target in
+                    navigate(module.id, sidebarTarget: .section(target))
+                }
+                .moveDisabled(!canMove)
+            }
+        }
+        .onMove { source, destination in
+            guard let first = source.first, editingRows.indices.contains(first),
+                  (0...editingRows.count).contains(destination) else { return }
+            switch editingRows[first] {
+            case .item:
+                guard source.allSatisfy({ editingRows[$0].item != nil }) else { return }
+                let itemSource = IndexSet(source.map { editingRows.prefix($0).compactMap(\.item).count })
+                let itemDestination = editingRows.prefix(destination).compactMap(\.item).count
+                let items = store.sidebarItems
+                Task { await store.saveSidebar(SidebarLayout.move(items: items, rows: rows, from: itemSource, to: itemDestination)) }
+            case .section(let module, let heading, _, let canMove):
+                guard canMove, !movingSidebarSection, source.count == 1,
+                      destination != first, destination != first + 1, let session, session.ready else { return }
+                let movingDown = destination > first
+                let anchorIndex = movingDown ? destination - 1 : destination
+                guard let anchor = editingRows[anchorIndex].section(in: module.id) else { return }
+                movingSidebarSection = true
+                Task {
+                    defer {
+                        movingSidebarSection = false
+                        sidebarSectionRevisions[module.id, default: 0] += 1
+                    }
+                    do {
+                        try await session.reorderSidebarSection(module.id, heading: heading.key, anchor: anchor.key,
+                                                                after: movingDown)
+                    } catch { store.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
     private var sidebarResults: AnyView {
         AnyView(Group {
             if !search.isEmpty {
                 Section("Search results") {
                     ForEach(hits, id: \.module_id) { hit in
-                        destinationLink(hit.module_id) { VStack(alignment: .leading) { Text(hit.name); Text(hit.snippet.filter { !$0.isASCII || !$0.isNewline && !$0.unicodeScalars.contains(where: { $0.value < 32 }) }).font(.caption).lineLimit(2) } }
+                        destinationLink(hit.module_id) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hit.name).lineLimit(isPhone ? 1 : 2).truncationMode(.middle)
+                                Text(hit.snippet.filter { !$0.isASCII || !$0.isNewline && !$0.unicodeScalars.contains(where: { $0.value < 32 }) })
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
                     }
                 }
             }
@@ -518,8 +747,10 @@ struct RootView: View {
     @ViewBuilder private var sidebarBottomControls: some View {
         if let sync = store.sync, sync.account != nil {
             Button { Task { await manualSync() } } label: {
-                if sync.isSyncingNow { ProgressView().offset(x: phoneSplitLayout ? 0 : 6).accessibilityLabel("Syncing") }
-                else { Label("Sync now", systemImage: "arrow.triangle.2.circlepath").offset(x: phoneSplitLayout ? 0 : 6) }
+                Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+                    .opacity(sync.isSyncingNow ? 0 : 1)
+                    .overlay { if sync.isSyncingNow { ProgressView().controlSize(.small) } }
+                    .offset(x: phoneSplitLayout ? 0 : 6)
             }
             .disabled(sync.isSyncingNow)
             .accessibilityLabel("Sync now")
@@ -533,30 +764,55 @@ struct RootView: View {
     @AppStorage("worksheet.drawing.height") private var worksheetDrawingHeight = 0.55
 
     private var detail: AnyView {
-        VStack(spacing: 0) {
-            if selected == "review", let client = store.client {
+        let preparingTodoHeading = todoSourceRequest.isOpeningHeading
+        return ZStack {
+          VStack(spacing: 0) {
+            if selected == "todo" && !preparingTodoHeading {
+                Color(uiColor: .systemBackground)
+            } else if selected == "review", let client = store.client {
                 ReviewView(client: client, directory: store.directory, moduleId: reviewModule,
                            preferences: store.preferences,
                            compactBreadcrumb: usesCompactReviewToolbar ? { width in AnyView(compactReviewBreadcrumb(width)) } : nil,
-                           editCard: editReviewCard)
+                           editCard: editReviewCard, openNote: { destination in
+                               guard selected == "review" else { return }
+                               guard store.modules.contains(where: { $0.id == destination }) else {
+                                   store.error = "This note is no longer available."
+                                   return
+                               }
+                               navigate(destination)
+                           }, hidesBreadcrumb: $reviewHidesBreadcrumb)
                     .id(reviewModule ?? "all")
             } else if selected == "files", let client = store.client {
-                FilesView(client: client, modules: store.modules, moduleFilter: $filesModuleFilter, busy: busy, open: openLibraryDocument, addPdf: beginPdfImport)
+                library(client)
                     .fullScreenCover(item: $standaloneLibraryDocument) { document in
-                        StandalonePdfReader(client: client, document: document)
+                        if document.kind == "pdf" {
+                            StandalonePdfReader(client: client, document: document, todos: todos)
+                        } else if document.kind == "handwriting" {
+                            if isPhone {
+                                NavigationStack {
+                                    ContentUnavailableView("Open on iPad", systemImage: "signature")
+                                        .navigationTitle(document.displayName)
+                                        .toolbar {
+                                            ToolbarItem(placement: .cancellationAction) {
+                                                Button("Close handwriting", systemImage: "xmark") { standaloneLibraryDocument = nil }
+                                                    .labelStyle(.iconOnly)
+                                            }
+                                        }
+                                }
+                            } else {
+                                HandwritingEditor(document: document, client: client, directory: store.directory, preferences: store.preferences)
+                            }
+                        } else {
+                            StandaloneDocumentReader(client: client, directory: store.directory, preferences: store.preferences, document: document)
+                        }
                     }
-            } else if (module != nil || selected == "questions"), let session {
+            } else if (module != nil || selected == "questions" || preparingTodoHeading), let session {
                 if showingFind && selected != "questions" {
-                    if isPhone {
-                        HStack {
-                            TextField("Find in note", text: $find).focused($findFocused).textFieldStyle(.roundedBorder)
-                                .onChange(of: find) { _, value in session.exec(.find, ["text": value]) }
-                            Button("Done") { showingFind = false; find = ""; session.exec(.find, ["text": ""]) }
-                        }.padding()
-                    } else {
-                        TextField("Find in note", text: $find).focused($findFocused).textFieldStyle(.roundedBorder).padding()
+                    HStack {
+                        TextField("Find in note", text: $find).focused($findFocused).textFieldStyle(.roundedBorder)
                             .onChange(of: find) { _, value in session.exec(.find, ["text": value]) }
-                    }
+                        Button("Done") { closeFind() }
+                    }.padding()
                 }
                 GeometryReader { available in
                     ZStack(alignment: .bottom) {
@@ -567,8 +823,10 @@ struct RootView: View {
                                 // WebKit can hide the keyboard while selecting text. Keep
                                 // formatting available for the retained selection, also
                                 // when an iPad hardware keyboard has no onscreen frame.
-                                let showBar = ((selected != "questions" && !session.questionsOpen) || session.worksheetAnswerFocused) && session.worksheetDrawing.request == nil && (keyboardDocked || session.state.hasSelection) && session.state.suppressKeyboard != true && !session.pdfCoveringNote && !session.pdfFocused
                                 let editorFrame = geometry.frame(in: .global)
+                                // A hardware keyboard can focus the editor without sending a frame notification.
+                                let hardwareFocus = session.state.hasFocus && !editorFrame.intersects(keyboardFrame)
+                                let showBar = ((selected != "questions" && !session.questionsOpen) || session.worksheetAnswerFocused) && session.worksheetDrawing.request == nil && (keyboardDocked || hardwareFocus || session.state.hasSelection) && session.state.suppressKeyboard != true && !session.pdfCoveringNote && !session.pdfFocused
                                 // Also keep the caret above an undocked/floating keyboard
                                 // when it overlaps this editor column.
                                 let keyboardInset = editorFrame.intersects(keyboardFrame) ? max(0, editorFrame.maxY - keyboardFrame.minY) : 0
@@ -577,10 +835,12 @@ struct RootView: View {
                                         if !session.drawerGestureActive { session.bottomInset = overlap }
                                     }
                                 if showBar {
-                                    FormattingBar(session: session, maximumWidth: max(0, geometry.size.width - 32), image: $image, busy: busy)
+                                    FormattingBar(session: session, maximumWidth: max(0, geometry.size.width - 32), image: $image,
+                                                  busy: busy, insertNoteDrawing: isPhone && module != nil ? { newDrawing() } : nil)
                                         .padding(16)
                                         .padding(.bottom, keyboardInset)
-                                        .disabled(!session.state.editable)
+                                        .disabled(!session.state.editable || todoCapture != nil)
+                                        .opacity(todoCapture == nil ? 1 : 0)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                                 }
                                 }
@@ -595,6 +855,8 @@ struct RootView: View {
                         }
                     }.clipped()
                 }
+                .allowsHitTesting(selected != "todo")
+                .accessibilityHidden(selected == "todo")
                 .ignoresSafeArea(.container, edges: questionsUnderBar ? .top : [])
 
             } else {
@@ -602,41 +864,83 @@ struct RootView: View {
                     .disabled(busy)
             }
         }
+          if let client = store.client, selected == "todo" || returningToTodo {
+              TodoView(client: client, store: todos, modules: store.modules, moduleId: todoScope,
+                       active: todoListActive,
+                       open: openTodoSource)
+                  .background(Color(uiColor: .systemBackground))
+                  .opacity(selected == "todo" ? 1 : 0)
+                  .allowsHitTesting(selected == "todo")
+                  .accessibilityHidden(selected != "todo")
+                  .fullScreenCover(item: $todoPdf) { target in
+                      StandalonePdfReader(client: client, document: target.document, todos: todos,
+                                          initialPage: target.page)
+                  }
+          }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
         .onChange(of: session?.filesOpen) { _, open in
             if open != true { primaryLibraryDocumentId = nil }
         }
-        .ignoresSafeArea(.keyboard)
-        .ignoresSafeArea(.container, edges: session?.imagePreviewOpen == true ? .all : (questionsUnderBar ? .top : []))
-        .toolbar(session?.imagePreviewOpen == true ? .hidden : .automatic, for: .navigationBar)
-        .statusBarHidden(session?.imagePreviewOpen == true)
+        .ignoresSafeArea(selected == "todo" ? [] : .keyboard)
+        .ignoresSafeArea(.container, edges: immersive ? .all : (questionsUnderBar ? .top : []))
+        .toolbar(immersive ? .hidden : .automatic, for: .navigationBar)
+        .statusBarHidden(immersive)
         .toolbar(removing: .sidebarToggle)
-        // The worksheet's own chevron returns to questions; the stack's back would leave the module.
-        .navigationBarBackButtonHidden(isPhone && selected == "questions" && session?.worksheetChrome != nil)
+        // In portrait the sidebar is the previous column. Keep its icon the
+        // same as in landscape, reserving chevrons for in-content navigation.
+        .navigationBarBackButtonHidden(isPhone && (horizontalSizeClass == .compact || returnToFiles || returningToTodo || (selected == "questions" && session?.worksheetChrome != nil)))
         // PDF controls own the iPad bar; a competing title can collapse to just an ellipsis.
         .modifier(QuestionScrollEdge(hidden: questionsUnderBar))
         .toolbarBackground(questionsUnderBar ? .hidden : .automatic, for: .navigationBar)
-        .navigationTitle(!isPhone || selected == "questions" || phoneSplitLayout || module != nil || ["files", "review"].contains(selected ?? "") ? "" : sectionTitle)
+        .navigationTitle(!isPhone || selected == "questions" || phoneSplitLayout || module != nil || ["files", "review", "todo"].contains(selected ?? "") ? "" : sectionTitle)
         .navigationBarTitleDisplayMode(.inline)
         .rootViewBoundary()
         .toolbar {
-            if !isPhone {
-                // An empty item still draws a blank glass circle, so add it only with content.
-                if tabletShowsSidebarButton || tabletBackAction != nil {
+            if showCompactSidebarButton {
                 ToolbarItem(placement: .topBarLeading) {
-                    TabletBackControls(showSidebar: tabletShowsSidebarButton, back: tabletBackAction) {
-                        if columnVisibility == .detailOnly {
-                            withAnimation { columnVisibility = .all }
-                        } else {
-                            // The binding still says "shown" after an overlay was dismissed; re-assert it.
-                            columnVisibility = .detailOnly
-                            DispatchQueue.main.async { withAnimation { columnVisibility = .all } }
-                        }
-                    }
-                }
+                    CompactSidebarButton { todoSourceRequest.cancel() }
                 }
                 if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
-                ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
+            }
+            if isPhone && returningToTodo && session?.pdfReader == nil {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: backToTodo) { Image(systemName: "chevron.backward") }
+                        .accessibilityLabel("Back to Todo")
+                }
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+            }
+            if !isPhone {
+                if tabletShowsSidebarButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            if columnVisibility == .detailOnly {
+                                withAnimation { columnVisibility = .all }
+                            } else {
+                                columnVisibility = .detailOnly
+                                DispatchQueue.main.async { withAnimation { columnVisibility = .all } }
+                            }
+                        } label: { Image(systemName: "sidebar.left") }
+                        .accessibilityLabel("Toggle Sidebar")
+                    }
+                    if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+                }
+                if let back = tabletBackAction {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: back) { Image(systemName: "chevron.backward") }
+                            .accessibilityLabel(fileBackLabel)
+                    }
+                    if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+                }
+                // A study, Statistics and Cards have their own bar, led by back.
+                if !(selected == "review" && reviewHidesBreadcrumb) {
+                    ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
+                }
+            }
+            // While recording, the stop button follows you around the app.
+            if let recorder = store.lecture, showsLectureControl, !lectureJoinsNoteMenu, !lectureJoinsNoteTools {
+                ToolbarItem(placement: .topBarTrailing) { LectureControl(recorder: recorder, moduleId: module?.id) }
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
             }
             if selected == "questions" {
                 if !isPhone, session?.pdfReader == nil, let chrome = session?.worksheetChrome {
@@ -653,10 +957,10 @@ struct RootView: View {
                             if chrome.count <= 3 && detailWidth >= 650 {
                                 ForEach(0..<chrome.count, id: \.self) { index in
                                     Button { session?.worksheetQuestion(index) } label: {
-                                        fittedText(chrome.label(index), width: min(160, detailWidth * 0.3 / CGFloat(chrome.count)))
+                                        fittedText(chrome.label(index), width: questionLabelWidth(chrome, index: index))
                                             .font(.subheadline.weight(.medium)).padding(.horizontal, 6).frame(minWidth: 30, minHeight: 30)
-                                            .foregroundStyle(index == chrome.index ? Color.white : Color.primary)
-                                            .background(index == chrome.index ? DrawingStyle.accent : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                            .foregroundStyle(index == chrome.index ? DrawingStyle.onAccent : Color.primary)
+                                            .background(index == chrome.index ? DrawingStyle.accent : .clear, in: selectionShape(compactRadius: 8))
                                     }.buttonStyle(.plain).accessibilityLabel("Question \(chrome.label(index))")
                                 }
                             } else {
@@ -665,8 +969,9 @@ struct RootView: View {
                                         Button("Question \(chrome.label(index))") { session?.worksheetQuestion(index) }
                                     }
                                 } label: {
-                                    fittedText("\(chrome.label(chrome.index)) (\(chrome.index + 1)/\(chrome.count))", width: 100)
+                                    questionMenuLabel(chrome, tablet: true)
                                 }
+                                .accessibilityLabel("Question \(chrome.label(chrome.index)), \(chrome.index + 1) of \(chrome.count)")
                             }
                             Button { session?.worksheetQuestion(chrome.index + 1) } label: { Image(systemName: "chevron.right") }
                                 .disabled(chrome.index + 1 >= chrome.count).accessibilityLabel("Next question")
@@ -677,32 +982,30 @@ struct RootView: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         HStack(spacing: 4) {
-                            if chrome.finished == true {
-                                Button { session?.worksheetAction() } label: { Image(systemName: "xmark") }
-                                    .accessibilityLabel("Close worksheet")
-                            } else {
+                            if chrome.finished != true {
                                 Button("Finish") { session?.worksheetAction("worksheet-finish") }
-                                    .buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                    .buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(DrawingStyle.onAccent)
                                     .padding(.horizontal, 14).frame(height: 34)
                                     .background(DrawingStyle.accent, in: Capsule())
                             }
+                            worksheetScore(chrome)
                             worksheetOpenBesideButton()
                         }.fixedSize()
                     }
 
                 }
             }
-            if isPhone && !usesCompactReviewToolbar && (selected != "questions" || session?.worksheetChrome == nil) {
-                ToolbarItem(placement: phoneSplitLayout || session?.pdfReader == nil ? .topBarLeading : .principal) {
-                    if isPhone, module != nil, let reader = session?.pdfReader {
+            // Compact Home already has a centered navigation title.
+            if isPhone && !usesCompactReviewToolbar && (selected != "home" || phoneSplitLayout)
+                && (selected != "questions" || session?.worksheetChrome == nil) {
+                ToolbarItem(placement: session?.pdfReader == nil ? .topBarLeading : .principal) {
+                    if module != nil || selected == "questions", let reader = session?.pdfReader {
                         Text(reader.title).lineLimit(1).truncationMode(.middle)
                             .accessibilityIdentifier("module.title")
-                    } else if isPhone, module != nil || ["files", "review", "questions"].contains(selected ?? "") {
+                    } else if module != nil || ["files", "review", "questions", "todo"].contains(selected ?? "") {
                         phoneBreadcrumb
                     } else {
-                        Text(module != nil && session?.state.focusedSectionId != nil
-                             ? session?.state.focusedSectionPath.last?.title ?? module?.name ?? "Section"
-                             : sectionTitle)
+                        Text(sectionTitle)
                             .lineLimit(1).truncationMode(.tail)
                             .accessibilityIdentifier("module.title")
                     }
@@ -717,6 +1020,18 @@ struct RootView: View {
                         .accessibilityLabel("Show Sidebar")
                 }
             }
+            if libraryPdf, let viewer = librarySession {
+                tabletPaneToolbar(viewer)
+            } else if !isPhone, selected == "files", previewFile != nil, !immersive, !previewFullScreen {
+                // As for a PDF: the preview's own buttons sit in the bar, not in a row above it.
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(previewExpanded ? "Exit full screen" : "Open full screen",
+                           systemImage: previewExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                        previewExpanded.toggle()
+                    }
+                    Button("Close preview", systemImage: "xmark", action: closeLibraryPreview)
+                }
+            }
             if let session, module != nil || selected == "questions",
                !session.questionsOpen || session.questionsModuleId != nil || session.pdfReader != nil
                    || (isPhone && selected == "questions" && session.worksheetChrome != nil),
@@ -724,13 +1039,13 @@ struct RootView: View {
                 // The open PDF's tools sit in their own glass group, above the pane.
                 if isPhone, let reader = session.pdfReader {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { session.pdfCommand(.backToNote) } label: {
-                            Label("Note", systemImage: "xmark")
+                        Button(action: leaveFile) {
+                            Label(returningToTodo ? "Todo" : returnToFiles ? "Files" : selected == "questions" ? "Questions" : "Note", systemImage: returningToTodo || returnToFiles ? "chevron.backward" : "xmark")
                         }
                         .labelStyle(.titleAndIcon)
-                        .accessibilityLabel("Back to note")
+                        .accessibilityLabel(fileBackLabel)
                     }
-                    if reader.activeId != nil {
+                    if reader.supportsReaderTools {
                         ToolbarItem(placement: .topBarTrailing) {
                             PdfPageButton(session: session, reader: reader)
                                 .font(.subheadline)
@@ -740,26 +1055,19 @@ struct RootView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             compactPdfActions(session, reader: reader)
-                        } label: { Label("PDF actions", systemImage: "ellipsis.circle") }
-                        .accessibilityLabel("PDF actions")
+                        } label: { Label(reader.supportsReaderTools ? "PDF actions" : "File actions", systemImage: "ellipsis.circle") }
                     }
                 } else if primaryFileContent, let reader = session.pdfReader {
                     ToolbarItem(placement: .primaryAction) {
-                        TabletPdfTools(session: session, reader: reader, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 }) {
-                            if let id = module?.id { beginPdfImport(id) }
-                        }
+                        TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth,
+                                       measuredWidth: { pdfToolsContentWidth = $0 }, addPdf: { beginPdfImport(reader.moduleId) },
+                                       addTodo: { capturePdfTodo(reader) })
                     }
 
                 }
 
                 if !isPhone && !primaryFileContent && session.worksheetChrome == nil {
-                    // One stable item prevents native glass groups from morphing when a PDF opens.
-                    if #available(iOS 26.0, *) {
-                        ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
-                            .sharedBackgroundVisibility(.hidden)
-                    } else {
-                        ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
-                    }
+                    tabletPaneToolbar(session)
                 } else if isPhone && session.pdfReader == nil {
                     if selected == "questions", let chrome = session.worksheetChrome {
                         // Worksheet: the same native controls as iPad, so the web header stays hidden.
@@ -773,7 +1081,7 @@ struct RootView: View {
                                     Button("Question \(chrome.label(index))") { session.worksheetQuestion(index) }
                                 }
                             } label: {
-                                Text("\(chrome.label(chrome.index)) (\(chrome.index + 1)/\(chrome.count))").font(.subheadline.weight(.medium))
+                                questionMenuLabel(chrome, tablet: false)
                             }
                             .accessibilityLabel("Question \(chrome.label(chrome.index)), \(chrome.index + 1) of \(chrome.count)")
                         }
@@ -790,13 +1098,11 @@ struct RootView: View {
                                 if chrome.status == "Save failed" {
                                     Button { session.worksheetAction("worksheet-retry") } label: { Image(systemName: "exclamationmark.triangle") }
                                         .accessibilityLabel("Save failed. Retry")
-                                } else if chrome.finished == true {
-                                    Button { session.worksheetAction() } label: { Image(systemName: "xmark") }
-                                        .accessibilityLabel("Close worksheet")
-                                } else {
+                                } else if chrome.finished != true {
                                     Button("Finish") { session.worksheetAction("worksheet-finish") }
                                         .font(.subheadline.weight(.semibold))
                                 }
+                                worksheetScore(chrome)
                                 worksheetOpenBesideButton()
                             }.fixedSize()
                         }
@@ -805,15 +1111,28 @@ struct RootView: View {
                     } else {
                         // One menu beside the breadcrumb instead of a row the system folds into its own "…".
                         ToolbarItem(placement: .topBarTrailing) {
-                            Menu { phoneNoteMenu(session) } label: { Image(systemName: "ellipsis") }
-                                .accessibilityLabel("Note actions")
-                                .accessibilityValue(session.saveStatus)
+                            // One item, or the system folds the pair into its own "…".
+                            HStack(spacing: 16) {
+                                if let recorder = store.lecture, showsLectureControl {
+                                    LectureControl(recorder: recorder, moduleId: module?.id)
+                                }
+                                Menu { phoneNoteMenu(session) } label: { Image(systemName: "ellipsis") }
+                                    .accessibilityLabel("Note actions")
+                                    .accessibilityValue(session.saveStatus)
+                            }.fixedSize().padding(.horizontal, showsLectureControl ? 8 : 0)
                         }
                     }
                 }
             }
         }
         .rootViewBoundary()
+    }
+
+    @ViewBuilder private func worksheetScore(_ chrome: WorksheetChrome) -> some View {
+        if let score = chrome.score, !score.isEmpty {
+            Text(score).font(.subheadline.weight(.semibold)).monospacedDigit().padding(.leading, 10)
+                .accessibilityIdentifier("worksheet.score")
+        }
     }
 
     private func worksheetOpenBesideButton() -> some View {
@@ -825,28 +1144,44 @@ struct RootView: View {
         .accessibilityLabel("Open beside")
     }
 
+    @ToolbarContentBuilder private func tabletPaneToolbar(_ session: WebSession) -> some ToolbarContent {
+        // One stable item prevents native glass groups from morphing when a PDF opens.
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session).id(trailingRelayout) }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session).id(trailingRelayout) }
+        }
+    }
+
     private func tabletTrailingControls(_ session: WebSession) -> some View {
-        TabletTrailingControls(session: session, busy: busy,
+        let preview = libraryPdf ? LibraryPdfActions(expanded: previewExpanded, toggle: { previewExpanded.toggle() },
+                                                   close: closeLibraryPreview, open: switchLibraryPreview) : nil
+        return TabletTrailingControls(session: session, busy: shownBusy,
             noteTools: AnyView(Group {
                 if session.questionsOpen { TabletQuestionTools(session: session) }
                 else { tabletNoteTools(session) }
             }),
             pdfTools: AnyView(Group {
                 if let reader = session.pdfReader {
-                    TabletPdfTools(session: session, reader: reader, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 }) {
-                        if let id = module?.id { beginPdfImport(id) }
-                    }
+                    TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 },
+                                   addPdf: { beginPdfImport(reader.moduleId) }, library: preview, addTodo: { capturePdfTodo(reader) })
                     .padding(.horizontal, 4)
+                    .disabled(preview != nil && (shownBusy || !previewLoaded))
                 }
-            }))
+            }), closePreview: previewExpanded ? nil : preview?.close, showsFilesToggle: preview == nil || !previewExpanded)
     }
 
     private func tabletNoteTools(_ session: WebSession) -> some View {
         TabletNoteTools(session: session,
                         showingContents: $showingContents,
                         actions: AnyView(noteActions(session)),
-                        contents: AnyView(ContentsPopover(session: session, moduleName: module?.name ?? "Note") { showingContents = false }),
-                        hasPdf: session.pdfReader != nil)
+                        contents: AnyView(ContentsPopover(session: session, moduleName: module?.name ?? "Note", showBlocks: module.flatMap { moduleNavigation.blocks[$0.id] } ?? defaultBlocks) { showingContents = false }),
+                        hasPdf: session.pdfReader != nil,
+                        lecture: store.lecture.flatMap { recorder in
+                            showsLectureControl && lectureJoinsNoteTools
+                                ? AnyView(LectureControl(recorder: recorder, moduleId: module?.id, inGroup: true)) : nil
+                        })
     }
 
     /// UIKit moves the sidebar column without SwiftUI geometry always noticing, so trust either signal that says hidden.
@@ -856,35 +1191,100 @@ struct RootView: View {
         !isPhone && selected == "questions" && session?.pdfReader == nil && !(session?.filesOpen == true && session?.worksheetChrome == nil)
     }
     private var tabletShowsSidebarButton: Bool {
-        canToggleSidebar && (columnVisibility == .detailOnly || !sidebarOnScreen)
+        // The iPad sidebar lies over the page, so the button stays put and the
+        // bar doesn't shift when it opens.
+        canToggleSidebar && !previewFullScreen && (!isPhone || columnVisibility == .detailOnly || !sidebarOnScreen)
+    }
+    /// A full-screen Files preview shows only a back button, its name and a PDF's tools.
+    private var shownBusy: Bool { busy && !previewSwitching }
+    private var previewFullScreen: Bool {
+        !isPhone && selected == "files" && previewFile != nil && previewExpanded && !immersive
+    }
+    private var returnToFiles: Bool { primaryLibraryDocumentId != nil && primaryFileContent }
+    private var fileBackLabel: String {
+        returningToTodo ? "Back to Todo" : previewFullScreen ? "Exit full screen" : returnToFiles ? "Back to files" : selected == "questions" ? "Back to questions" : "Back to note"
+    }
+    private func leaveFile() {
+        if returningToTodo { backToTodo() }
+        else if returnToFiles { navigate("files") }
+        else { session?.pdfCommand(.backToNote) }
     }
     private var tabletBackAction: (() -> Void)? {
+        if returningToTodo { return backToTodo }
+        if previewFullScreen { return { previewExpanded = false } }
+        if selected == "files" { return nil }
+        if primaryFileContent, let reader = session?.pdfReader,
+           returnToFiles || selected == "questions" || !reader.fullscreen || !reader.supportsReaderTools {
+            return leaveFile
+        }
         guard selected == "questions" else { return nil }
-        if primaryFileContent { return { session?.pdfCommand(.backToNote) } }
         if session?.worksheetChrome != nil { return { session?.worksheetAction() } }
         return nil
     }
+    private func questionLabelWidth(_ chrome: WorksheetChrome, index: Int) -> CGFloat {
+        min(TabletBreadcrumb.textWidth(chrome.label(index)), detailWidth * 0.3 / CGFloat(max(1, chrome.count)))
+    }
+
+    private func questionMenuWidth(_ chrome: WorksheetChrome) -> CGFloat {
+        let label = "\(chrome.label(chrome.index)) (\(chrome.index + 1)/\(chrome.count))"
+        return min(TabletBreadcrumb.textWidth(label) + 6, max(100, detailWidth * 0.2))
+    }
+
+    private func questionMenuLabel(_ chrome: WorksheetChrome, tablet: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(chrome.label(chrome.index)).lineLimit(1)
+            Text("(\(chrome.index + 1)/\(chrome.count))").fixedSize()
+        }
+        .font(.subheadline.weight(.medium))
+        .frame(width: tablet ? questionMenuWidth(chrome) : nil)
+    }
+
     @ViewBuilder private var tabletBreadcrumb: some View {
-        if selected == "questions", !primaryFileContent, let worksheet = session?.worksheetChrome {
+        if previewFullScreen, let previewFile {
+            TabletWorksheetTitle(title: previewFile.displayName, maximumWidth: max(100, detailWidth - 160 - (libraryPdf ? pdfToolsContentWidth : 0)))
+        } else if selected == "questions", !primaryFileContent, let worksheet = session?.worksheetChrome {
             let leading: CGFloat = tabletShowsSidebarButton ? 130 : 80
             let history: CGFloat = session?.worksheetAnswerFocused == true && session?.worksheetDrawing.request == nil ? 88 : 0
-            let navigation: CGFloat = worksheet.count <= 3 && detailWidth >= 650 ? 92 + CGFloat(worksheet.count) * 46 : 174
-            let finishAndOpenBeside: CGFloat = worksheet.status == "Save failed" ? 180 : 140
+            let navigation: CGFloat = worksheet.count <= 3 && detailWidth >= 650
+                ? (0..<worksheet.count).reduce(CGFloat(92)) { width, index in
+                    width + max(30, questionLabelWidth(worksheet, index: index) + 12) + 8
+                }
+                : 92 + questionMenuWidth(worksheet)
+            let finishAndOpenBeside: CGFloat = (worksheet.finished == true && worksheet.score?.isEmpty != false ? 60 : 140) + (worksheet.status == "Save failed" ? 40 : 0)
             TabletWorksheetTitle(title: worksheet.title ?? "Worksheet",
                                  maximumWidth: max(100, detailWidth - leading - history - navigation - finishAndOpenBeside))
         } else {
             TabletBreadcrumb(modules: store.modules, scope: sectionScope, section: currentSection,
                              item: breadcrumbItem,
                              questionsEnabled: session != nil,
-                             maximumWidth: tabletBreadcrumbWidth, wrapsTitles: session?.pdfReader == nil,
-                             changeScope: changeSectionScope, changeSection: selectSection)
-                .disabled(busy)
+                             maximumWidth: tabletBreadcrumbWidth, wrapsTitles: !libraryPdf && session?.pdfReader == nil,
+                             changeScope: changeSectionScope, changeSection: selectSection,
+                             showWholeNote: showWholeNoteFromBreadcrumb)
+                .disabled(shownBusy)
         }
     }
     /// Room the trailing bar item needs, so the breadcrumb truncates instead of evicting it.
     private var phoneBarTrailingWidth: CGFloat {
         if selected == "review" { return 230 }
-        return module != nil && selected != "questions" ? 165 : 120
+        if selected == "todo" { return 80 }
+        // Notes, Files and Questions each have one trailing action.
+        guard showsLectureControl else { return 165 }
+        return store.lecture?.active == nil ? 195 : 255
+    }
+    private var showsLectureControl: Bool {
+        store.lecture?.active != nil || lectureRecording && module != nil && session?.questionsOpen != true
+            && !(isPhone && session?.pdfReader != nil)
+    }
+    /// The iPhone note bar's own trailing item, which then holds the lecture button.
+    private var lectureJoinsNoteMenu: Bool {
+        isPhone && session.map { $0.pdfReader == nil } == true && selected != "questions" && module != nil
+            && session?.worksheetDrawing.request == nil
+    }
+    /// The same for iPad, whose note bar is one group of note tools.
+    private var lectureJoinsNoteTools: Bool {
+        !isPhone && module != nil && !libraryPdf && !primaryFileContent && session.map {
+            !$0.questionsOpen && $0.worksheetChrome == nil && $0.worksheetDrawing.request == nil
+        } == true
     }
     private var showWholeNoteFromBreadcrumb: (() -> Void)? {
         guard currentSection == "notes", let session, session.state.focusedSectionId != nil else { return nil }
@@ -896,7 +1296,6 @@ struct RootView: View {
                          questionsEnabled: session != nil,
                          maximumWidth: max(120, detailWidth - phoneBarTrailingWidth),
                          changeScope: changeSectionScope, changeSection: selectSection, compact: true,
-                         combinesMenus: !phoneSplitLayout && detailWidth < 400,
                          showWholeNote: showWholeNoteFromBreadcrumb)
             .disabled(busy)
     }
@@ -907,7 +1306,7 @@ struct RootView: View {
         TabletBreadcrumb(modules: store.modules, scope: sectionScope, section: "review",
                          item: nil, questionsEnabled: session != nil, maximumWidth: width,
                          changeScope: changeSectionScope, changeSection: selectSection,
-                         compact: true, combinesMenus: true, showsCombinedSection: false)
+                         compact: true)
             .disabled(busy)
     }
     private var sectionNavigation: some View {
@@ -918,6 +1317,7 @@ struct RootView: View {
                     Text("Files").tag("files")
                     if session != nil { Text("Questions").tag("questions") }
                     Text("Review").tag("review")
+                    Text("Todo").tag("todo")
                 }
             } label: {
                 Label(currentSection.capitalized, systemImage: "chevron.down")
@@ -948,11 +1348,13 @@ struct RootView: View {
         let scope = sectionScope
         switch section {
         case "notes":
+            if let showWholeNoteFromBreadcrumb { showWholeNoteFromBreadcrumb(); return }
             if let id = scope ?? store.recentModules.first?.id ?? store.modules.first?.id { navigate(id) }
             else { navigate("home") }
         case "questions": navigate("questions", questionScope: scope)
         case "files": filesModuleFilter = scope; navigate("files")
         case "review": reviewModule = scope; navigate("review")
+        case "todo": todoScope = scope; navigate("todo")
         default: break
         }
     }
@@ -967,9 +1369,16 @@ struct RootView: View {
         case "questions": navigate("questions", questionScope: scope)
         case "files": filesModuleFilter = scope
         case "review": reviewModule = scope
+        case "todo": todoScope = scope
         default:
             if let scope { navigate(scope) } else { navigate("home") }
         }
+    }
+    private func closeFind() {
+        guard showingFind else { return }
+        showingFind = false
+        find = ""
+        if session?.ready == true { session?.exec(.find, ["text": ""]) }
     }
     private func synchronizeQuestions() {
         guard !busy, let session, session.ready, module != nil || selected == "questions" else { return }
@@ -992,9 +1401,10 @@ struct RootView: View {
 
     @ViewBuilder private func compactPdfActions(_ session: WebSession, reader: PdfReaderState) -> some View {
         Section("Document") {
-            PdfFileMenu(session: session, reader: reader) { if let id = module?.id { beginPdfImport(id) } }.actions
+            PdfFileMenu(session: session, reader: reader, addPdf: { beginPdfImport(reader.moduleId) },
+                        addTodo: { capturePdfTodo(reader) }).actions
         }
-        if reader.activeId != nil {
+        if reader.supportsReaderTools {
             Section("Tools") {
                 Button { session.pdfCommand(.toggleSelect) } label: {
                     Label("Quote region", image: "Pdf-square-dashed-mouse-pointer")
@@ -1027,7 +1437,7 @@ struct RootView: View {
             .disabled(busy || !session.ready)
     }
 
-    /// iPhone note menu: edit history, navigation, inserts, then the PDF pane.
+    /// iPhone note menu: edit history, capture and navigation, then the PDF pane.
     @ViewBuilder private func phoneNoteMenu(_ session: WebSession) -> some View {
         Section {
             Button { session.exec(.undo) } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
@@ -1036,22 +1446,21 @@ struct RootView: View {
                 .disabled(!session.state.canRedo).menuActionDismissBehavior(.disabled)
         }
         Section {
+            addNoteTodoButton(session)
             Button { showingContents = true } label: { Label("Contents", systemImage: "list.bullet.indent") }
             Button { showingFind = true; findFocused = true } label: { Label("Find in note", systemImage: "magnifyingglass") }
         }
-        Section {
-            if session.state.inTable {
-                Menu { TableEditingActions(session: session) } label: { Label("Table actions", systemImage: "tablecells") }
-                    .disabled(!session.state.editable)
+        if session.state.inTable || prototypeDrawingAvailable {
+            Section {
+                if session.state.inTable {
+                    Menu { TableEditingActions(session: session) } label: { Label("Table actions", systemImage: "tablecells") }
+                        .disabled(!session.state.editable)
+                }
+                if prototypeDrawingAvailable {
+                    Button { newDrawing(importPrototype: true) } label: { Label("Import scratchpad", systemImage: "square.and.arrow.down") }
+                        .disabled(busy || !session.state.editable)
+                }
             }
-            Button { newDrawing() } label: { Label("Insert drawing", systemImage: "pencil.tip.crop.circle") }
-                .disabled(busy || !session.state.editable)
-            if prototypeDrawingAvailable {
-                Button { newDrawing(importPrototype: true) } label: { Label("Import scratchpad", systemImage: "square.and.arrow.down") }
-                    .disabled(busy || !session.state.editable)
-            }
-            PhotosPicker(selection: $image, matching: .images) { Label("Insert photo", systemImage: "photo.badge.plus") }.disabled(busy)
-            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add PDF", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
         }
         Section {
             Button { session.toggleFiles() } label: { Label(session.filesOpen ? "Hide files" : "Show files", systemImage: "sidebar.right") }
@@ -1061,6 +1470,7 @@ struct RootView: View {
     }
 
     @ViewBuilder private func noteActions(_ session: WebSession, includePdf: Bool = true) -> some View {
+        addNoteTodoButton(session)
         if session.state.inTable {
             Menu {
                 TableEditingActions(session: session)
@@ -1073,9 +1483,9 @@ struct RootView: View {
             Button { newDrawing(importPrototype: true) } label: { Label("Import scratchpad", systemImage: "square.and.arrow.down") }
                 .disabled(busy || !session.state.editable)
         }
-        PhotosPicker(selection: $image, matching: .images) { Label("Insert photo", systemImage: "photo.badge.plus") }.disabled(busy)
+        PhotosPicker(selection: $image, matching: .images) { Label("Insert photo", systemImage: "photo.badge.plus") }.disabled(busy || !session.state.editable)
         if includePdf {
-            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add PDF", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
+            Button { if let id = module?.id { beginPdfImport(id) } } label: { Label("Add files", systemImage: "doc.badge.plus") }.disabled(busy || !session.ready)
         }
         Button { showingFind = true; findFocused = true } label: { Label("Find in note", systemImage: "magnifyingglass") }.keyboardShortcut("f")
         Button { reviewModule = selected; navigate("review") } label: { Label("Review", systemImage: "rectangle.stack") }
@@ -1086,7 +1496,7 @@ struct RootView: View {
     // iPad keeps its existing selection-driven NavigationLinks.
     @ViewBuilder private func destinationLink<Content: View>(_ destination: String, @ViewBuilder label: () -> Content) -> some View {
         if isPhone {
-            Button { if destination == "review" { reviewModule = nil }; if destination == "files" { filesModuleFilter = nil }; navigate(destination) } label: { label() }
+            Button { selectSidebarDestination(destination) } label: { label() }
                 .foregroundStyle(.primary)
         } else {
             NavigationLink(value: destination, label: label)
@@ -1108,8 +1518,10 @@ struct RootView: View {
     }
 
     private func handleModuleRequest() {
-        guard !busy, !showingPdfImporter, let destination = session?.requestedModule else { return }
-        session?.requestedModule = nil
+        guard !busy, !showingPdfImporter, let session, let destination = session.requestedModule else { return }
+        let reference = session.requestedModuleReference
+        session.requestedModule = nil
+        session.requestedModuleReference = nil
         // A request from a web surface that is no longer displayed must not
         // navigate away from Home or Review after an asynchronous source lookup.
         guard module != nil || selected == "questions" else { return }
@@ -1117,7 +1529,11 @@ struct RootView: View {
             store.error = "This note is no longer available."
             return
         }
-        navigate(destination)
+        if reference?.kind == .question || reference?.kind == .worksheet {
+            navigate("questions", questionScope: destination, mentionReference: reference)
+        } else {
+            navigate(destination, mentionReference: reference)
+        }
     }
     private func handlePdfImportRequest() {
         guard !busy, !showingPdfImporter, let destination = session?.requestedPdfImport else { return }
@@ -1125,9 +1541,10 @@ struct RootView: View {
         guard module?.id == destination else { return }
         beginPdfImport(destination)
     }
-    private func beginPdfImport(_ moduleId: String) {
-        guard !busy, store.modules.contains(where: { $0.id == moduleId }) else { return }
-        pdfImportModuleId = moduleId
+    /// A nil module imports unassigned files; "" marks that while the picker is open.
+    private func beginPdfImport(_ moduleId: String?) {
+        guard !busy, moduleId.map({ id in store.modules.contains { $0.id == id } }) ?? true else { return }
+        pdfImportModuleId = moduleId ?? ""
         showingPdfImporter = true
     }
     private func importPdfs(_ result: Result<[URL], Error>) {
@@ -1138,30 +1555,38 @@ struct RootView: View {
             if let cancellation = error as? CocoaError, cancellation.code == .userCancelled { return }
             store.error = String(describing: error)
         case .success(let urls):
-            guard !urls.isEmpty, let destination, let client = store.client else { return }
+            guard !urls.isEmpty, let scope = destination, let client = store.client else { return }
+            let destination = scope.isEmpty ? nil : scope
             busy = true
             Task {
                 defer { busy = false }
                 var failures: [String] = []
+                var warnings: [String] = []
                 var imported = false
                 for url in urls {
                     do {
                         guard url.isFileURL else { throw URLError(.badURL) }
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        // Rust reads and bounds the file while the security grant
-                        // is live; PDF bytes never expand into a JSON number array.
-                        try await client.write("add_document", DocumentPathArgs(moduleId: destination, path: url.path))
+                        let outcome = try await DocumentImport.store(url, in: destination, client: client, session: session)
+                        if !outcome.warnings.isEmpty { warnings.append("\(url.lastPathComponent): \(outcome.warnings.joined(separator: " "))") }
                         imported = true
-                    } catch { failures.append("\(url.lastPathComponent): \(error)") }
+                    } catch {
+                        // Conversion errors are written for people; core errors keep their full text.
+                        let message = (error as? DocumentImport.ImportError)?.message ?? String(describing: error)
+                        failures.append("\(url.lastPathComponent): \(message)")
+                    }
                 }
-                if imported, let session, session.ready {
+                if imported, let destination, let session, session.ready {
                     do { _ = try await session.callEditor(.refreshDocuments, ["moduleId": destination], parameters: ["moduleId"]) }
-                    catch { failures.append("PDFs were imported, but the files list could not be refreshed: \(error)") }
+                    catch { failures.append("Files were imported, but the files list could not be refreshed: \(error)") }
                 }
                 await store.refresh()
                 if imported { NotificationCenter.default.post(name: .coreDidWrite, object: nil) }
-                if !failures.isEmpty { store.error = failures.joined(separator: "\n") }
+                if !failures.isEmpty {
+                    let converted = warnings.isEmpty ? [] : ["Some presentation content could not be converted:"] + warnings
+                    store.error = (failures + converted).joined(separator: "\n")
+                } else if !warnings.isEmpty { importWarning = warnings.joined(separator: "\n") }
             }
         }
     }
@@ -1197,7 +1622,7 @@ struct RootView: View {
     }
     /// Folder rows are tagged by the List's ForEach too; only pages and modules navigate.
     private func isDestination(_ id: String) -> Bool {
-        ["home", "review", "files", "questions"].contains(id) || store.modules.contains { $0.id == id }
+        ["home", "review", "files", "questions", "todo"].contains(id) || store.modules.contains { $0.id == id }
     }
     @ViewBuilder private func folderRow(_ item: SidebarItem) -> some View {
         Button {
@@ -1208,8 +1633,9 @@ struct RootView: View {
             Label {
                 Text(item.name ?? "")
                     .lineLimit(isPhone ? 1 : nil)
+                    .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: !isPhone)
-                    .padding(.trailing, isPhone ? 0 : 16)
+                    .padding(.trailing, 16)
             } icon: {
                 Image(systemName: item.collapsed ? "folder" : "folder.fill")
             }
@@ -1224,12 +1650,12 @@ struct RootView: View {
         .accessibilityValue(item.collapsed ? "Collapsed" : "Expanded")
         .selectionDisabled()
         .contextMenu {
-            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }
+            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }.tint(.gray)
             Button("Delete folder", role: .destructive) { deletingFolder = item }
         }
         .swipeActions {
             Button("Delete") { deletingFolder = item }.tint(.red)
-            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }
+            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }.tint(.gray)
         }
     }
     @ViewBuilder private func moduleRow(_ module: NoteModule, inFolder: Bool, showsSections: Bool = false) -> some View {
@@ -1240,6 +1666,7 @@ struct RootView: View {
                 destinationLink(module.id) {
                     Text(module.name)
                         .lineLimit(isPhone ? 1 : nil)
+                        .truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: !isPhone)
                         .badge(store.counts.first { $0.moduleId == module.id }?.count ?? 0)
                         .padding(.leading, inFolder ? 20 : 0)
@@ -1248,7 +1675,7 @@ struct RootView: View {
         }
         .contextMenu { moduleActions(module) }
         // A destructive swipe removes the row before confirmation, losing its presenter.
-        .swipeActions { Button("Delete") { deleting = module }.tint(.red); Button("Rename") { rename = module; name = module.name; editingName = true } }
+        .swipeActions { Button("Delete") { deleting = module }.tint(.red); Button("Rename") { rename = module; name = module.name; editingName = true }.tint(.gray) }
         .alert("Delete module and its notes?", isPresented: Binding(get: { isPhone && deleting?.id == module.id }, set: { if !$0 && deleting?.id == module.id { deleting = nil } })) {
             Button("Delete", role: .destructive) { deleteModule(module) }
             Button("Cancel", role: .cancel) { deleting = nil }
@@ -1260,7 +1687,7 @@ struct RootView: View {
     private func sidebarModuleWithDisclosure(_ module: NoteModule, inFolder: Bool) -> some View {
         let expanded = expandedSidebarModules.contains(module.id)
         let live = session?.sidebarSections(for: module.id)
-        let selected = sidebarDestination == module.id && (self.selected != module.id || live?.focusedKey == nil)
+        let selected = sidebarDestination == module.id && (!expanded || self.selected != module.id || live?.focusedKey == nil)
         let count = store.counts.first { $0.moduleId == module.id }?.count ?? 0
         let request = SidebarReadRequest(
             generation: session?.generation, ready: session?.ready == true,
@@ -1283,7 +1710,7 @@ struct RootView: View {
             guard request.expanded, request.ready, !request.live, let session else { return }
             let result = (try? await session.readSidebarSections(module.id)) ?? .readFailure
             guard !Task.isCancelled, session.generation == request.generation,
-                  sidebarSectionsEnabled, expandedSidebarModules.contains(module.id),
+                  sectionsEnabled(module.id), expandedSidebarModules.contains(module.id),
                   sidebarSectionRevisions[module.id, default: 0] == request.revision else { return }
             savedSidebarSections[module.id] = result
         }
@@ -1313,17 +1740,18 @@ struct RootView: View {
         }
     }
     @ViewBuilder func moduleActions(_ module: NoteModule) -> some View {
-        if sidebarSectionsEnabled {
+        if sectionsEnabled(module.id) {
             Button("Add section", systemImage: "text.badge.plus") { navigate(module.id, sidebarTarget: .add) }
                 .disabled(session?.ready != true)
         }
         Button("Rename") { rename = module; name = module.name; editingName = true }
-        Button("Review") { reviewModule = module.id; navigate("review") }
         Button("Files", systemImage: "doc.text") { filesModuleFilter = module.id; navigate("files") }
         if session != nil {
             Button("Questions", systemImage: "questionmark.circle") { navigate("questions", questionScope: module.id) }
         }
-        Button("Add PDF…", systemImage: "doc.badge.plus") { beginPdfImport(module.id) }
+        Button("Review", systemImage: "rectangle.stack") { reviewModule = module.id; navigate("review") }
+        Button("Todo", systemImage: "checklist") { todoScope = module.id; navigate("todo") }
+        Button("Add files", systemImage: "doc.badge.plus") { beginPdfImport(module.id) }
         let items = store.sidebarItems
         let folders = items.filter(\.isFolder)
         let current = items.first { $0.id == module.id }?.folder_id
@@ -1373,8 +1801,154 @@ struct RootView: View {
             } catch { store.error = String(describing: error) }
         }
     }
+    private func library(_ client: CoreClient) -> some View {
+        let list = FilesView(client: client, directory: store.directory, modules: store.modules, moduleFilter: $filesModuleFilter,
+                             busy: shownBusy, hidesCreate: previewFullScreen, open: openLibraryDocument, addFiles: beginPdfImport,
+                             create: createLibraryDocument, createHandwriting: createLibraryHandwriting,
+                             previewId: previewFile?.id,
+                             previewChanged: { file in
+            if let file {
+                let changed = file.moduleId != previewFile?.moduleId || file.name != previewFile?.name
+                previewFile = file
+                if changed, let viewer = librarySession, viewer.ready {
+                    Task {
+                        do { _ = try await viewer.callEditor(.refreshDocuments, ["moduleId": file.moduleId], parameters: ["moduleId"]) }
+                        catch { store.error = error.localizedDescription }
+                    }
+                }
+            }
+            else { discardLibraryPreview() }
+        })
+        return Group {
+            if isPhone { list }
+            else {
+                LibrarySplit(expanded: previewExpanded || immersive, hasPreview: previewFile != nil, list: list) {
+                    if let previewFile, let librarySession {
+                        libraryPane(previewFile, librarySession)
+                    }
+                }
+                .onChange(of: filesModuleFilter) { _, filter in
+                    if let filter, let previewFile, previewFile.moduleId != filter { closeLibraryPreview() }
+                }
+            }
+        }
+    }
+
+    private func switchLibraryPreview(_ id: String) {
+        guard let client = store.client, let previous = previewFile?.id, previous != id else { return }
+        Task {
+            do {
+                let files: [LibraryDocument] = try await client.call("list_documents", Empty())
+                guard previewFile?.id == previous, let file = files.first(where: { $0.id == id }) else { return }
+                openLibraryDocument(file)
+            } catch { store.error = error.localizedDescription }
+        }
+    }
+
+    private func libraryPane(_ file: LibraryDocument, _ viewer: WebSession) -> some View {
+        GeometryReader { _ in
+            VStack(spacing: 0) {
+                WebSurface(session: viewer)
+                    .opacity(previewLoaded ? 1 : 0)
+                    .overlay {
+                        if let error = viewer.error {
+                            ContentUnavailableView("Can’t open file", systemImage: file.symbol, description: Text(error))
+                        } else if !previewLoaded { ProgressView() }
+                    }
+            }
+        }
+        .clipped()
+        .task(id: viewer.ready ? file.id : nil) {
+            guard viewer.ready else { previewLoaded = false; return }
+            do {
+                _ = try await viewer.callEditor(.openDocument, ["documentId": file.id], parameters: ["documentId"])
+                if !Task.isCancelled { viewer.web.isUserInteractionEnabled = true; previewLoaded = true }
+                // Fade the old page's snapshot once the next file shows: a PDF says
+                // so through its reader; other files get a moment to paint.
+                if previewCover != nil {
+                    for _ in 0..<14 where !(file.kind == "pdf" && viewer.pdfReader?.activeId == file.id && (viewer.pdfReader?.page ?? 0) > 0) {
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                }
+                if !Task.isCancelled { removePreviewCover() }
+            } catch { if !Task.isCancelled { viewer.error = error.localizedDescription; removePreviewCover() } }
+        }
+    }
+
+    private func removePreviewCover() {
+        guard let cover = previewCover else { return }
+        previewCover = nil
+        UIView.animate(withDuration: 0.15, animations: { cover.alpha = 0 }) { _ in cover.removeFromSuperview() }
+    }
+
+    private func discardLibraryPreview() {
+        previewCover?.removeFromSuperview()
+        previewCover = nil
+        inkAnchor = nil
+        previewExpanded = false
+        previewLoaded = false
+        previewFile = nil
+        librarySession?.dispose()
+        librarySession = nil
+    }
+
+    // Freeze the outgoing editor through the last save and the synchronous
+    // transition. A failed save leaves the same editor available for retry.
+    private func flushLibraryPreview() async throws {
+        guard previewLoaded, let viewer = librarySession else { return }
+        viewer.web.isUserInteractionEnabled = false
+        viewer.web.endEditing(true)
+        do { try await viewer.flushForBackup() }
+        catch { viewer.web.isUserInteractionEnabled = true; throw error }
+    }
+
+    private func closeLibraryPreview() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await flushLibraryPreview()
+                discardLibraryPreview()
+            } catch { store.error = error.localizedDescription }
+        }
+    }
+
     private func openLibraryDocument(_ document: LibraryDocument) {
         guard !busy else { return }
+        if document.kind == "handwriting" {
+            standaloneLibraryDocument = document
+            return
+        }
+        if !isPhone, let client = store.client {
+            guard selected == "files", previewFile?.id != document.id else { return }
+            busy = true
+            let switching = librarySession != nil && previewLoaded
+            previewSwitching = switching
+            if switching, let web = librarySession?.web, let cover = web.snapshotView(afterScreenUpdates: false) {
+                previewCover?.removeFromSuperview()
+                cover.frame = web.bounds
+                web.addSubview(cover)
+                previewCover = cover
+            }
+            Task {
+                defer { busy = false; previewSwitching = false }
+                do {
+                    try await flushLibraryPreview()
+                    let viewer = librarySession ?? WebSession(client: client, directory: store.directory,
+                        preferences: StandaloneDocumentReader.isolatedPreferences(from: store.preferences, library: true))
+                    // Switching keeps the current file on screen until the next one opens.
+                    viewer.libraryPreviewId = document.id
+                    if !(switching && previewFile?.kind == "pdf" && document.kind == "pdf") { viewer.pdfReader = nil }
+                    viewer.error = nil
+                    librarySession = viewer
+                    if !switching { previewLoaded = false }
+                    previewFile = document
+                } catch { store.error = error.localizedDescription; removePreviewCover() }
+            }
+            return
+        }
+        // An unassigned file opens on its own and stays unassigned.
         if document.moduleId.isEmpty {
             standaloneLibraryDocument = document
             return
@@ -1403,39 +1977,110 @@ struct RootView: View {
             } catch { store.error = error.localizedDescription }
         }
     }
-    private func revealLibraryDocument(_ document: LibraryDocument, in session: WebSession) async throws {
-        try await session.open(document.moduleId)
-        _ = try await session.callEditor(.refreshDocuments, ["moduleId": document.moduleId], parameters: ["moduleId"])
-        _ = try await session.callEditor(.pdfCommand, ["command": PdfCommand.openFile.rawValue, "value": document.id], parameters: ["command", "value"])
+    /// Like desktop, a new blank document opens as soon as it is stored.
+    private func createLibraryDocument(_ kind: NewDocumentKind, in moduleId: String?) {
+        guard !busy, let client = store.client, moduleId.map({ id in store.modules.contains { $0.id == id } }) ?? true else { return }
+        busy = true
+        Task {
+            let document: LibraryDocument
+            do { document = try await kind.create(in: moduleId, client: client) }
+            catch {
+                busy = false
+                store.error = error.localizedDescription
+                return
+            }
+            busy = false
+            openLibraryDocument(document)
+        }
     }
-    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil) {
-        guard !busy else { return }
-        if sidebarTarget != nil && session?.ready != true { return }
-        let generation = session?.generation
+    private func createLibraryHandwriting(_ layout: HandwritingLayout, in moduleId: String?) {
+        guard !busy, !isPhone, let client = store.client, moduleId.map({ id in store.modules.contains { $0.id == id } }) ?? true else { return }
         busy = true
         Task {
             defer { busy = false }
+            do { standaloneLibraryDocument = try await layout.create(in: moduleId, client: client) }
+            catch { store.error = error.localizedDescription }
+        }
+    }
+
+    private func revealLibraryDocument(_ document: LibraryDocument, in session: WebSession) async throws {
+        try await session.open(document.moduleId)
+        _ = try await session.callEditor(.openDocument, ["documentId": document.id], parameters: ["documentId"])
+    }
+    func navigate(_ destination: String, questionScope: String? = nil, sidebarTarget: SidebarNoteDestination? = nil, transferringQuote: Bool = false, mentionReference: NoteMentionReference? = nil, todoRequest: UUID? = nil) {
+        let fromTodo = todoRequest != nil
+        guard !busy, todoRequest.map(canOpenTodoSource) ?? true,
+              (sidebarTarget == nil && mentionReference == nil) || session?.ready == true else {
+            if let todoRequest { todoSourceRequest.finish(todoRequest) }
+            return
+        }
+        if !fromTodo {
+            todoSourceRequest.cancel()
+            busy = true
+        }
+        let generation = session?.generation
+        func canContinue() -> Bool {
+            guard let todoRequest else { return true }
+            return canOpenTodoSource(todoRequest) && session?.generation == generation
+        }
+        Task {
+            defer {
+                if let todoRequest { todoSourceRequest.finish(todoRequest) }
+                else { busy = false }
+            }
             do {
+                guard canContinue() else { return }
+                let preview = destination == "files" ? nil : librarySession
+                preview?.web.isUserInteractionEnabled = false
+                preview?.web.endEditing(true)
+                defer { if let preview, preview === librarySession { preview.web.isUserInteractionEnabled = true } }
+                if previewLoaded { try await preview?.flushForBackup() }
+                guard canContinue() else { return }
+                if transferringQuote {
+                    guard let preview, let session, session.ready, destination == previewFile?.moduleId,
+                          store.modules.contains(where: { $0.id == destination }),
+                          let payload = try await preview.callEditor(.exportPdfDraft, ["moduleId": destination],
+                                                                     parameters: ["moduleId"]) as? String else {
+                        throw CocoaError(.fileReadUnknown)
+                    }
+                    try await session.flush()
+                    try await session.open(destination)
+                    _ = try await session.callEditor(.importPdfDraft, ["moduleId": destination, "payload": payload],
+                                                     parameters: ["moduleId", "payload"])
+                    discardLibraryPreview()
+                    store.recordOpenedModule(destination)
+                    selected = destination
+                    await store.refresh()
+                    return
+                }
+                if preview != nil { discardLibraryPreview() }
                 try await session?.worksheetDrawing.cancel()
                 try await session?.flush()
+                guard canContinue() else { return }
                 if sidebarTarget != nil {
-                    guard sidebarSectionsEnabled, session?.ready == true, session?.generation == generation,
+                    guard sectionsEnabled(destination), session?.ready == true, session?.generation == generation,
                           store.modules.contains(where: { $0.id == destination }) else { return }
                 }
-                showingFind = false
+                if mentionReference != nil, session?.generation != generation { return }
+                closeFind()
                 showingContents = false
+                if destination == "files", returnToFiles {
+                    _ = try await session?.callEditor(.pdfCommand, ["command": PdfCommand.backToNote.rawValue], parameters: ["command"])
+                }
                 primaryLibraryDocumentId = nil
                 if destination == "questions", let session {
-                    if session.ready { try await session.openQuestions(questionScope) }
+                    if session.ready { try await session.openQuestions(questionScope, reference: mentionReference) }
                     else {
                         session.onReady = { [weak session] in
                             guard let session else { return }
                             Task { do { try await session.openQuestions(questionScope) } catch { store.error = String(describing: error) } }
                         }
                     }
+                    guard canContinue() else { return }
                     questionsModule = questionScope
                 } else {
                     try await session?.closeQuestions()
+                    guard canContinue() else { return }
                     // A deferred Questions open must not replace a newer destination.
                     session?.onReady = nil
                 }
@@ -1448,20 +2093,140 @@ struct RootView: View {
                         guard let session else { return }
                         Task { do { try await session.open(destination) } catch { store.error = String(describing: error) } } } }
                 }
+                guard canContinue() else { return }
                 let moduleExists = store.modules.contains { $0.id == destination }
                 if sidebarTarget != nil {
-                    guard moduleExists, sidebarSectionsEnabled, session?.ready == true,
+                    guard moduleExists, sectionsEnabled(destination), session?.ready == true,
                           session?.generation == generation else { return }
                 }
+                var missingHeading = false
+                if fromTodo, destination != "questions", let mentionReference, let session, session.generation == generation {
+                    // Keep the list visible while the linked heading lays out in
+                    // the attached editor.
+                    let applied = try await session.navigateMention(destination, to: mentionReference)
+                    guard canContinue() else { return }
+                    missingHeading = !applied
+                    await session.waitForNoteFrame()
+                }
+                guard canContinue() else { return }
+                if missingHeading { store.error = "This reference is no longer available." }
                 if moduleExists { store.recordOpenedModule(destination) }
                 selected = destination
+                returningToTodo = fromTodo
                 if isPhone { phoneColumn = .detail }
                 if let sidebarTarget, let session, session.generation == generation {
                     try await applySidebarDestination(sidebarTarget, to: destination, in: session)
                 }
+                if !fromTodo, destination != "questions", let mentionReference, let session, session.generation == generation {
+                    let applied = try await session.navigateMention(destination, to: mentionReference)
+                    if !applied { store.error = "This reference is no longer available." }
+                }
                 await store.refresh()
-            } catch { store.error = String(describing: error) }
+            } catch {
+                if canContinue() { store.error = String(describing: error) }
+            }
         }
+    }
+
+    private func refreshTodos() async {
+        guard let client = store.client else { return }
+        await todos.refresh(client)
+    }
+
+    private func backToTodo() { navigate("todo") }
+
+    private func canOpenTodoSource(_ request: UUID) -> Bool {
+        todoListActive && !busy && todoSourceRequest.isCurrent(request)
+    }
+
+    private func failTodoSource(_ request: UUID, _ message: String) {
+        if canOpenTodoSource(request) { store.error = message }
+        todoSourceRequest.finish(request)
+    }
+
+    private func openTodoSource(_ item: TodoItem) {
+        guard todoListActive, todoPdf == nil, !busy, let source = item.source, let client = store.client,
+              let request = todoSourceRequest.begin(source.type) else { return }
+        switch source.type {
+        case .heading, .question:
+            guard let owner = source.moduleId, store.modules.contains(where: { $0.id == owner }) else {
+                failTodoSource(request, "The linked module is no longer available.")
+                return
+            }
+            guard session?.ready == true else {
+                failTodoSource(request, "The editor is loading. Try again.")
+                return
+            }
+            if source.type == .heading, let id = source.headingId {
+                navigate(owner, mentionReference: NoteMentionReference(kind: .heading, nodeId: id), todoRequest: request)
+            } else if source.type == .question, let id = source.questionId {
+                Task {
+                    do {
+                        struct QuestionIndex: Decodable, Sendable {
+                            struct Question: Decodable, Sendable { let id: String }
+                            let questions: [Question]
+                        }
+                        let index: QuestionIndex? = try await client.call("question_bank_index", ModuleArgs(moduleId: owner))
+                        guard canOpenTodoSource(request) else {
+                            todoSourceRequest.finish(request)
+                            return
+                        }
+                        guard index?.questions.contains(where: { $0.id == id }) == true else {
+                            failTodoSource(request, "This reference is no longer available.")
+                            return
+                        }
+                        navigate("questions", questionScope: owner,
+                                 mentionReference: NoteMentionReference(kind: .question, nodeId: id), todoRequest: request)
+                    } catch { failTodoSource(request, error.localizedDescription) }
+                }
+            } else {
+                failTodoSource(request, "This reference is no longer available.")
+            }
+        case .pdf:
+            guard let id = source.documentId, let page = source.page else {
+                failTodoSource(request, "The linked PDF page is no longer available.")
+                return
+            }
+            Task {
+                defer { todoSourceRequest.finish(request) }
+                do {
+                    let documents: [LibraryDocument] = try await client.call("list_documents", Empty())
+                    guard canOpenTodoSource(request) else { return }
+                    guard let document = documents.first(where: { $0.id == id && $0.kind == "pdf" }),
+                          page > 0, document.pageCount.map({ page <= $0 }) ?? true else {
+                        store.error = "The linked PDF page is no longer available."
+                        return
+                    }
+                    todoPdf = TodoPdfDestination(document: document, page: page)
+                } catch {
+                    if canOpenTodoSource(request) { store.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private func addNoteTodoButton(_ session: WebSession) -> some View {
+        Button("Add to Todo", systemImage: "checklist") { captureNoteTodo(session) }
+            .disabled(busy || !session.ready)
+    }
+
+    private func captureNoteTodo(_ session: WebSession) {
+        guard let module, session.ready, !busy, !session.questionsOpen else { return }
+        Task {
+            do {
+                let capture = try await session.readTodoCapture(module)
+                guard selected == module.id, self.session === session else { return }
+                todoCapture = capture
+            } catch { store.error = error.localizedDescription }
+        }
+    }
+
+    private func capturePdfTodo(_ reader: PdfReaderState) {
+        guard let id = reader.activeId, reader.supportsReaderTools, reader.page > 0 else { return }
+        let module = reader.moduleId.isEmpty ? nil : reader.moduleId
+        let source = TodoSource(type: .pdf, label: "\(reader.title), page \(reader.page)",
+                                moduleId: module, documentId: id, page: reader.page)
+        todoCapture = TodoCapture(moduleId: module, source: source)
     }
 
     private func applySidebarDestination(_ target: SidebarNoteDestination, to id: String, in session: WebSession) async throws {
@@ -1471,7 +2236,7 @@ struct RootView: View {
         // A sheet or compact split transition can leave the editor offscreen
         // even after the bridge opened the note. Commit while it can take focus.
         while clock.now < deadline {
-            guard sidebarSectionsEnabled, scenePhase == .active, selected == id, self.session === session,
+            guard sectionsEnabled(id), scenePhase == .active, selected == id, self.session === session,
                   session.ready, session.generation == generation,
                   !isPhone || phoneColumn == .detail else { return }
             if session.web.window != nil && (!isPhone || phoneSplitLayout || !sidebarOnScreen) {
@@ -1486,6 +2251,32 @@ struct RootView: View {
         }
         store.error = "The editor isn't ready."
     }
+}
+
+private struct TodoPdfDestination: Identifiable {
+    let document: LibraryDocument
+    let page: Int
+    var id: String { document.id }
+}
+
+struct NoteMentionReference {
+    enum Kind: String { case heading, image, question, worksheet }
+    let kind: Kind
+    let nodeId: String
+
+    init(kind: Kind, nodeId: String) {
+        self.kind = kind
+        self.nodeId = nodeId
+    }
+
+    init?(_ payload: [String: Any]?) {
+        guard let rawKind = payload?["kind"] as? String, let kind = Kind(rawValue: rawKind),
+              let nodeId = payload?["nodeId"] as? String, !nodeId.isEmpty else { return nil }
+        self.kind = kind
+        self.nodeId = nodeId
+    }
+
+    var arguments: [String: Any] { ["kind": kind.rawValue, "nodeId": nodeId] }
 }
 
 private struct SidebarTrackingRequest: Equatable {
@@ -1503,11 +2294,20 @@ private struct SidebarReadRequest: Equatable {
 }
 
 /// The PDF's name; its menu switches files, returns to the list or adds one.
+private struct LibraryPdfActions {
+    let expanded: Bool
+    let toggle: () -> Void
+    let close: () -> Void
+    let open: (String) -> Void
+}
+
 private struct PdfFileMenu: View {
     let session: WebSession
     let reader: PdfReaderState
     var iconOnly = false
     let addPdf: () -> Void
+    var library: LibraryPdfActions? = nil
+    var addTodo: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -1524,24 +2324,42 @@ private struct PdfFileMenu: View {
             .frame(maxWidth: iconOnly ? nil : 220)
             .accessibilityHidden(true)
         }
-        .accessibilityLabel("PDF file")
+        .accessibilityLabel(reader.supportsReaderTools ? "PDF file" : "Files")
         .accessibilityValue(reader.title)
     }
     @ViewBuilder var actions: some View {
-            if reader.fullscreen {
-                Button { session.pdfCommand(.backToNote) } label: { Label("Back to note", systemImage: "chevron.backward") }
+            if let addTodo, reader.supportsReaderTools, reader.activeId != nil, reader.page > 0 {
+                Button("Add to Todo", systemImage: "checklist", action: addTodo)
+            }
+            if library == nil && reader.fullscreen {
+                Button { session.pdfCommand(.backToNote) } label: {
+                    Label(session.questionsOpen ? "Back to questions" : "Back to note", systemImage: "chevron.backward")
+                }
             }
             Section {
                 ForEach(reader.files) { file in
-                    Button { session.pdfCommand(.openFile, file.id) } label: {
+                    Button {
+                        if let library { library.open(file.id) }
+                        else { session.pdfCommand(.openFile, file.id) }
+                    } label: {
                         Label(file.name, systemImage: file.id == reader.activeId ? "checkmark" : "doc.text")
                     }
                 }
             }
             if reader.activeId != nil {
-                Button { session.pdfCommand(.showFiles) } label: { Label("All files", systemImage: "list.bullet") }
+                if iconOnly && !reader.supportsReaderTools {
+                    if reader.fullscreen {
+                        Button { session.pdfCommand(.openBeside) } label: { Label("Open beside", systemImage: "sidebar.right") }
+                    } else {
+                        Button { session.pdfCommand(.openFullscreen) } label: { Label("Open full screen", systemImage: "arrow.up.left.and.arrow.down.right") }
+                    }
+                }
+                Button {
+                    if let library { library.close() }
+                    else { session.pdfCommand(.showFiles) }
+                } label: { Label("All files", systemImage: "list.bullet") }
             }
-            Button(action: addPdf) { Label("Add PDF", systemImage: "doc.badge.plus") }
+            if !reader.moduleId.isEmpty { Button(action: addPdf) { Label("Add files", systemImage: "doc.badge.plus") } }
     }
 }
 
@@ -1552,6 +2370,13 @@ private struct PdfPageButton: View {
     var compact = false
     @State private var asking = false
     @State private var text = ""
+
+    private var requestedPage: Int? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.allSatisfy({ $0.isASCII && $0.isNumber }), let page = Int(value),
+              page >= 1, page <= reader.pageCount else { return nil }
+        return page
+    }
 
     var body: some View {
         Button {
@@ -1578,9 +2403,10 @@ private struct PdfPageButton: View {
             TextField("Page", text: $text).keyboardType(.numberPad)
             Button("Cancel", role: .cancel) { }
             Button("Go") {
-                guard let page = Int(text) else { return }
-                session.pdfCommand(.goToPage, max(1, min(reader.pageCount, page)))
+                guard let page = requestedPage else { return }
+                session.pdfCommand(.goToPage, page)
             }
+            .disabled(requestedPage == nil)
             .keyboardShortcut(.defaultAction)
         } message: {
             Text("1 to \(reader.pageCount)")
@@ -1598,7 +2424,7 @@ private struct PdfQuestionCropToggle: View {
         }
         .foregroundStyle(reader.questionCropping ? Color("BrandAccent") : Color.primary)
         .padding(6)
-        .background(reader.questionCropping ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(reader.questionCropping ? Color("BrandAccent").opacity(0.18) : .clear, in: selectionShape(compactRadius: 8))
         .accessibilityLabel("Crop question")
         .accessibilityValue(reader.questionCropping ? "On" : "Off")
         .disabled(!reader.canCropQuestion && !reader.questionCropping)
@@ -1608,6 +2434,7 @@ private struct PdfQuestionCropToggle: View {
 
 /// Zoom and where the PDF is shown; pinching still zooms too.
 private struct PdfViewMenu: View {
+    var library: LibraryPdfActions? = nil
     let session: WebSession
     let reader: PdfReaderState
 
@@ -1629,7 +2456,8 @@ private struct PdfViewMenu: View {
                     .disabled(!reader.canZoomOut)
                     .menuActionDismissBehavior(.disabled)
             }
-            if UIDevice.current.userInterfaceIdiom != .phone, !reader.fullscreen {
+            if library != nil {
+            } else if UIDevice.current.userInterfaceIdiom != .phone, !reader.fullscreen {
                 Button { session.pdfCommand(.openFullscreen) } label: { Label("Open full screen", image: "Pdf-maximize-2") }
             }
     }
@@ -1678,34 +2506,128 @@ private struct SidebarPresenceProbe: View {
 }
 
 
+private struct PdfInk {
+    let hex: String
+    var preset: DrawingInk? { DrawingInk.allCases.first { $0.hex == hex } }
+    var color: Color {
+        guard let rgb = UInt32(hex.dropFirst(), radix: 16) else { return .black }
+        return Color(.sRGB, red: Double(rgb >> 16 & 255) / 255,
+                     green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    static func custom(_ color: Color, in environment: EnvironmentValues) -> PdfInk {
+        let rgb = color.resolve(in: environment)
+        func byte(_ component: Float) -> Int { Int((min(1, max(0, component)) * 255).rounded()) }
+        return PdfInk(hex: String(format: "#%02X%02X%02X", byte(rgb.red), byte(rgb.green), byte(rgb.blue)))
+    }
+}
+
+private struct PdfInkChoices: View {
+    @Environment(\.self) private var environment
+    @State var ink: PdfInk
+    @State var width: CGFloat
+    let change: (PdfCommand, Any) -> Void
+
+    private func select(_ newInk: PdfInk) {
+        guard ink.hex != newInk.hex else { return }
+        ink = newInk
+        change(.setDrawingColor, ink.hex)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            InkColourChoices(selected: ink.preset) { select(PdfInk(hex: $0.hex)) }
+            ColorPicker("Custom colour", selection: Binding(
+                get: { ink.color },
+                set: { select(.custom($0, in: environment)) }
+            ), supportsOpacity: false)
+            .frame(minHeight: 44)
+            HStack {
+                Text("Stroke width").font(.headline)
+                Spacer()
+                Capsule().frame(width: 36, height: width).frame(height: 16)
+                Text("\(width.formatted()) pt").monospacedDigit().foregroundStyle(.secondary)
+                    .frame(width: 66, alignment: .trailing)
+            }
+            Slider(value: $width, in: 1...10, step: 0.5)
+                .tint(.primary)
+                .accessibilityLabel("Stroke width")
+                .accessibilityValue("\(width.formatted()) points")
+                .onChange(of: width) { _, value in change(.setDrawingWidth, Int(value * 2)) }
+        }
+        .padding(16).frame(width: 320).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// Keep the transition in the window rather than inside the scrolling toolbar.
+private struct PdfInkOverlay: View {
+    let session: WebSession
+    @Binding var anchor: CGRect?
+
+    var body: some View {
+        GeometryReader { proxy in
+            if let anchor, let reader = session.pdfReader {
+                let frame = proxy.frame(in: .global)
+                let x = max(8, min(frame.width - 328, anchor.midX - frame.minX - 160))
+                let y = max(8, anchor.maxY - frame.minY + 8)
+                Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+                    .onTapGesture { self.anchor = nil }
+                    .accessibilityHidden(true)
+                PdfInkChoices(ink: PdfInk(hex: reader.drawingColor.uppercased()),
+                              width: CGFloat(max(2, reader.drawingWidthHalfPoints)) / 2) { command, value in
+                    session.pdfCommand(command, value)
+                    if reader.drawingTool != "pen" { session.pdfCommand(.setDrawingTool, "pen") }
+                }
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(0.18), radius: 16, y: 5)
+                .accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape) { self.anchor = nil }
+                .transition(.identity)
+                .offset(x: x, y: y)
+            }
+        }
+        .animation(nil, value: anchor != nil)
+        .onChange(of: session.pdfReader?.activeId) { _, _ in anchor = nil }
+    }
+}
+
 /// One native row for the workspace, Files and full-screen readers.
 private struct TabletPdfTools: View {
     let session: WebSession
     let reader: PdfReaderState
+    @Binding var inkAnchor: CGRect?
     let maximumWidth: CGFloat
     let measuredWidth: (CGFloat) -> Void
     let addPdf: () -> Void
-    // Stay compact until measured so the system doesn't overflow the whole group first.
-    @State private var controlsWidth: CGFloat = 36
+    var library: LibraryPdfActions? = nil
+    var addTodo: (() -> Void)? = nil
+    private var expanded: Bool { library?.expanded ?? reader.fullscreen }
+    // A full-screen Files preview leaves full screen with its back button.
+    private var exitButton: Bool { reader.supportsReaderTools && expanded && library == nil }
+    // Stay compact until first measured so the system doesn't overflow the whole group
+    // first; later, start at the last width, since the bar doesn't follow a group that grows.
+    @MainActor private static var lastControlsWidth: CGFloat = 36
+    @State private var controlsWidth: CGFloat = TabletPdfTools.lastControlsWidth
 
     var body: some View {
         HStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     controls.fixedSize(horizontal: true, vertical: false)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0; TabletPdfTools.lastControlsWidth = $0 }
                 }
-                    .frame(width: min(controlsWidth, max(0, maximumWidth - (reader.activeId != nil && reader.fullscreen ? 44 : 0))))
+                    .frame(width: min(controlsWidth, max(0, maximumWidth - (exitButton ? 44 : 0))))
                     .scrollIndicators(.hidden)
                     .onChange(of: reader.drawingTool) { _, tool in
-                        if tool == "pen" || tool == "eraser" || tool == "text" {
+                        if !stableTools && (tool == "pen" || tool == "eraser" || tool == "text") {
                             proxy.scrollTo("drawing-controls", anchor: .trailing)
                         }
                     }
             }
-            if reader.activeId != nil && reader.fullscreen {
+            if exitButton {
                 PdfModeButton(title: "Exit full screen", image: "Pdf-open-beside", active: false, enabled: true) {
-                    session.pdfCommand(.openBeside)
+                    if let library { library.toggle() }
+                    else { session.pdfCommand(.openBeside) }
                 }
                 .frame(minWidth: 36)
             }
@@ -1716,12 +2638,10 @@ private struct TabletPdfTools: View {
         .buttonStyle(.plain)
     }
 
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var inkButtonFrame = CGRect.zero
+    private var stableTools: Bool { expanded || session.pdfCoveringNote }
     private var drawing: Bool { reader.drawingTool == "pen" || reader.drawingTool == "eraser" }
-    // Matches --primary in App.css; BrandAccent uses a lighter dark-mode UI tint.
-    private var primaryInk: Color {
-        colorScheme == .dark ? Color(red: 55/255, green: 42/255, blue: 172/255) : Color(red: 67/255, green: 45/255, blue: 215/255)
-    }
+    private var selectedInk: PdfInk { PdfInk(hex: reader.drawingColor.uppercased()) }
     private var toolDivider: some View {
         Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 1, height: 22).padding(.horizontal, 4)
             .accessibilityHidden(true)
@@ -1734,48 +2654,64 @@ private struct TabletPdfTools: View {
                 .accessibilityValue(reader.canRedo ? "Available" : "Unavailable")
         }
     }
-    private func inkButton(_ title: String, value: String, color: Color) -> some View {
-        Button {
-            session.pdfCommand(.setDrawingColor, value)
-            session.pdfCommand(.setDrawingTool, "pen")
-        } label: {
-            Circle().fill(color).frame(width: 14, height: 14)
-                .frame(width: 32, height: 32)
-                .background(reader.drawingColor == value ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                .frame(minWidth: 36, minHeight: 44)
+    private var inkButton: some View {
+        let width = CGFloat(max(2, reader.drawingWidthHalfPoints)) / 2
+        return Button { inkAnchor = inkButtonFrame } label: {
+            HStack(spacing: 4) {
+                Circle().fill(selectedInk.color)
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().stroke(.primary.opacity(0.4), lineWidth: 1))
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel(title)
-        .accessibilityValue(reader.drawingColor == value ? "Selected" : "Not selected")
+        .accessibilityLabel("Colour and thickness")
+        .accessibilityValue("\(selectedInk.preset?.title ?? selectedInk.hex), \(width.formatted()) points")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            inkButtonFrame = frame
+            if inkAnchor != nil { inkAnchor = frame }
+        }
+        .onDisappear { inkAnchor = nil }
+    }
+
+    @ViewBuilder private var selectionTools: some View {
+        PdfModeButton(title: "Quote region", image: "Pdf-square-dashed-mouse-pointer", active: reader.selecting,
+                      enabled: reader.canSelect || reader.selecting) { session.pdfCommand(.toggleSelect) }
+        PdfQuestionCropToggle(session: session, reader: reader)
+            .frame(minWidth: 36, minHeight: 44)
+        PdfModeButton(title: "Annotate area", image: "Pdf-highlighter", active: reader.annotating,
+                      enabled: reader.canAnnotate || reader.annotating) { session.pdfCommand(.toggleAnnotate) }
     }
 
     private var controls: some View {
         HStack(spacing: 4) {
-            PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf)
-                .frame(minWidth: 36, minHeight: 44)
-            if reader.activeId != nil {
+            // A Files preview opens full screen from the bar, like other files;
+            // the list beside it switches files.
+            if let library {
+                if !library.expanded {
+                    PdfModeButton(title: "Open full screen", image: "Pdf-maximize-2", active: false, enabled: true, action: library.toggle)
+                        .frame(minWidth: 36)
+                }
+            } else {
+                PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library, addTodo: addTodo)
+                    .frame(minWidth: 36, minHeight: 44)
+            }
+            if reader.supportsReaderTools {
                 if reader.pageCount > 1 {
                     PdfPageButton(session: session, reader: reader)
                         .frame(minWidth: 36, minHeight: 44)
                 }
-                PdfModeButton(title: "Quote region", image: "Pdf-square-dashed-mouse-pointer", active: reader.selecting,
-                              enabled: reader.canSelect || reader.selecting) { session.pdfCommand(.toggleSelect) }
-                PdfQuestionCropToggle(session: session, reader: reader)
-                    .frame(minWidth: 36, minHeight: 44)
-                PdfModeButton(title: "Annotate area", image: "Pdf-highlighter", active: reader.annotating,
-                              enabled: reader.canAnnotate || reader.annotating) { session.pdfCommand(.toggleAnnotate) }
+                if !stableTools { selectionTools }
                 PdfModeButton(title: "Draw", image: "Pdf-pen", active: reader.drawingTool == "pen",
                               enabled: reader.canDraw || drawing) {
                     session.pdfCommand(.setDrawingTool, reader.drawingTool == "pen" ? "read" : "pen")
                 }
-                if drawing {
+                if stableTools || drawing {
                     PdfModeButton(title: "Eraser", image: "Pdf-eraser", active: reader.drawingTool == "eraser", enabled: reader.canDraw || drawing) {
                         session.pdfCommand(.setDrawingTool, reader.drawingTool == "eraser" ? "pen" : "eraser")
                     }
                     toolDivider
-                    inkButton("Purple ink", value: "primary", color: primaryInk)
-                    inkButton("Red ink", value: "#dc2626", color: Color(red: 220/255, green: 38/255, blue: 38/255))
-                    inkButton("Green ink", value: "#16834b", color: Color(red: 22/255, green: 131/255, blue: 75/255))
-                    inkButton("Blue ink", value: "#2563eb", color: Color(red: 37/255, green: 99/255, blue: 235/255))
+                    inkButton
                     historyButtons
                     toolDivider
                 }
@@ -1783,14 +2719,15 @@ private struct TabletPdfTools: View {
                               enabled: reader.canDraw || reader.drawingTool == "text") {
                     session.pdfCommand(.setDrawingTool, reader.drawingTool == "text" ? "read" : "text")
                 }
-                if reader.drawingTool == "text" {
+                if !stableTools && reader.drawingTool == "text" {
                     toolDivider
                     historyButtons
                     toolDivider
                 }
+                if stableTools { selectionTools }
                 Color.clear.frame(width: 0, height: 1).id("drawing-controls")
                 PdfModeButton(title: "Find in PDF", image: "Pdf-search", active: false, enabled: true) { session.pdfCommand(.toggleFind) }
-                PdfViewMenu(session: session, reader: reader)
+                PdfViewMenu(library: library, session: session, reader: reader)
                     .frame(minWidth: 36, minHeight: 44)
             }
         }
@@ -1810,7 +2747,7 @@ private struct PdfModeButton: View {
         Button(action: action) {
             Label(title, image: image)
                 .padding(6)
-                .background(active ? Color("BrandAccent").opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(active ? Color("BrandAccent").opacity(0.18) : .clear, in: selectionShape(compactRadius: 8))
                 .frame(minWidth: 36, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -1819,5 +2756,20 @@ private struct PdfModeButton: View {
             .accessibilityValue(active ? "On" : "Off")
             .opacity(enabled ? 1 : 0.35)
             .disabled(!enabled)
+    }
+}
+
+// Read dismiss inside the collapsed detail column, where it pops back to
+// the sidebar without clearing the current module selection.
+private struct CompactSidebarButton: View {
+    @Environment(\.dismiss) private var dismiss
+    let onDismiss: () -> Void
+
+    var body: some View {
+        Button {
+            onDismiss()
+            dismiss()
+        } label: { Image(systemName: "sidebar.left") }
+            .accessibilityLabel("Show Sidebar")
     }
 }

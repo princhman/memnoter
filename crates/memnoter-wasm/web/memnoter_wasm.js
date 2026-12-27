@@ -42,6 +42,8 @@ async function open() {
         ], { debug: false });
         const instance = await WebAssembly.instantiate(await compiled, {
             wasi_snapshot_preview1: wasi.wasiImport,
+            // WASI has no time zone. Study days and statistics use the browser's.
+            memnoter_host: { utc_offset_seconds: epochMs => -60 * new Date(epochMs).getTimezoneOffset() },
         });
         wasi.initialize(instance);
         wasm = instance.exports;

@@ -32,7 +32,7 @@ export function ShapeMenuItems() {
       return <DropdownMenuSub key={group.id}>
         <DropdownMenuSubTrigger><MenuIcon icon={icon} />{label}</DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
-          <div className="grid w-64 grid-cols-6 gap-1 p-1">{group.presets.map(preset => {
+          <div className="grid w-64 max-w-full grid-cols-[repeat(auto-fit,minmax(min(2.25rem,100%),1fr))] gap-1 p-1">{group.presets.map(preset => {
             const preview = shapePreview(preset);
             if (!preview) return null;
             const name = shapeName(preset);

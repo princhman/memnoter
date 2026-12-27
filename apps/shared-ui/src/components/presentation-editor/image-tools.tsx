@@ -20,13 +20,14 @@ export function PresentationImageTools({ editor }: { editor: PptxEditorInstance 
   const file = useRef<HTMLInputElement>(null);
   const [describe, setDescribe] = useState(false);
   const selection = useRef(editor.snapshot().selection);
+  const picture = editor.snapshot().image;
   return <>
     <ImageActionsMenu label="Image actions">
       <DropdownMenuItem onClick={() => { selection.current = editor.snapshot().selection; file.current?.click(); }}><MenuIcon icon={ImagePlus} />Replace image</DropdownMenuItem>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger><MenuIcon icon={Crop} />Crop to shape</DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
-          {cropShapes.map(([label, icon, preset]) => <DropdownMenuItem key={preset} onClick={() => editor.exec({ type: "cropToShape", preset })}><MenuIcon icon={icon} />{label}</DropdownMenuItem>)}
+          {cropShapes.map(([label, icon, preset]) => <DropdownMenuItem key={preset} className={picture?.shape === preset ? "bg-accent text-accent-foreground" : undefined} onClick={() => editor.exec({ type: "cropToShape", preset })}><MenuIcon icon={icon} />{label}</DropdownMenuItem>)}
         </DropdownMenuSubContent>
       </DropdownMenuSub>
       <DropdownMenuItem onClick={() => editor.exec({ type: "cropImage", crop: { kind: "fit" } })}><MenuIcon icon={Scan} />Fit image to frame</DropdownMenuItem>
@@ -34,7 +35,7 @@ export function PresentationImageTools({ editor }: { editor: PptxEditorInstance 
       <DropdownMenuSub>
         <DropdownMenuSubTrigger><MenuIcon icon={Contrast} />Transparency</DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
-          {[0, 25, 50, 75, 100].map(value => <DropdownMenuItem key={value} onClick={() => editor.exec({ type: "setImageAdjustments", adjustments: { transparency: value / 100 } })}><MenuIcon icon={Contrast} />{value}%</DropdownMenuItem>)}
+          {[0, 25, 50, 75, 100].map(value => <DropdownMenuItem key={value} className={picture?.transparency === value / 100 ? "bg-accent text-accent-foreground" : undefined} onClick={() => editor.exec({ type: "setImageAdjustments", adjustments: { transparency: value / 100 } })}><MenuIcon icon={Contrast} />{value}%</DropdownMenuItem>)}
         </DropdownMenuSubContent>
       </DropdownMenuSub>
       <DropdownMenuItem onClick={() => editor.exec({ type: "resetImage" })}><MenuIcon icon={RotateCcw} />Reset image</DropdownMenuItem>

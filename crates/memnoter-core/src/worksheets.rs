@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use yrs::{types::ToJson, updates::decoder::Decode, Doc, Map, Out, ReadTxn, Transact, Update};
 
-pub mod bank;
 pub mod attempts;
+pub mod bank;
+pub mod marks;
 
 pub const ROOT: &str = "worksheets";
 pub(crate) const SECTION_ORDER_ROOT: &str = "sectionOrder";
@@ -401,12 +402,24 @@ impl Bank {
 // module's worksheet document. Never recover these IDs from display XML.
 fn answer_fragments(doc: &Doc) -> CommandResult<Vec<yrs::XmlFragmentRef>> {
     let txn = doc.transact();
-    let Some(root) = txn.get_map(ROOT) else { return Ok(Vec::new()); };
-    let Some(Out::YMap(answers)) = root.get(&txn, "answers") else { return Err(invalid()); };
-    let fragments = answers.iter(&txn).map(|(_, answer)| {
-        let Out::YMap(answer) = answer else { return Err(invalid()); };
-        match answer.get(&txn, "text") { Some(Out::YXmlFragment(f)) => Ok(f), _ => Err(invalid()) }
-    }).collect();
+    let Some(root) = txn.get_map(ROOT) else {
+        return Ok(Vec::new());
+    };
+    let Some(Out::YMap(answers)) = root.get(&txn, "answers") else {
+        return Err(invalid());
+    };
+    let fragments = answers
+        .iter(&txn)
+        .map(|(_, answer)| {
+            let Out::YMap(answer) = answer else {
+                return Err(invalid());
+            };
+            match answer.get(&txn, "text") {
+                Some(Out::YXmlFragment(f)) => Ok(f),
+                _ => Err(invalid()),
+            }
+        })
+        .collect();
     fragments
 }
 
@@ -414,7 +427,9 @@ pub(crate) fn document_assets(doc: &Doc) -> CommandResult<HashSet<String>> {
     let mut assets = read(doc)?.map(|bank| bank.assets()).unwrap_or_default();
     let fragments = answer_fragments(doc)?;
     let txn = doc.transact();
-    for fragment in fragments { assets.extend(crate::files::assets::note_images(&fragment, &txn)); }
+    for fragment in fragments {
+        assets.extend(crate::files::assets::note_images(&fragment, &txn));
+    }
     Ok(assets)
 }
 
@@ -425,24 +440,39 @@ fn answer_asset_requirements(doc: &Doc) -> CommandResult<Vec<(String, &'static s
     let mut requirements = Vec::new();
     for fragment in fragments {
         for node in fragment.successors(&txn) {
-            let XmlOut::Element(element) = node else { continue; };
+            let XmlOut::Element(element) = node else {
+                continue;
+            };
             if let Some(value) = element.get_attribute(&txn, "fileId") {
                 match value {
-                    Out::Any(Any::Null) => {},
-                    Out::Any(Any::String(file)) => { id(&file)?; requirements.push((file.to_string(), "image/")); },
+                    Out::Any(Any::Null) => {}
+                    Out::Any(Any::String(file)) => {
+                        id(&file)?;
+                        requirements.push((file.to_string(), "image/"));
+                    }
                     _ => return Err(invalid()),
                 }
             }
             if let Some(value) = element.get_attribute(&txn, "drawing") {
-                let drawing = match value { Out::Any(Any::Null) => continue, Out::Any(Any::Map(drawing)) => drawing, _ => return Err(invalid()) };
-                if !matches!(element.tag().as_ref(), "image" | "inlineImage") || !matches!(drawing.get("version"), Some(Any::Number(version)) if *version == 1.0) { return Err(invalid()); }
+                let drawing = match value {
+                    Out::Any(Any::Null) => continue,
+                    Out::Any(Any::Map(drawing)) => drawing,
+                    _ => return Err(invalid()),
+                };
+                if !matches!(element.tag().as_ref(), "image" | "inlineImage")
+                    || !matches!(drawing.get("version"), Some(Any::Number(version)) if *version == 1.0)
+                {
+                    return Err(invalid());
+                }
                 match (drawing.get("sourceId"), drawing.get("previewId")) {
-                    (Some(Any::Null), Some(Any::Null)) => {},
+                    (Some(Any::Null), Some(Any::Null)) => {}
                     (Some(Any::String(source)), Some(Any::String(preview))) => {
-                        id(source)?; id(preview)?;
-                        requirements.push((source.to_string(), "application/vnd.memnoter.drawing+json"));
+                        id(source)?;
+                        id(preview)?;
+                        requirements
+                            .push((source.to_string(), "application/vnd.memnoter.drawing+json"));
                         requirements.push((preview.to_string(), "image/png"));
-                    },
+                    }
                     _ => return Err(invalid()),
                 }
             }
@@ -540,7 +570,10 @@ fn asset_requirements(doc: &Doc, bank: &Bank) -> CommandResult<Vec<(String, &'st
     for answer in bank.answers.values() {
         for canvas in answer.canvases.values() {
             for ink in canvas.revision.iter().chain(&canvas.copies) {
-                requirements.push((ink.source_id.clone(), "application/vnd.memnoter.drawing+json"));
+                requirements.push((
+                    ink.source_id.clone(),
+                    "application/vnd.memnoter.drawing+json",
+                ));
                 requirements.push((ink.preview_id.clone(), "image/png"));
             }
         }

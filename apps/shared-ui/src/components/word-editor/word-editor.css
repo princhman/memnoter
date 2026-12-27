@@ -16,20 +16,21 @@
 .word-folio-dialog { font-family: var(--font-sans); }
 .word-folio-dialog .border-t, .word-folio-dialog .border-b { border: 0; }
 .word-folio-dialog .uppercase { text-transform: none; letter-spacing: normal; }
-.word-folio-dialog select, .word-folio-dialog input { border: 0; border-radius: 8px; background: var(--muted); }
+.word-folio-dialog select, .word-folio-dialog input { min-width: 0; max-width: 100%; border: 0; border-radius: 8px; background: var(--muted); }
 .word-folio-dialog { max-height: calc(100vh - 48px); overflow-y: auto; }
-.word-folio-dialog .grid-cols-10 { display: grid; grid-template-columns: repeat(10, 20px); gap: 4px; }
+.word-folio-dialog .grid-cols-10 { display: grid; max-width: 100%; grid-template-columns: repeat(10, minmax(0, 20px)); gap: 4px; }
+.word-folio-dialog .grid-cols-10 > * { max-width: 100%; }
 .word-folio-dialog > .flex-col { display: flex; flex-direction: column; gap: 14px; padding: 12px 0; }
 .word-folio-dialog .flex { gap: 12px; }
 .word-editor { position: relative; font-family: var(--font-sans); }
 .word-reader-tools { display: flex; flex: none; align-items: center; gap: 4px; height: 36px; padding: 0 8px; background: var(--background); white-space: nowrap; overflow: auto; }
 .word-reader-tools > * { flex-shrink: 0; }
-.word-reader-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.word-reader-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: .875rem; }
 .word-engine { display: flex; flex: 1 1 0%; min-width: 0; min-height: 0; }
 .word-editor .folio-root { min-width: 0; --doc-primary: var(--primary); --doc-primary-foreground: var(--primary-foreground); --doc-text-subtle: var(--muted-foreground); --doc-comment-bg: #fff2b3; --doc-comment-active-bg: #ffe38a; }
 .word-editor .layout-page { background: #fff !important; color: #000; box-shadow: 0 2px 12px #00000024, 0 1px 3px #00000014; color-scheme: light; }
 .word-editor .layout-page [contenteditable=true], .word-editor .layout-page .ProseMirror { caret-color: #111 !important; }
-.word-editor .layout-page ::selection { background: #b4d5ff !important; }
+.word-editor .layout-page ::selection { background: var(--doc-selection) !important; }
 /* Folio paints both the hover band and its ::after hint on the empty slot. */
 .word-editor .paged-editor__pages:not(.paged-editor--hf-editing) :is(.layout-page-header, .layout-page-footer):empty {
   opacity: 0;
@@ -53,13 +54,9 @@
 .word-editor ::-webkit-scrollbar-track { background: transparent; }
 .word-loading { position: absolute; inset: 0; z-index: 1; padding: 16px; overflow: hidden; background: var(--muted); pointer-events: none; }
 .word-loading-page { width: min(100%, 816px); aspect-ratio: 8.5 / 11; margin: 0 auto; background: #fff; box-shadow: 0 2px 12px #0002; }
-.word-load-error { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; background: var(--muted); color: var(--muted-foreground); font-size: 14px; }
-.word-load-error form { display: flex; align-items: center; gap: 8px; }
-.word-load-error input { padding: 6px 10px; border-radius: 8px; background: var(--background); }
-.word-review-tools { position: absolute; top: 8px; right: 16px; z-index: 48; font-size: 13px; }
-.word-review-tools > .flex { background: var(--background); border-radius: 10px; }
-.word-review-history { width: 280px; max-height: min(600px, 70vh); overflow: auto; padding: 12px; background: var(--popover); color: var(--popover-foreground); border-radius: 12px; box-shadow: 0 8px 28px #0003; }
-.word-review-change { padding: 12px 0; }
+.word-review-history { width: min(280px, 100%); white-space: normal; max-height: min(600px, 70vh); overflow: auto; padding: 12px; }
+.word-review-change { overflow-wrap: anywhere; }
+.word-review-history > article + article { margin-top: 12px; }
 .word-editor [role=status] { font-family: var(--font-sans); border-radius: 12px !important; }
 
 .word-editor { --word-workspace: #f1f1f2; --word-primary: var(--primary); --word-primary-foreground: var(--primary-foreground); background: var(--word-workspace); }
@@ -74,10 +71,10 @@
   border: 0 !important;
   border-radius: 12px !important;
   background: var(--popover) !important;
-  box-shadow: 0 2px 12px #0002 !important;
+  box-shadow: 0 2px 12px #0002;
 }
 .word-editor .docx-comment-card:has(> div[role="presentation"]) {
-  box-shadow: 0 4px 16px #0003 !important;
+  box-shadow: 0 4px 16px #0003;
 }
 .word-editor .word-comment-reply {
   margin: 8px 0 0 10px !important;
@@ -153,14 +150,46 @@
 
 .word-editor .layout-page { box-shadow: 0 2px 12px #00000024, 0 1px 3px #00000014 !important; }
 .word-editor .folio-panel-scrim { background: transparent !important; }
+.word-editor .folio-outline { background: var(--sidebar); border: 0; color: var(--sidebar-foreground); }
+.word-editor .folio-outline-header { border: 0; }
+.word-editor .folio-outline-heading-row { padding: 12px 16px 8px; }
+.word-editor .folio-outline-title { color: var(--muted-foreground); font-weight: 500; }
+.word-editor .folio-outline-empty { padding: 6px 16px; font-size: 13px; color: var(--muted-foreground); }
 .word-editor .folio-outline-depth-control { display: none; }
+.word-editor .folio-outline-list { padding: 0 8px 8px; }
+.word-editor .folio-outline-list > li + li { margin-top: 2px; }
+.word-editor .folio-outline-item {
+  min-height: 32px;
+  padding-block: 6px;
+  padding-inline-end: 8px;
+  border-radius: 10px;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.word-editor .folio-outline-item[data-depth="0"] { padding-inline-start: 8px; }
+.word-editor .folio-outline-item:is(:hover, :focus-visible) { background: color-mix(in oklch, var(--foreground) 10%, transparent); }
 .word-editor .folio-outline-item--active::before { display: none; }
-.word-editor .folio-outline-item--active { background: var(--accent); border-radius: 6px; }
-.word-review-tools { position: absolute; top: 8px; left: 0; right: auto; width: 100%; display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 0; background: var(--doc-canvas-surface); white-space: nowrap; z-index: 48; }
-.word-review-tools > .flex { display: contents; }
-.word-editor .docx-comments-sidebar > div:not(.word-review-tools) { padding-top: 36px; }
-.word-editor [data-folio-comments-surface="drawer"]:has(> .word-review-tools) > div:not(.word-review-tools) { padding-top: 48px !important; }
-.word-review-history { position: absolute; top: 40px; right: 0; }
+.word-editor .folio-outline-item--active { background: color-mix(in oklch, var(--control-accent) 22%, transparent); font-weight: 500; }
+.word-editor .folio-outline-item--active:is(:hover, :focus-visible) { background: color-mix(in oklch, var(--control-accent) 30%, transparent); }
+.word-review-tools {
+  position: absolute;
+  inset: 8px 0 auto;
+  z-index: 48;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 0;
+  pointer-events: auto;
+  background: var(--doc-canvas-surface);
+  color: var(--foreground);
+  font-size: 13px;
+}
+.word-review-tools > .flex { flex-wrap: wrap; }
+.word-editor .docx-comments-sidebar:has(> .word-review-tools) > div:not(.word-review-tools) {
+  padding-top: var(--word-review-offset, 48px) !important;
+}
+.word-review-history { position: absolute; top: calc(100% + 4px); right: 0; }
 
 .word-editor .layout-run-image {
   max-width: none;
@@ -176,7 +205,6 @@
 .word-editor .folio-root { --doc-image-selection: var(--control-accent); }
 .word-editor .image-selection-overlay [data-handle] { width: 12px !important; height: 12px !important; border: 2px solid var(--background) !important; border-radius: 3px !important; background: var(--control-accent) !important; box-shadow: none !important; transform: translate(-1px, -1px); }
 .word-editor .image-selection-overlay :is([data-handle="n"], [data-handle="s"], [data-handle="e"], [data-handle="w"]) { display: none; }
-.word-review-tools { pointer-events: auto; }
 
 /* Only the native input neighbourhood needs browser geometry. The complete
    ProseMirror document remains available to commands, clipboard and history. */
@@ -184,23 +212,105 @@
 
 .word-editor .layout-page { contain: layout style paint; }
 
-.word-formatting-toolbar { gap: 16px; height: 36px; overflow: visible; }
+.word-formatting-toolbar { --group-gap: 16px; gap: var(--group-gap); height: 36px; overflow: visible; }
 .word-tool-group { display: flex; flex: none; align-items: center; gap: 4px; }
-.word-menu-zoom { display: none; }
-.word-reader-tools .word-header-zoom { display: none; }
-.word-reader-tools .word-menu-zoom { display: flex; }
-@media (max-width: 1100px) {
-  .word-header-zoom { display: none; }
-  .word-menu-zoom { display: flex; }
-}
 @container (max-width: 900px) {
-  .word-formatting-toolbar { gap: 12px; }
+  .word-formatting-toolbar { --group-gap: 12px; }
 }
 @container (max-width: 680px) {
-  .word-formatting-toolbar { gap: 8px; }
+  .word-formatting-toolbar { --group-gap: 8px; }
 }
 .word-reader-tools > span { flex: 1 1 auto; min-width: 0; }
 
+.word-editor[data-word-ios] .word-formatting-toolbar {
+  height: 52px;
+  scrollbar-width: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+/* Keep dismissal outside the horizontal scroller without covering its last tool. */
+.word-hide-keyboard {
+  display: none;
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 3rem;
+  height: 52px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--background);
+  color: var(--foreground);
+}
+.word-hide-keyboard:active { background: var(--accent); }
+.word-hide-keyboard svg + svg { margin-top: -4px; }
+.word-editor[data-word-ios]:has(:is([contenteditable="true"], textarea, input):focus) {
+  .word-formatting-toolbar { margin-inline-end: 3rem; }
+  .word-hide-keyboard { display: flex; }
+}
+.word-editor[data-word-ios] .word-reader-tools { height: 48px; }
+.word-editor[data-word-ios] .word-formatting-toolbar button {
+  min-height: 44px;
+  min-width: 44px;
+}
+.word-editor[data-word-ios] :is(.layout-table-resize-handle, .layout-table-edge-handle-right, .layout-table-row-resize-handle, .layout-table-edge-handle-bottom) {
+  touch-action: none;
+}
+.word-editor[data-word-ios] .word-viewport [role="search"] {
+  right: 8px;
+  max-width: calc(100% - 16px);
+}
+
+/* Folio's extra insertion buttons cover the preceding line and can linger
+   over a resized cell. Table actions already handles insertion at the cursor. */
+.word-editor .paged-editor__viewport > button:is([aria-label="Insert row below"], [aria-label="Insert column to the right"]) {
+  display: none !important;
+}
+
+/* Use the same thin hover guide as Notes, preserving the wider hit area. */
+.word-editor .layout-table > :is(.layout-table-resize-handle, .layout-table-edge-handle-right, .layout-table-row-resize-handle, .layout-table-edge-handle-bottom):hover {
+  background: transparent;
+}
+.word-editor .layout-table > :is(.layout-table-resize-handle, .layout-table-edge-handle-right):hover::after,
+.word-editor .layout-table > :is(.layout-table-row-resize-handle, .layout-table-edge-handle-bottom):hover::after {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: var(--word-primary);
+}
+.word-editor .layout-table > :is(.layout-table-row-resize-handle, .layout-table-edge-handle-bottom):hover::after {
+  inset: 2px 0;
+}
+
+/* Match the painted resize handles on the opposite edges. */
+.word-editor .layout-table[data-from-row="0"]::before,
+.word-editor .layout-table::after {
+  content: "";
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  left: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+}
+.word-editor .layout-table[data-from-row="0"]::before {
+  width: 100%;
+  height: 5px;
+  cursor: row-resize;
+}
+.word-editor .layout-table[data-word-resize-edge="top"]::before {
+  box-shadow: inset 0 2px var(--word-primary);
+}
+.word-editor .layout-table[data-word-resize-edge="left"]::after {
+  box-shadow: inset 2px 0 var(--word-primary);
+}
+/* The active drag already has a fixed guide. Suppress any other edge under it. */
+body:has(> [data-resizing-table]) .word-editor .layout-table > :is(.layout-table-resize-handle, .layout-table-edge-handle-right, .layout-table-row-resize-handle, .layout-table-edge-handle-bottom):hover::after {
+  content: none;
+}
+.word-editor .paged-editor--readonly .layout-table::before,
+.word-editor .paged-editor--readonly .layout-table::after { content: none; }
 .word-editor .layout-table-cell-selected { outline: none; }
 .word-editor:has(.layout-table-cell-selected) [data-folio-selection-rect] { visibility: hidden; }
 .word-editor .folio-root { --doc-find-highlight: #ffdf4d; --doc-find-current: #ff9933; }
@@ -316,3 +426,74 @@
 .dark .word-editor .hf-options-divider + .hf-options-item:not(:last-child):is(:hover, :focus-visible) {
   background-color: color-mix(in oklab, var(--word-menu-remove) 20%, transparent);
 }
+
+/* iPad text selection: handles and edit menu drawn over Folio's painted pages. */
+.word-editor[data-word-ios] .layout-page {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.word-touch-selection {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  pointer-events: none;
+}
+.word-touch-handle {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--primary);
+  border-radius: 1px;
+  pointer-events: auto;
+  touch-action: none;
+}
+.word-touch-handle[hidden] { display: none; }
+/* A finger-sized hit area around the knob, kept mostly off the selected text. */
+.word-touch-handle::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  right: -20px;
+}
+.word-touch-handle-start::before { top: -30px; bottom: 50%; }
+.word-touch-handle-end::before { top: 50%; bottom: -30px; }
+.word-touch-handle > span {
+  position: absolute;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.word-touch-handle-start > span { top: -9px; }
+.word-touch-handle-end > span { bottom: -9px; }
+.word-touch-menu {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  height: 38px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--popover) 82%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: 0 4px 24px rgb(0 0 0 / 0.18), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  color: var(--popover-foreground);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+.word-touch-menu[hidden] { display: none; }
+.word-touch-menu button {
+  padding: 0 14px;
+  font-size: 15px;
+  line-height: 38px;
+}
+/* The iOS edit menu separates its commands with hairlines. */
+.word-touch-menu button + button { box-shadow: inset 0.5px 0 0 color-mix(in srgb, currentColor 25%, transparent); }
+.word-touch-menu button:active { background: color-mix(in srgb, currentColor 12%, transparent); }

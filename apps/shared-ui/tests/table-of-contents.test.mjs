@@ -228,14 +228,14 @@ test("touch first tap opens, second tap navigates; native host still omits the T
 
 test("popup renders numbered titles", async () => {
   await load("?short&numbered");
-  const title = `1 ${root(1)}`;
-  const child = `1.1 ${topic(1, 1)}`;
+  const title = `1\u00a0${root(1)}`;
+  const child = `1.1\u00a0${topic(1, 1)}`;
   await dash(title).hover();
   await popup(title).waitFor();
-  assert.deepEqual(await names(popup(title).locator(".toc-item")), [title, child, `1.2 ${topic(1, 2)}`]);
+  assert.deepEqual(await names(popup(title).locator(".toc-item")), [title, child, `1.2\u00a0${topic(1, 2)}`]);
   await popup(title).getByRole("button", { name: child, exact: true }).hover();
   await popup(child).waitFor();
-  assert.deepEqual(await names(popup(child).locator(".toc-item")), [`1.1.1 ${detail(1, 1)}`, `1.1.1.1 ${example(1, 1)}`]);
+  assert.deepEqual(await names(popup(child).locator(".toc-item")), [`1.1.1\u00a0${detail(1, 1)}`, `1.1.1.1\u00a0${example(1, 1)}`]);
 });
 
 test("menu aim protects diagonal travel, releases outside the triangle, and expires when still", async () => {
@@ -303,7 +303,7 @@ test("descendants preserve relative indentation and render inline math", async (
   await load("?short&numbered");
   await page.evaluate(() => editor.commands.setContent('<h1>Root</h1><h3>Formula <span data-type="inline-math">x^2</span></h3><h4>Detail</h4><h1>Sibling</h1>'));
   await dash("1 Root").hover();
-  await waitNames(".toc-popup .toc-item", ["1 Root", "1.1 Formula x^2"]);
+  await waitNames(".toc-popup .toc-item", ["1\u00a0Root", "1.1\u00a0Formula x^2"]);
   const rootPanel = popup("1 Root");
   assert.equal(await rootPanel.locator(".katex").count(), 1);
   assert.equal(await rootPanel.locator(".katex annotation").textContent(), "x^2");
@@ -324,7 +324,7 @@ test("descendants preserve relative indentation and render inline math", async (
 
 test("hover reveals the chosen Contents focus action and keyboard unfocus restores the note", async () => {
   await load();
-  // A focused heading with children shows their dashes instead of its own.
+  // Add a leaf heading to exercise the single-dash Contents state.
   await page.evaluate(title => editor.commands.insertContentAt(editor.state.doc.content.size, `<h1>${title}</h1><p>Section text</p>`), root(3));
   await selectHeading(root(1));
   await dash(root(3)).hover();
@@ -348,6 +348,58 @@ test("hover reveals the chosen Contents focus action and keyboard unfocus restor
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), root(3));
   const restored = await page.locator('.tiptap h1').filter({ hasText: root(3) }).evaluate(node => node.getBoundingClientRect().top);
   assert.ok(Math.abs(restored - top) <= 1, 'Unfocus retains the section on screen');
+});
+
+test("Contents can unfocus a parent heading with the pointer or keyboard", async () => {
+  await load();
+  const blocks = [
+    ["Overview", 1], ["These notes cover how a compiler turns a source file into a program."],
+    ["Compilation", 1], ["The compiler checks the source code before producing an object file."],
+    ["Parsing", 2], ["The parser groups tokens according to the language's grammar."],
+    ["Code generation", 2], ["The compiler turns the parsed program into machine instructions."],
+    ["Linking", 1], ["The linker combines object files and resolves references between them."],
+  ];
+  await page.evaluate(blocks => editor.commands.setContent(blocks.map(([text, level]) => {
+    const tag = level ? `h${level}` : "p";
+    return `<${tag}>${text}</${tag}>`;
+  }).join("")), blocks);
+
+  const parent = "Compilation";
+  const compilation = page.locator(".tiptap h1").getByText(parent, { exact: true });
+  const noteHeadings = page.locator(".tiptap :is(h1, h2):visible");
+  const notePosition = () => compilation.evaluate(heading => ({
+    top: heading.getBoundingClientRect().top,
+    selection: heading.closest(".tiptap").editor.state.selection.toJSON(),
+  }));
+
+  for (const method of ["pointer", "keyboard"]) {
+    await dash(parent).hover();
+    await popup(parent).getByRole("button", { name: parent, exact: true }).hover();
+    const focus = popup(parent).getByRole("button", { name: `Focus on ${parent}`, exact: true });
+    await focus.click();
+    await page.locator(".section-focus-start").getByText(parent, { exact: true }).waitFor();
+    await popup(parent).waitFor({ state: "detached" });
+    assert.deepEqual(await noteHeadings.allTextContents(), [parent, "Parsing", "Code generation"]);
+
+    await page.getByText(blocks[3][0], { exact: true }).click();
+    await waitForEditorSelection(page);
+    const before = await notePosition();
+    await dash(parent).hover();
+    await popup(parent).getByRole("button", { name: parent, exact: true }).hover();
+    const unfocus = popup(parent).getByRole("button", { name: `Unfocus ${parent}`, exact: true });
+    if (method === "pointer") {
+      await unfocus.click();
+    } else {
+      await unfocus.focus();
+      await page.keyboard.press("Enter");
+      await waitNames(".toc-dash:focus", [parent]);
+    }
+    await page.locator(".section-focused").waitFor({ state: "detached" });
+    assert.deepEqual(await noteHeadings.allTextContents(), blocks.filter(([, level]) => level).map(([text]) => text));
+    const restored = await notePosition();
+    assert.deepEqual(restored.selection, before.selection);
+    assert.ok(Math.abs(restored.top - before.top) <= 1, "Unfocus retains the section on screen");
+  }
 });
 
 test("deletion respects the focused section boundaries", async () => {

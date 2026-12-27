@@ -1,6 +1,6 @@
 import { useEditorHost } from "@/lib/editor-host-context";
 import { beginHostNavigation, editorHost } from "@/lib/editor-host";
-import { TOC_ID_ATTRIBUTE, outline, outlineBlocks } from "../lib/outline.ts";
+import { TOC_ID_ATTRIBUTE, UNTITLED_SECTION, outline, outlineBlocks } from "../lib/outline.ts";
 import { headingNumbers } from "@/lib/heading-numbering";
 import { surfaceClass } from "@/components/ui/surface";
 import {
@@ -23,7 +23,7 @@ import type {
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
 import { createStore, useSelector } from "@tanstack/react-store";
-import { renderLatex } from "@/lib/latex-render";
+import { headingTitleHtml } from "@/lib/latex-render";
 import { ChevronDown, ChevronLeft, ChevronRight, Maximize2, Scan } from "lucide-react";
 import { getFocusedSectionRange, showWholeNote } from "@/lib/section-focus";
 import { getFoldedRanges } from "@/lib/heading-fold";
@@ -71,17 +71,18 @@ function sameHeadings(previous: TableOfContentData, next: TableOfContentData) {
 
 function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
   const [activeId, setActiveId] = useState<string | null>(null);
+  const lastId = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed || !items.length) {
+      lastId.current = null;
       setActiveId(null);
       return;
     }
     const view = editor.view.dom;
     const container = editorHost.scrollContainer(view);
     const scrollTarget = container ?? window;
-    const headingMargin = Number.parseFloat(getComputedStyle(items[0].dom).scrollMarginTop) || 0;
+    let headingMargin: number | undefined;
     let frame: number | null = null;
-    let lastId: string | null = null;
     const update = () => {
       frame = null;
       const scrollTop = container?.scrollTop ?? window.scrollY;
@@ -94,6 +95,7 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
       } else if (scrollTop > 0) {
         // Compare both edges in viewport coordinates, including the margin
         // applied when a heading is reached by a TOC jump.
+        headingMargin ??= Number.parseFloat(getComputedStyle(items[0].dom).scrollMarginTop) || 0;
         const readingLine = (container?.getBoundingClientRect().top ?? 0) +
           (container?.clientTop ?? 0) + headingMargin + 1;
         let low = 0;
@@ -105,14 +107,16 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
         }
         index = Math.max(0, low - 1);
       }
-      const id = items[index].id;
-      if (id !== lastId) {
-        lastId = id;
+      // The first heading is already current on mount. Keep it implicit so
+      // the first measurement doesn't rerender the entire rail at the top.
+      const id = index === 0 ? null : items[index].id;
+      if (id !== lastId.current) {
+        lastId.current = id;
         setActiveId(id);
       }
     };
     const schedule = () => { if (frame === null) frame = requestAnimationFrame(update); };
-    update();
+    schedule();
     scrollTarget.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     const observer = new ResizeObserver(schedule);
@@ -125,35 +129,18 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
       scrollTarget.removeEventListener("scroll", schedule);
     };
   }, [editor, items]);
-  return activeId;
+  return activeId ?? items[0]?.id;
 }
 
-// Headings keep inline math as raw LaTeX, so render it like the editor does.
-export function headingTitleHtml(node: PMNode) {
-  const parts: string[] = [];
-  node.forEach((child) => {
-    if (child.type.name === "inlineMath") {
-      const source = child.textContent.replace(/\u200b/g, "");
-      try {
-        parts.push(renderLatex(source));
-      } catch {
-        // KaTeX still throws on some input, e.g. very deep nesting.
-        parts.push(escapeText(source));
-      }
-    } else if (child.isText) {
-      parts.push(escapeText(child.text ?? ""));
-    }
-  });
-  return parts.join("");
-}
-function escapeText(text: string) {
-  const span = document.createElement("span");
-  span.textContent = text;
-  return span.innerHTML;
-}
+export { headingTitleHtml };
+
 export function HeadingTitle({ node }: { node: PMNode }) {
   const html = useMemo(() => headingTitleHtml(node), [node]);
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+function outlineText(text: string) {
+  return text.replace(/\u200b/g, "").trim();
 }
 
 function showTruncatedTitle({ currentTarget }: PointerEvent<HTMLSpanElement>) {
@@ -167,11 +154,13 @@ function DesktopTableOfContents({
   editor,
   store,
   numbered = false,
+  sectionFocus = true,
 }: {
   editor: Editor | null;
   store: TocStore;
   moduleId: string;
   numbered?: boolean;
+  sectionFocus?: boolean;
 }) {
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const showBlocks = useSelector(appStore, (state) => moduleNavigationPreference(state, moduleId, "foldableBlocksInOutline"));
@@ -181,9 +170,9 @@ function DesktopTableOfContents({
     equalityFn: Object.is,
   });
   const numberMap = useMemo(() => numbered && doc ? headingNumbers(doc) : new Map<number, string>(), [doc, numbered]);
-  const numberAt = (pos: number) => numbered ? `${numberMap.get(pos) ?? ""} ` : "";
-  // TipTap republishes the same headings with different scroll flags. The
-  // rail measures its own scroll pane and only needs structural updates here.
+  const numberAt = (pos: number) => numberMap.has(pos) ? `${numberMap.get(pos)}\u00a0` : "";
+  const sectionLabel = (item: TableOfContentDataItem) => numberAt(item.pos) + (outlineText(item.textContent) || UNTITLED_SECTION);
+  // Editing the body can leave the heading nodes and their positions unchanged.
   const allItems = useSelector(store, (state) => state, { compare: sameHeadings });
   // Focus changes don't touch the document, so the TOC extension won't report them.
   const focusRange = useEditorState({
@@ -261,17 +250,18 @@ function DesktopTableOfContents({
   const focusedPos = focusRange ? Number(focusRange.split(":")[0]) : null;
   const scope = items[0]?.pos === focusedPos ? items[0] : null;
   const rootItems = children.get(scope?.id ?? null) ?? [];
-  const railItems = rootItems.length || !scope ? rootItems.flatMap(item => {
+  const railItems = rootItems.flatMap(item => {
     if (item.originalLevel !== 1) return [item];
     const subheadings = children.get(item.id)?.filter(child => child.originalLevel === 2) ?? [];
     return [item, ...subheadings];
-  }) : [scope];
+  });
+  if (scope) railItems.unshift(scope);
   const activeId = useReadingHeading(editor, items);
   const readingPath = useMemo(() => {
     const path = new Set<string>();
-    for (let id: string | undefined = activeId ?? items[0]?.id; id; id = parents.get(id)) path.add(id);
+    for (let id: string | undefined = activeId; id; id = parents.get(id)) path.add(id);
     return path;
-  }, [activeId, items, parents]);
+  }, [activeId, parents]);
 
   const [openPath, setOpenPath] = useState<string[]>([]);
   const [pinned, setPinned] = useState(false);
@@ -348,7 +338,7 @@ function DesktopTableOfContents({
     triggerPoint.current = null;
     focusRequest.current = null;
     setAnchorId(null);
-    setOpenPath([]);
+    setOpenPath(path => path.length ? [] : path);
     setPinned(false);
   }
   function openOutline(id: string) {
@@ -542,9 +532,9 @@ function DesktopTableOfContents({
   }
   function renderRow(item: TableOfContentDataItem, depth: number, nested = false) {
     const focused = focusedPos === item.pos;
-    const focusLabel = `${focused ? "Unfocus" : "Focus on"} ${item.textContent}`;
+    const focusLabel = `${focused ? "Unfocus" : "Focus on"} ${sectionLabel(item)}`;
     const isFolded = foldedHeadings.has(item.pos);
-    const title = numberAt(item.pos) + item.textContent;
+    const title = sectionLabel(item);
     const canOpen = nested && children.has(item.id);
     const expanded = canOpen && panelParents[depth + 1]?.id === item.id;
     const rowClass = nested ? "toc-row toc-child" : focused ? "toc-row toc-scope" : "toc-row";
@@ -572,7 +562,7 @@ function DesktopTableOfContents({
       <button type="button" className="toc-item" aria-label={title}
         aria-current={item.id === activeId ? "location" : undefined}
         onMouseDown={event => event.preventDefault()} onClick={() => jumpTo(item)}>
-        <span className="toc-item-title" onPointerEnter={showTruncatedTitle}>{numberAt(item.pos)}<HeadingTitle node={item.node} /></span>
+        <span className="toc-item-title" onPointerEnter={showTruncatedTitle}>{numberAt(item.pos)}{outlineText(item.node.textContent) ? <HeadingTitle node={item.node} /> : UNTITLED_SECTION}</span>
       </button>
       <div className="toc-row-actions">
         {foldableHeadings.has(item.id) && <button type="button" className="toc-fold-action"
@@ -581,18 +571,19 @@ function DesktopTableOfContents({
           onClick={() => { clearAim(); editor?.commands.toggleFold(item.pos); }}>
           <ChevronDown aria-hidden="true" />
         </button>}
-        <button type="button" className="toc-focus-action" aria-label={focusLabel}
+        {sectionFocus && <button type="button" className="toc-focus-action" aria-label={focusLabel}
           title={focused ? "Show whole note" : "Focus on this section"} aria-pressed={focused}
           onMouseDown={event => event.preventDefault()} onClick={() => toggleFocus(item)}>
           {focused ? <Maximize2 /> : <Scan />}
-        </button>
+        </button>}
       </div>
     </div>;
   }
 
   function renderBlockRows(parent: TableOfContentDataItem, depth: number, nested = false) {
     return blocksByHeading.get(parent.pos)?.map(block => {
-      const title = block.title.textContent || "Untitled block";
+      const text = outlineText(block.title.textContent);
+      const title = text || "Untitled block";
       return <button key={block.pos} type="button" className="toc-item toc-block"
         aria-label={title} data-nested={nested}
         onPointerEnter={event => hoverRow(event, depth, null)}
@@ -605,7 +596,7 @@ function DesktopTableOfContents({
           closeOutline();
         }}>
         <ChevronRight aria-hidden="true" />
-        <span className="toc-item-title" onPointerEnter={showTruncatedTitle}>{block.title.childCount ? <HeadingTitle node={block.title} /> : title}</span>
+        <span className="toc-item-title" onPointerEnter={showTruncatedTitle}>{text ? <HeadingTitle node={block.title} /> : title}</span>
       </button>;
     });
   }
@@ -636,7 +627,7 @@ function DesktopTableOfContents({
         data-heading-id={item.id} data-active={item.id === railCurrentId}
         data-ancestor={railCurrentId !== null && item.id !== railCurrentId && readingPath.has(item.id)}
         data-folded={foldedHeadings.has(item.pos)} data-related={relatedIds.has(item.id)}
-        aria-label={numberAt(item.pos) + item.textContent} aria-expanded={anchorId === item.id}
+        aria-label={sectionLabel(item)} aria-expanded={anchorId === item.id}
         aria-current={item.id === activeId ? "location" : undefined}
         aria-controls={anchorId === item.id ? panelId(0) : undefined}
         onPointerEnter={event => {
@@ -680,7 +671,7 @@ function DesktopTableOfContents({
     {panelParents.map((parent, depth) =>
       <div key={depth === 0 ? popupId : parent.id} id={panelId(depth)}
         className={`toc-popup ${surfaceClass}`} role="region"
-        aria-label={`Contents of ${numberAt(parent.pos) + parent.textContent}`}
+        aria-label={`Contents of ${sectionLabel(parent)}`}
         onPointerEnter={clearAim}
         onWheel={event => event.stopPropagation()}
         onKeyDown={event => onPanelKeyDown(event, depth)}>
@@ -696,7 +687,7 @@ function DesktopTableOfContents({
   </nav>;
 }
 
-export function TableOfContents(props: { moduleId: string; editor: Editor | null; store: TocStore; numbered?: boolean }) {
+export function TableOfContents(props: { moduleId: string; editor: Editor | null; store: TocStore; numbered?: boolean; sectionFocus?: boolean }) {
   const host = useEditorHost();
   return host.isNative ? null : <DesktopTableOfContents {...props} />;
 }

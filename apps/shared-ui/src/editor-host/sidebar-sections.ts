@@ -1,8 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { createID, UndoManager } from "yjs";
-import { call } from "../lib/backend";
-import { reconcileContent, type GetContentResponse } from "../lib/content";
+import { reconcileContent, readNoteContent } from "../lib/content";
 import { isSchemaReadOnly } from "../lib/guarded-collaboration";
 import { getFoldedIds, getFoldedRanges } from "../lib/heading-fold";
 import { TOC_ID_ATTRIBUTE } from "../lib/outline";
@@ -16,7 +15,7 @@ import { sectionToTop } from "./scroll";
 export async function readSidebarSections(moduleId: string): Promise<SidebarSectionSnapshot> {
   // loadContent also cleans up files on first open. This route only reads.
   try {
-    const content = await call<GetContentResponse>("get_content", { moduleId });
+    const content = await readNoteContent(moduleId);
     const result = savedSidebarSections(moduleId, reconcileContent(moduleId, content));
     if (result.kind === "ready") return { sections: result.sections };
     if (result.kind === "newer") return { sections: [], error: NEWER_VERSION_MESSAGE };

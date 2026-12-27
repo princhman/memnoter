@@ -357,6 +357,16 @@ struct SyncKeychain {
         try keychain.delete(); account = nil
         pending = 0; lastSynced = nil; status = "Not running."; error = nil
     }
+    // The email was verified but the encrypted vault has not been unlocked.
+    // Never disable a different local account or discard pending recovery state.
+    func deleteVerifiedAccount(server: String, token: String) async throws {
+        let state = try await localStatus()
+        guard account == nil, !token.isEmpty, state["account"] as? String == nil,
+              state["ownershipQuarantined"] as? Bool != true else {
+            throw SyncFailure(message: "Resolve pending sync changes before deleting the account.")
+        }
+        _ = try await request(server: server, path: SyncConfiguration.path("account"), token: token, method: "DELETE")
+    }
     func deleteAccount() async throws {
         guard let account else { throw SyncFailure(message: "Sign in again") }
         // Preserve the credentials for a retry if the server cannot finish.

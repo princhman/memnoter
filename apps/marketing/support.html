@@ -50,14 +50,18 @@
       <h3>Where are my notes stored?</h3>
       <p>On your device. Memnoter works without an account. If you turn on sync, your notes are encrypted on your device before they are uploaded.</p>
 
-      <h3>How do I get my notes on another device?</h3>
+      <h3>Where do my lecture recordings go?</h3>
+      <p>In versions with lecture recording, they are saved in Files on your device, and your desktop can make a transcript of them. With sync on, your device encrypts recordings and transcripts before uploading them. Your device’s own backups can include them too.</p>
+
+      <h3 id="sync">How do I get my notes on another device?</h3>
       <p>Open Settings, then Sync, on each device. Sign in with the same email address and enter the same sync passphrase. Notes, images and review history then stay up to date across iPhone, iPad, Mac, Windows and Linux.</p>
 
       <h3>I forgot my sync passphrase</h3>
-      <p>The passphrase never leaves your devices, so we cannot recover it. You can reset sync and choose a new one. The notes on your device stay, but the old encrypted cloud copy cannot be recovered.</p>
+      <p>Your passphrase never leaves your devices, so we can’t recover it or decrypt the cloud copy. Back up your notes on each device before starting over.</p>
+      <p>Verify your email with the sign-in code, then use the forgotten passphrase option on the passphrase screen. Choosing <strong>Delete sync account</strong> permanently deletes the account and its cloud data and signs out every device. Local notes stay on your devices. Sign in again to create a new account and passphrase. If you don’t see this option, email <a href="mailto:hello@memnoter.com">hello@memnoter.com</a> for help.</p>
 
       <h3>Can I restore an earlier version of my notes?</h3>
-      <p>Yes. Memnoter makes a backup every day and keeps the last seven. Open Settings, then Backups, and choose the day to restore. You can also make a backup at any time from the same place.</p>
+      <p>Yes. Memnoter checks for a backup at startup and hourly while the app is active. Older versions check only at startup. It makes a backup if there is none or if the last one is at least 24 hours old. It keeps the seven most recent backups. Open Settings, then Backups, and choose a backup to restore. You can also make a backup at any time from the same place.</p>
 
       <h3>How do I make a flashcard?</h3>
       <p>Write <code>Question :: answer</code> on a line of its own. Use <code>:::</code> for a card that is asked in both directions, or wrap a word in <code>{{ }}</code> to hide it. A dot appears beside each card in your notes.</p>
@@ -78,6 +82,7 @@
         <p class="footer-heading">Product</p>
         <a href="/download">Download</a>
         <a href="/changelog">Changelog</a>
+        <a href="/compare">Compare apps</a>
       </nav>
       <nav class="footer-col" aria-label="Help">
         <p class="footer-heading">Help</p>

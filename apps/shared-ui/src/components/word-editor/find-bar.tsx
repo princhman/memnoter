@@ -26,7 +26,7 @@ export function useWordFind(editor: RefObject<DocxEditorRef | null>, readOnly: b
   const openReplace = useCallback(() => openBar(true), [openBar]);
   useLayoutEffect(() => {
     if (!open) return;
-    const input = showReplace ? replaceInput.current : searchInput.current;
+    const input = showReplace && replaceInput.current ? replaceInput.current : searchInput.current;
     input?.focus(); input?.select();
   }, [open, focusRequest]);
   useEffect(() => {
@@ -79,6 +79,7 @@ export function useWordFind(editor: RefObject<DocxEditorRef | null>, readOnly: b
   };
   return {
     openFind, openReplace, onResult: setResult,
+    isFindInput: (target: EventTarget) => target === searchInput.current,
     navigation: { hasMatches: open && !!result?.totalCount, next, previous },
     bar: open ? <FindBarView className="absolute top-2 right-4 z-50" searchInput={searchInput} replaceInput={replaceInput} searchTerm={searchTerm} setSearchTerm={setSearchTerm} replaceTerm={replaceTerm} setReplaceTerm={setReplaceTerm} showReplace={showReplace} setShowReplace={setShowReplace} caseSensitive={caseSensitive} setCaseSensitive={setCaseSensitive} option={{ kind: "wholeWords", pressed: wholeWords, onToggle: () => setWholeWords(value => !value) }} search={result ? { count: result.totalCount, current: result.currentIndex } : null} hasResults={!!result?.totalCount} goToPrevious={previous} goToNext={next} close={close} handleKeyDown={keyDown} replace={() => replace(false)} replaceMatches={replace} readOnly={readOnly} /> : null,
   };

@@ -6,67 +6,154 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
     let moduleId: String
     let moduleName: String
     let name: String
+    let kind: String
     let size: Int64
     let pageCount: Int?
     let createdAt: Int64
     let available: Bool
+    /// Held back until a part deleted elsewhere is out of the audio.
+    var updating: Bool? = nil
+    var contentId: String? = nil
+
+    var symbol: String {
+        switch kind {
+        case "docx": "doc.richtext"
+        case "pptx": "rectangle.on.rectangle"
+        case "latex": "function"
+        case "handwriting": "signature"
+        case "recording": "waveform"
+        default: "doc.text"
+        }
+    }
+
+    var typeLabel: String {
+        switch kind {
+        case "pdf": "PDF"
+        case "docx": "Document"
+        case "pptx": "Presentation"
+        case "latex": "LaTeX"
+        case "handwriting": "Handwriting"
+        case "recording": "Recording"
+        default: kind.uppercased()
+        }
+    }
+
+    var subject: String {
+        switch kind {
+        case "docx", "pptx": typeLabel.lowercased()
+        case "handwriting": "handwriting document"
+        case "recording": "recording"
+        default: "\(typeLabel) file"
+        }
+    }
+
+    private var suffix: String {
+        switch kind {
+        case "latex": name.lowercased().hasSuffix(".zip") ? ".zip" : ".tex"
+        case "docx", "pptx", "pdf": "." + kind
+        case "handwriting": ".memink"
+        default: ""
+        }
+    }
 
     var displayName: String {
-        name.lowercased().hasSuffix(".docx") ? String(name.dropLast(5)) : name.lowercased().hasSuffix(".pdf") ? String(name.dropLast(4)) : name
+        name.lowercased().hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
     }
+
+    func renamed(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.lowercased().hasSuffix(suffix) ? String(trimmed.dropLast(suffix.count)) : trimmed
+        return base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : base + suffix
+    }
+
     var metadata: String {
-        guard available else { return "Downloading" }
-        return pageCount.map { "\($0) pages" } ?? (name.lowercased().hasSuffix(".docx") ? "Word" : "PDF")
+        guard available else { return updating == true ? "Updating" : "Downloading" }
+        if kind == "pdf", let pageCount { return pageCount == 1 ? "1 page" : "\(pageCount) pages" }
+        return typeLabel
     }
 }
 
-private struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
+struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
 private struct RenameDocumentArgs: Encodable, Sendable { let id: String; let name: String }
+private struct FolderItemArgs: Encodable, Sendable { let item: FileFolderRecord }
+private struct PlaceDocumentsArgs: Encodable, Sendable {
+    struct Target: Encodable, Sendable { let moduleId: String?; let folderId: String?; let after: Bool }
+    let ids: [String]
+    let target: Target
+}
+private struct PlaceFolderArgs: Encodable, Sendable {
+    struct Target: Encodable, Sendable { let moduleId: String?; let parentId: String?; let anchor: String?; let after: Bool }
+    let id: String
+    let target: Target
+}
+
+private enum FolderNaming: Identifiable {
+    case create(parent: String?, module: String?)
+    case rename(FileFolder)
+
+    var id: String {
+        switch self {
+        case .create(let parent, let module): "create:\(parent ?? ""):\(module ?? "")"
+        case .rename(let folder): "rename:\(folder.id)"
+        }
+    }
+}
 
 struct FilesView: View {
     let client: CoreClient
+    let directory: URL
     let modules: [NoteModule]
     @Binding var moduleFilter: String?
     let busy: Bool
+    /// A full-screen preview keeps only its back button and name in the bar.
+    var hidesCreate = false
     let open: (LibraryDocument) -> Void
-    let addPdf: (String) -> Void
+    let addFiles: (String?) -> Void
+    let create: (NewDocumentKind, String?) -> Void
+    let createHandwriting: (HandwritingLayout, String?) -> Void
+    var previewId: String? = nil
+    var previewChanged: ((LibraryDocument?) -> Void)? = nil
     @State private var documents: [LibraryDocument] = []
+    @State private var items: [FileFolderRecord] = []
+    @State private var canChangeOwner = false
     @State private var loading = true
     @State private var error: String?
     @State private var renaming: LibraryDocument?
     @State private var name = ""
     @State private var deleting: LibraryDocument?
+    @State private var naming: FolderNaming?
+    @State private var folderName = ""
+    @State private var deletingFolder: FileFolder?
     @State private var saving = false
     @State private var revision = 0
+    /// Folded folders, kept across visits like desktop's per-folder fold state.
+    @AppStorage("files.collapsedFolders") private var collapsedFolders = ""
 
-    private var visible: [LibraryDocument] {
-        documents.filter { moduleFilter == nil || $0.moduleId == moduleFilter }
+    static func validFilter(_ filter: String?, moduleIDs: [String]) -> String? {
+        filter.flatMap { moduleIDs.contains($0) ? $0 : nil }
+    }
+
+    private var layout: FileFolderLayout {
+        FileFolderLayout(items: items, documentIds: Set(documents.map(\.id)))
     }
 
     var body: some View {
+        let tree = FileBrowserTree(layout: layout, documents: documents, modules: modules, filter: moduleFilter)
         List {
             if let error { Text(error).foregroundStyle(.red) }
-            if loading && documents.isEmpty { ProgressView("Loading PDFs…") }
-            ForEach(visible.filter { $0.moduleId.isEmpty }) { document in
-                documentRow(document)
-            }
-            ForEach(modules.filter { moduleFilter == nil || $0.id == moduleFilter }) { module in
-                let files = visible.filter { $0.moduleId == module.id }
-                if !files.isEmpty {
-                    Section(module.name) {
-                        ForEach(files) { document in
-                            documentRow(document)
-                        }
-                    }
+            if loading && documents.isEmpty { ProgressView("Loading files…") }
+            ForEach(tree.scopes, id: \.self) { scope in
+                if scope.isEmpty || moduleFilter != nil {
+                    rows(tree, parent: nil, scope: scope)
+                } else if let module = modules.first(where: { $0.id == scope }) {
+                    Section(module.name) { rows(tree, parent: nil, scope: scope) }
                 }
             }
-            if !loading && visible.isEmpty && error == nil {
+            if !loading && tree.scopes.allSatisfy({ tree.folders(in: nil, scope: $0).isEmpty && tree.documents(in: nil, scope: $0).isEmpty }) && error == nil {
                 ContentUnavailableView {
-                    Label("No PDFs", systemImage: "doc.text")
+                    Label("No files", systemImage: "doc.text")
                 } description: {
-                    Text(modules.isEmpty ? "Create a module to add PDFs." : "Choose PDFs to add to your library.")
-                } actions: {
-                    importButton
+                    Text(modules.isEmpty ? "Create a module to add files." : "Create a document or add files.")
                 }
                 .listRowBackground(Color.clear)
             }
@@ -77,105 +164,335 @@ struct FilesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .coreDidWrite)) { _ in revision += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .syncDidApply)) { _ in revision += 1 }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if UIDevice.current.userInterfaceIdiom == .phone {
-                Menu {
-                    Button("All modules") { moduleFilter = nil }
-                    ForEach(modules) { module in
-                        Button { moduleFilter = module.id } label: {
-                            if moduleFilter == module.id { Label(module.name, systemImage: "checkmark") }
-                            else { Text(module.name) }
-                        }
-                    }
-                } label: {
-                    Label(moduleFilter.flatMap { id in modules.first { $0.id == id }?.name } ?? "All modules", systemImage: "line.3.horizontal.decrease")
-                }
-                }
-                importButton
+            // RootView's breadcrumb already offers module selection on both devices.
+            if !modules.isEmpty && !hidesCreate {
+                ToolbarItem(placement: .topBarTrailing) { createMenu.disabled(busy || saving) }
             }
         }
-        .alert("Rename PDF", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+        .alert("Rename file", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) { renaming = nil }
             Button("Rename") {
-                guard let document = renaming else { return }
-                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let suffix = document.name.lowercased().hasSuffix(".docx") ? ".docx" : ".pdf"
-                let base = trimmed.lowercased().hasSuffix(suffix) ? String(trimmed.dropLast(suffix.count)) : trimmed
-                mutate("rename_document", RenameDocumentArgs(id: document.id, name: base + suffix))
+                guard let document = renaming, let newName = document.renamed(name) else { return }
+                mutate("rename_document", RenameDocumentArgs(id: document.id, name: newName))
                 renaming = nil
-            }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(renaming?.renamed(name) == nil)
+        } message: {
+            if let renaming, let path = folderPath(renaming) { Text(path) }
         }
-        .alert("Delete PDF?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-            Button("Delete PDF", role: .destructive) {
+        .alert("Delete file?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete file", role: .destructive) {
                 guard let document = deleting else { return }
-                mutate("delete_document", LibraryDocumentArgs(id: document.id))
+                delete(document)
                 deleting = nil
             }
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: {
-            Text("“\(deleting?.displayName ?? "PDF")” will be removed from every device. This cannot be undone.")
+            if let deleting {
+                let path = [folderPath(deleting), deleting.name].compactMap { $0 }.joined(separator: " / ")
+                Text("“\(path)” will be removed from every device. This cannot be undone.")
+            }
+        }
+        .alert(namingTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Name", text: $folderName)
+            Button("Cancel", role: .cancel) { naming = nil }
+            Button(namingAction) { saveFolderName() }
+                .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .alert("Delete folder?", isPresented: Binding(get: { deletingFolder != nil }, set: { if !$0 { deletingFolder = nil } })) {
+            Button("Delete folder", role: .destructive) {
+                if let folder = deletingFolder, var record = record(folder.id) {
+                    record.deleted = true
+                    mutate("save_file_folder_item", FolderItemArgs(item: record))
+                }
+                deletingFolder = nil
+            }
+            Button("Cancel", role: .cancel) { deletingFolder = nil }
+        } message: {
+            if let deletingFolder {
+                Text("“\(layout.path(of: deletingFolder.id).joined(separator: " / "))” is removed. Its files and subfolders move up a level.")
+            }
+        }
+    }
+
+    /// One level of a section: its folders, then its files, as on desktop.
+    private func rows(_ tree: FileBrowserTree, parent: String?, scope: String) -> AnyView {
+        AnyView(Group {
+            ForEach(tree.folders(in: parent, scope: scope)) { folder in
+                folderRow(tree, folder, scope: scope)
+            }
+            ForEach(tree.documents(in: parent, scope: scope)) { document in
+                documentRow(document)
+            }
+        })
+    }
+
+    private func folderRow(_ tree: FileBrowserTree, _ folder: FileFolder, scope: String) -> some View {
+        let expanded = Binding(
+            get: { !collapsed.contains(folder.id) },
+            set: { open in
+                var ids = collapsed
+                if open { ids.remove(folder.id) } else { ids.insert(folder.id) }
+                collapsedFolders = ids.sorted().joined(separator: "\n")
+            })
+        return DisclosureGroup(isExpanded: expanded) {
+            rows(tree, parent: folder.id, scope: scope)
+        } label: {
+            Button { withAnimation { expanded.wrappedValue.toggle() } } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 24)
+                    Text(folder.name).foregroundStyle(.primary).lineLimit(2).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .contextMenu {
+                Button("New folder", systemImage: "folder.badge.plus") { beginFolder(.create(parent: folder.id, module: scope.isEmpty ? nil : scope)) }
+                Button("Rename", systemImage: "pencil") { beginFolder(.rename(folder)) }
+                moveMenu(.folder(folder, scope: scope))
+                Button("Delete folder", systemImage: "folder.badge.minus", role: .destructive) { deletingFolder = folder }
+            }
+            .swipeActions {
+                Button("Delete") { deletingFolder = folder }.tint(.red)
+                Button("Rename") { beginFolder(.rename(folder)) }.tint(.gray)
+            }
+            .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
         }
     }
 
     private func documentRow(_ document: LibraryDocument) -> some View {
         Button { open(document) } label: {
             HStack(spacing: 10) {
-                Image(systemName: "doc.text").foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(document.displayName).foregroundStyle(.primary).lineLimit(2)
-                    if !document.moduleId.isEmpty {
-                        Text(document.moduleName).font(.caption).foregroundStyle(.secondary)
-                    }
+                if document.kind == "handwriting" {
+                    HandwritingThumbnail(document: document, client: client)
+                } else {
+                    Image(systemName: document.symbol).foregroundStyle(.secondary).frame(width: 24)
                 }
-                Spacer()
+                Text(document.displayName)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
                 Text(document.metadata).font(.caption).foregroundStyle(.secondary)
+                    .layoutPriority(1)
             }
             .contentShape(Rectangle())
         }
+        .background {
+            if previewId == document.id {
+                Capsule(style: .continuous)
+                    .fill(Color(uiColor: .systemFill))
+                    .padding(.horizontal, -10)
+                    .padding(.vertical, -6)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityAddTraits(previewId == document.id ? .isSelected : [])
         .contextMenu {
-            Button("Open", systemImage: "doc.text") { open(document) }
+            Button("Open", systemImage: document.symbol) { open(document) }
             Button("Rename", systemImage: "pencil") { beginRename(document) }
+            if canChangeOwner || !layout.folders.isEmpty { moveMenu(.document(document)) }
             Button("Delete", systemImage: "trash", role: .destructive) { deleting = document }
         }
         .swipeActions {
             Button("Delete") { deleting = document }.tint(.red)
-            Button("Rename") { beginRename(document) }
+            Button("Rename") { beginRename(document) }.tint(.gray)
         }
     }
 
-    @ViewBuilder private var importButton: some View {
-        if let id = moduleFilter ?? (modules.count == 1 ? modules.first?.id : nil) {
-            Button("Add PDF", systemImage: "doc.badge.plus") { addPdf(id) }
-        } else {
+    /// Desktop's Move to… destinations: the top level, every folder that
+    /// accepts the item, then module top levels when ownership can change.
+    @ViewBuilder private func moveMenu(_ source: FileMoveSource) -> some View {
+        let options = FileMoveOptions(source, layout: layout, documents: documents, moduleIds: modules.map(\.id),
+                                      canChangeOwner: canChangeOwner)
+        if options.toTopLevel || !options.folders.isEmpty || !options.modules.isEmpty {
             Menu {
-                ForEach(modules) { module in Button(module.name) { addPdf(module.id) } }
-            } label: { Label("Add PDF", systemImage: "doc.badge.plus") }
-            .disabled(modules.isEmpty)
+                if options.toTopLevel {
+                    Button("Files", systemImage: "arrow.up.to.line") { move(source, into: nil) }
+                }
+                ForEach(options.folders, id: \.folder.id) { option in
+                    Button(option.path, systemImage: "folder") { move(source, into: option.folder.id) }
+                }
+                if !options.modules.isEmpty {
+                    Section("Modules") {
+                        ForEach(options.modules, id: \.self) { scope in
+                            Button(moduleName(scope)) { move(source, toModule: scope) }
+                        }
+                    }
+                }
+            } label: { Label("Move to…", systemImage: "folder") }
         }
+    }
+
+    /// Desktop's file menu: blank documents of each editable kind, then the picker.
+    /// In all files, pick the module first, or Unassigned for a file of none.
+    private var createMenu: some View {
+        Menu {
+            if let moduleFilter {
+                createActions(moduleFilter)
+            } else {
+                ForEach(modules) { module in
+                    Menu(module.name.isEmpty ? "Untitled module" : module.name) { createActions(module.id) }
+                }
+                Divider()
+                Menu("Unassigned") { createActions(nil) }
+            }
+        } label: { Label("Create or add files", systemImage: "doc.badge.plus") }
+    }
+    @ViewBuilder private func createActions(_ moduleId: String?) -> some View {
+        ForEach(NewDocumentKind.allCases) { kind in
+            Button(kind.label, systemImage: kind.symbol) { create(kind, moduleId) }
+        }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            Button("New handwriting document", systemImage: "signature") { createHandwriting(.continuous, moduleId) }
+            Button("New whiteboard", systemImage: "square.on.circle") { createHandwriting(.whiteboard, moduleId) }
+        }
+        Button("Add files…", systemImage: "square.and.arrow.down") { addFiles(moduleId) }
+        Button("New folder", systemImage: "folder.badge.plus") { beginFolder(.create(parent: nil, module: moduleId)) }
+    }
+
+    private var collapsed: Set<String> {
+        Set(collapsedFolders.split(separator: "\n").map(String.init))
+    }
+    private var namingTitle: String {
+        if case .rename = naming { return "Rename folder" }
+        return "New folder"
+    }
+    private var namingAction: String {
+        if case .rename = naming { return "Rename" }
+        return "Create"
+    }
+    private func moduleName(_ scope: String) -> String {
+        scope.isEmpty ? "Unassigned" : modules.first { $0.id == scope }.map { $0.name.isEmpty ? "Untitled module" : $0.name } ?? ""
+    }
+    private func folderPath(_ document: LibraryDocument) -> String? {
+        let names = layout.path(of: layout.locations[document.id])
+        return names.isEmpty ? nil : names.joined(separator: " / ")
+    }
+    private func record(_ id: String) -> FileFolderRecord? {
+        items.first { $0.id == id }
     }
     private func beginRename(_ document: LibraryDocument) {
         name = document.displayName
         renaming = document
     }
+    private func beginFolder(_ next: FolderNaming) {
+        if case .rename(let folder) = next { folderName = folder.name } else { folderName = "" }
+        naming = next
+    }
+    private func saveFolderName() {
+        let trimmed = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let current = naming, !trimmed.isEmpty else { return }
+        naming = nil
+        switch current {
+        case .create(let parent, let module):
+            if let parent { setExpanded(parent) }
+            mutate("save_file_folder_item", FolderItemArgs(item: .folder(name: trimmed, parent: parent, module: module)))
+        case .rename(let folder):
+            guard var saved = record(folder.id) else { return }
+            saved.name = trimmed
+            mutate("save_file_folder_item", FolderItemArgs(item: saved))
+        }
+    }
+    private func setExpanded(_ id: String) {
+        var ids = collapsed
+        if ids.remove(id) != nil { collapsedFolders = ids.sorted().joined(separator: "\n") }
+    }
+    /// Within Files: only the folder placement changes, never the module.
+    private func move(_ source: FileMoveSource, into folder: String?) {
+        if let folder { setExpanded(folder) }
+        switch source {
+        case .document(let document):
+            let sortOrder = record(document.id)?.sort_order ?? 0
+            mutate("save_file_folder_item", FolderItemArgs(item: .placement(document.id, in: folder, sortOrder: sortOrder)))
+        case .folder(let moving, _):
+            guard var saved = record(moving.id) else { return }
+            saved.parent_id = folder
+            saved.sort_order = 0
+            mutate("save_file_folder_item", FolderItemArgs(item: saved))
+        }
+    }
+    /// To a module's top level, changing ownership of the item and everything in it.
+    private func move(_ source: FileMoveSource, toModule scope: String) {
+        let owner = scope.isEmpty ? nil : scope
+        switch source {
+        case .document(let document):
+            mutate("place_documents", PlaceDocumentsArgs(ids: [document.id], target: .init(moduleId: owner, folderId: nil, after: false)))
+        case .folder(let moving, _):
+            let tree = FileBrowserTree(layout: layout, documents: documents, modules: modules, filter: nil)
+            let anchor = tree.folders(in: nil, scope: scope).last { $0.id != moving.id }?.id
+            mutate("place_folder", PlaceFolderArgs(id: moving.id, target: .init(moduleId: owner, parentId: nil, anchor: anchor, after: true)))
+        }
+    }
     private func reload() async {
         do {
+            var recoveryError: String?
+            do { try await HandwritingRecovery.restore(in: directory, client: client) }
+            catch { recoveryError = "Couldn't restore unsaved handwriting: \(error.localizedDescription)" }
             let result: [LibraryDocument] = try await client.call("list_documents", Empty())
+            let folders: [FileFolderRecord] = try await client.call("file_folder_items", Empty())
+            let ownership = (try? await client.call("document_ownership_moves_enabled", Empty(), as: Bool.self)) ?? false
             try Task.checkCancellation()
+            items = folders
             documents = result
-            error = nil
+            if let previewId { previewChanged?(result.first { $0.id == previewId }) }
+            canChangeOwner = ownership
+            error = recoveryError
         } catch is CancellationError { return }
         catch { self.error = error.localizedDescription }
         loading = false
     }
+    private func delete(_ document: LibraryDocument) {
+        let args = LibraryDocumentArgs(id: document.id)
+        guard document.kind == "handwriting" else { return mutate("delete_document", args) }
+        mutate {
+            try await HandwritingRecovery.deletingDraft(of: document, in: directory) {
+                try await client.write("delete_document", args)
+            }
+        }
+    }
     private func mutate<A: Encodable & Sendable>(_ command: String, _ args: A) {
+        mutate { try await client.write(command, args) }
+    }
+    private func mutate(_ change: @escaping () async throws -> Void) {
         saving = true
         Task {
             defer { saving = false }
             do {
-                try await client.write(command, args)
+                try await change()
                 await reload()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct HandwritingThumbnail: View {
+    let document: LibraryDocument
+    let client: CoreClient
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                Image(systemName: document.symbol).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 32, height: 28)
+        .accessibilityHidden(true)
+        .task(id: document.available ? document.contentId : nil) {
+            image = nil
+            guard document.available else { return }
+            do {
+                let path: String = try await client.call("document_path", LibraryDocumentArgs(id: document.id))
+                let bytes = try await Task.detached(priority: .utility) { try HandwritingArchive.readThumbnail(at: path) }.value
+                if !Task.isCancelled, let bytes { image = UIImage(data: bytes) }
+            } catch {
+                // A synced revision can advance before its replacement bytes arrive.
+            }
         }
     }
 }
@@ -183,6 +500,10 @@ struct FilesView: View {
 struct StandalonePdfReader: View {
     let client: CoreClient
     let document: LibraryDocument
+    var todos: TodoStore? = nil
+    var initialPage: Int? = nil
+    @State private var currentPage = 1
+    @State private var todoCapture: TodoCapture?
     @Environment(\.dismiss) private var dismiss
     @State private var pdf: PDFDocument?
     @State private var error: String?
@@ -191,7 +512,7 @@ struct StandalonePdfReader: View {
         NavigationStack {
             Group {
                 if let pdf {
-                    StandalonePdfSurface(document: pdf)
+                    StandalonePdfSurface(document: pdf, documentID: document.id, initialPage: initialPage, currentPage: $currentPage)
                 } else if let error {
                     ContentUnavailableView("Can't open PDF", systemImage: "doc.text", description: Text(error))
                 } else {
@@ -202,11 +523,25 @@ struct StandalonePdfReader: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close PDF", systemImage: "xmark") { dismiss() }
+                    Button(initialPage == nil ? "Close PDF" : "Back to Todo",
+                           systemImage: initialPage == nil ? "xmark" : "chevron.backward") { dismiss() }
                         .labelStyle(.iconOnly)
+                }
+                if todos != nil, pdf != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("PDF actions", systemImage: "ellipsis.circle") {
+                            Button("Add to Todo", systemImage: "checklist") {
+                                let module = document.moduleId.isEmpty ? nil : document.moduleId
+                                let source = TodoSource(type: .pdf, label: "\(document.displayName), page \(currentPage)",
+                                                        moduleId: module, documentId: document.id, page: currentPage)
+                                todoCapture = TodoCapture(moduleId: module, source: source)
+                            }
+                        }
+                    }
                 }
             }
         }
+        .todoCapturePanel(client: client, store: todos, capture: $todoCapture)
         .tint(Color("BrandAccent"))
         .task {
             do {
@@ -227,16 +562,108 @@ struct StandalonePdfReader: View {
 
 private struct StandalonePdfSurface: UIViewRepresentable {
     let document: PDFDocument
+    let documentID: String
+    let initialPage: Int?
+    @Binding var currentPage: Int
 
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor final class Coordinator: NSObject {
+        var currentPage: Binding<Int>?
+
+        @objc func pageChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView, let page = view.currentPage,
+                  let index = view.document?.index(for: page), index != NSNotFound else { return }
+            Task { currentPage?.wrappedValue = index + 1 }
+        }
+    }
+
+    func makeUIView(context: Context) -> StandalonePageView {
+        let view = StandalonePageView()
+        view.zoomKey = "standalonePdfZoom." + documentID
         view.displayMode = .singlePageContinuous
+        view.initialPage = initialPage
+        context.coordinator.currentPage = $currentPage
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.pageChanged(_:)),
+                                               name: .PDFViewPageChanged, object: view)
         view.document = document
         view.autoScales = true
         return view
     }
 
-    func updateUIView(_ view: PDFView, context: Context) {
+    func updateUIView(_ view: StandalonePageView, context: Context) {
         if view.document !== document { view.document = document }
+    }
+
+    static func dismantleUIView(_ view: StandalonePageView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+        if view.didOpen && view.scaleFactor.isFinite && view.scaleFactor > 0 {
+            UserDefaults.standard.set(Double(view.scaleFactor), forKey: view.zoomKey)
+        }
+    }
+}
+
+private final class StandalonePageView: PDFView {
+    var zoomKey = ""
+    var initialPage: Int?
+    private(set) var didOpen = false
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !didOpen, bounds.width > 0, let page = document?.page(at: max(0, (initialPage ?? 1) - 1)) ?? document?.page(at: 0) else { return }
+        let rect = page.bounds(for: displayBox)
+        let width = page.rotation % 180 == 0 ? rect.width : rect.height
+        guard width > 0 else { return }
+        didOpen = true
+        let saved = UserDefaults.standard.double(forKey: zoomKey)
+        autoScales = false
+        scaleFactor = saved.isFinite && saved > 0 ? CGFloat(saved) : bounds.width / width
+        go(to: page)
+    }
+}
+
+/// Keep both views mounted when expanding the preview so the list retains its
+/// position and the document keeps its editor, zoom and current page.
+struct LibrarySplit<Preview: View>: View {
+    let expanded: Bool
+    let hasPreview: Bool
+    let list: FilesView
+    @ViewBuilder let preview: () -> Preview
+    @AppStorage("files.listFraction") private var fraction = 0.35
+    @GestureState private var drag: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width)
+            let hidden = expanded || (hasPreview && width < 520)
+            let minimum = min(240, width * 0.4)
+            let maximum = max(minimum, width - 320)
+            let initial = min(maximum, max(minimum, width * fraction))
+            let left = min(maximum, max(minimum, initial + drag))
+            HStack(spacing: 0) {
+                list.frame(width: hidden ? 0 : hasPreview ? left : width)
+                    .clipped().accessibilityHidden(hidden)
+                if hasPreview {
+                    if !hidden {
+                        Divider()
+                            .overlay {
+                                Capsule().fill(.secondary).frame(width: 4, height: 36)
+                                    .frame(width: 32, height: geometry.size.height)
+                                    .contentShape(Rectangle())
+                                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                                        .updating($drag) { value, state, _ in state = value.translation.width }
+                                        .onEnded { value in
+                                            fraction = min(maximum, max(minimum, initial + value.translation.width)) / width
+                                        })
+                                    .accessibilityLabel("Resize file preview")
+                                    .accessibilityAdjustableAction { direction in
+                                        fraction = min(maximum, max(minimum, initial + (direction == .increment ? -40 : 40))) / width
+                                    }
+                            }.zIndex(1)
+                    }
+                    preview()
+                }
+            }
+        }
     }
 }

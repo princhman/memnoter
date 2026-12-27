@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { browserHarness } from './support/browser.mjs';
 
-// Clipboard shortcuts are handled by the browser rather than Word's keymap.
+// Word and browser shortcuts use Command on macOS, Control elsewhere.
 const nativeModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
 
 async function docx() {
@@ -40,7 +40,9 @@ describe('Word text controls save OOXML', { concurrency: false }, () => {
     }, { timeout: 30_000 });
 
     const open = async () => {
-    page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] }); page.setDefaultTimeout(5000);
+    page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
+    page.setDefaultTimeout(5000);
+    page.setDefaultNavigationTimeout(30_000);
     await page.addInitScript(({ base64 }) => {
       const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Example.docx', kind: 'docx', size: 100, pageCount: null, createdAt: 0, available: true, contentId: 'v1' };
       const state = JSON.parse(localStorage.getItem('word-fixture') ?? 'null') ?? { record, base64, copies: [], saves: 0, publishes: 0 };
@@ -62,7 +64,7 @@ describe('Word text controls save OOXML', { concurrency: false }, () => {
       } } });
     }, { base64: await docx() });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
-    await page.getByRole('toolbar', { name: 'Word formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
+    await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
 
     };
     const menuItem = label => page.getByRole('menuitem', {
@@ -105,7 +107,7 @@ describe('Word text controls save OOXML', { concurrency: false }, () => {
       test(name, { timeout: 120_000 }, async () => {
         await page?.close();
         await open();
-        toolbar = page.getByRole('toolbar', { name: 'Word formatting' });
+        toolbar = page.getByRole('toolbar', { name: 'Document formatting' });
         await start();
         try {
           await fn();
@@ -126,7 +128,7 @@ describe('Word text controls save OOXML', { concurrency: false }, () => {
     };
     scenario('native composition after typing across formatting runs', async () => {
       await page.keyboard.type('Latin ');
-      await page.keyboard.press('Control+b'); await page.keyboard.type('run'); await page.keyboard.press('Control+b');
+      await page.keyboard.press(`${nativeModifier}+b`); await page.keyboard.type('run'); await page.keyboard.press(`${nativeModifier}+b`);
       await page.keyboard.type(' ');
       const cdp = await page.context().newCDPSession(page);
       await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
@@ -379,7 +381,7 @@ describe('Word text controls save OOXML', { concurrency: false }, () => {
       await saved(() => page.getByRole('button', { name: 'Update table of contents', exact: true }).click());
       assert.equal(((await xml()).match(/<w:t>Contents<\/w:t>/g) ?? []).length, 1);
       await page.locator('.layout-page').getByText('Revised Original paragraph', { exact: true }).first().click();
-      await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => menu('Paragraph style', 'Normal'));
+      await page.keyboard.press('Home'); await page.keyboard.press('Shift+End'); await saved(() => menu('Paragraph style', 'Normal text'));
       const beforeRemoval = await xml();
       const removed = await saved(() => menu('Insert', 'Update table of contents'));
       assert.equal((removed.match(/PAGEREF _Toc/g) ?? []).length, 2);
@@ -390,28 +392,31 @@ describe('Word text controls save OOXML', { concurrency: false }, () => {
       assert.match(await saved(() => page.keyboard.type('Suggested')), /<w:ins[ >]/); await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End'); assert.match(await saved(() => tool('Bold')), /w:rPrChange/);
     });
     scenario('find replace colours zoom ruler viewing', async () => {
-      await page.keyboard.press('Control+Alt+f');
+      await page.keyboard.press(`${nativeModifier}+Alt+f`);
       await page.getByRole('textbox', { name: 'Find', exact: true }).fill('Original');
       await page.getByRole('textbox', { name: 'Replace with', exact: true }).fill('Changed');
       assert.match(await saved(() => page.getByRole('button', { name: 'Replace', exact: true }).click()), /Changed paragraph/);
       await page.getByRole('textbox', { name: 'Find', exact: true }).fill('paragraph'); await page.getByRole('textbox', { name: 'Replace with', exact: true }).fill('section');
       assert.match(await saved(() => page.getByRole('button', { name: 'Replace all', exact: true }).click()), /Changed section/);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('menuitem', { name: /^Actual size/ }).click();
       for (let step = 0; step < 5; step++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
       assert.equal(await page.getByLabel('Zoom level', { exact: true }).innerText(), '150%');
       await page.getByRole('button', { name: 'More', exact: true }).click(); await page.getByRole('menuitem', { name: 'Ruler', exact: true }).click();
+      await page.locator('.docx-horizontal-ruler').waitFor();
       await page.getByRole('button', { name: 'Editing', exact: true }).click(); await page.getByRole('menuitem', { name: 'Viewing', exact: true }).click();
       assert.equal(await toolbar.getByRole('button', { name: 'Bold', exact: true }).isDisabled(), true);
       const before = await xml(); await page.locator('.word-editor .layout-page').getByText('Changed section', { exact: true }).last().click(); await page.keyboard.type('Blocked'); await page.waitForTimeout(800); assert.equal(await xml(), before);
     });
     scenario('colour none and shortcut controls', async () => {
       await start(true);
-      for (const [shortcut, pattern] of [['Control+b', /<w:b[ />]/], ['Control+i', /<w:i[ />]/], ['Control+u', /<w:u /], ['Control+Shift+8', /<w:numPr>/], ['Control+Shift+7', /<w:numPr>/], ['Control+Shift+]', /w:left="720"/]]) {
-        assert.match(await saved(() => page.keyboard.press(shortcut)), pattern); await saved(() => tool('Undo'));
+      for (const [shortcut, pattern] of [['b', /<w:b[ />]/], ['i', /<w:i[ />]/], ['u', /<w:u /], ['Shift+8', /<w:numPr>/], ['Shift+7', /<w:numPr>/], ['Shift+]', /w:left="720"/]]) {
+        assert.match(await saved(() => page.keyboard.press(`${nativeModifier}+${shortcut}`)), pattern, shortcut); await saved(() => tool('Undo'));
       }
-      await saved(() => page.keyboard.press('Control+Shift+]')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+Shift+[')), /w:left="720"/);
-      await saved(() => page.keyboard.press('Control+b')); assert.doesNotMatch(await saved(() => page.keyboard.press('Control+Backslash')), /<w:b[ />]/);
-      await page.keyboard.press('Control+l'); await page.getByRole('textbox', { name: 'Link URL', exact: true }).waitFor(); await page.keyboard.press('Escape');
+      await saved(() => page.keyboard.press(`${nativeModifier}+Shift+]`)); assert.doesNotMatch(await saved(() => page.keyboard.press(`${nativeModifier}+Shift+[`)), /w:left="720"/);
+      await saved(() => page.keyboard.press(`${nativeModifier}+b`)); assert.doesNotMatch(await saved(() => page.keyboard.press(`${nativeModifier}+Backslash`)), /<w:b[ />]/);
+      await page.keyboard.press(`${nativeModifier}+l`); await page.getByRole('textbox', { name: 'Link URL', exact: true }).waitFor(); await page.keyboard.press('Escape');
       await start(true); await tool('Text colour'); await saved(() => page.getByRole('button', { name: '#CC0000', exact: true }).click()); await tool('Text colour'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'Automatic', exact: true }).click()), /CC0000/);
       await tool('Highlight'); await saved(() => page.getByRole('button', { name: '#FFFF00', exact: true }).click()); await tool('Highlight'); assert.doesNotMatch(await saved(() => page.getByRole('button', { name: 'None', exact: true }).click()), /w:highlight/);
     });
@@ -419,8 +424,8 @@ describe('Word text controls save OOXML', { concurrency: false }, () => {
       await start(true); for (let i = 0; i < 30; i++) await tool(i % 2 ? 'Italic' : 'Bold');
       const before = await saved(() => tool('Underline'));
       const savesBeforeUndo = await page.evaluate(() => window.wordFixture.saves);
-      for (let i = 0; i < 30; i++) await page.keyboard.press('Control+z');
-      for (let i = 0; i < 30; i++) await page.keyboard.press('Control+Shift+z');
+      for (let i = 0; i < 30; i++) await page.keyboard.press(`${nativeModifier}+z`);
+      for (let i = 0; i < 30; i++) await page.keyboard.press(`${nativeModifier}+Shift+z`);
       await page.getByRole('button', { name: 'Files', exact: true }).first().click();
       await page.waitForURL(url => url.pathname !== '/files/word');
       await page.waitForFunction(count => window.wordFixture.saves > count, savesBeforeUndo);
@@ -448,16 +453,24 @@ test('Word native input preserves whole-document clipboard, Unicode input and un
     await page.addInitScript(({ base64 }) => {
       const record = { id: 'word', moduleId: 'module', moduleName: 'Notes', name: 'Native input.docx', kind: 'docx', size: 100, available: true, createdAt: 0, contentId: 'v1' };
       window.nativeSaved = base64;
-      window.installTestBridge({ tauri: { invoke: async (command, args) => {
-        if (command.startsWith('plugin:')) return 1;
-        if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
-        if (command === 'list_documents') return [record];
-        if (command === 'read_document_content') return { contentId: record.contentId, base64: window.nativeSaved };
-        if (command === 'save_document_content') { window.nativeSaved = args.bytesBase64; record.contentId += 'x'; return { ...record }; }
-        return [];
-      } } });
+      const callbacks = new Map();
+      window.installTestBridge({ tauri: {
+        transformCallback(callback) { const id = callbacks.size + 1; callbacks.set(id, callback); return id; },
+        invoke: async (command, args) => {
+          if (command === 'plugin:event|listen' && args.event === 'menu') {
+            window.wordMenu = payload => callbacks.get(args.handler)({ event: 'menu', id: 1, payload });
+          }
+          if (command.startsWith('plugin:')) return 1;
+          if (command === 'modules') return [{ id: 'module', name: 'Notes' }];
+          if (command === 'list_documents') return [record];
+          if (command === 'read_document_content') return { contentId: record.contentId, base64: window.nativeSaved };
+          if (command === 'save_document_content') { window.nativeSaved = args.bytesBase64; record.contentId += 'x'; return { ...record }; }
+          return [];
+        },
+      } });
     }, { base64: await zip.generateAsync({ type: 'base64' }) });
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
+    await page.locator('.word-engine:not([inert])').waitFor();
     const middle = page.locator('.layout-page').nth(20);
     await middle.scrollIntoViewIfNeeded();
     await middle.getByText(texts[80], { exact: true }).click();
@@ -469,7 +482,10 @@ test('Word native input preserves whole-document clipboard, Unicode input and un
     await page.locator('.layout-page').first().getByText(texts[0], { exact: true }).waitFor({ state: 'visible' });
     const scrolledText = await page.locator('.word-editor').ariaSnapshot();
     for (const text of texts.slice(0, 4)) assert.ok(scrolledText.includes(text), 'scrolling away from the caret keeps the visible page readable');
-    await page.keyboard.press(`${nativeModifier}+f`);
+    // AppKit consumes Cmd+F and sends the focused Tauri window a menu event.
+    // Exercise the registered bridge handler on Mac and the JS binding elsewhere.
+    if (process.platform === 'darwin') await page.evaluate(() => window.wordMenu('find'));
+    else await page.keyboard.press(`${nativeModifier}+f`);
     await page.getByRole('textbox', { name: 'Find', exact: true }).fill(texts[80]);
     await middle.scrollIntoViewIfNeeded();
     await middle.getByText(texts[80], { exact: true }).click();

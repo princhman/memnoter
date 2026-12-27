@@ -1555,3 +1555,39 @@ index 0000000000000000000000000000000000000000..c13ef27878d404e208f8392c07823e45
 +    channel.port2.postMessage(null);
 +});
 +export { yieldOpeningWork };
+diff --git a/dist/prosemirror/tableResize.js b/dist/prosemirror/tableResize.js
+--- a/dist/prosemirror/tableResize.js
++++ b/dist/prosemirror/tableResize.js
+@@ -81 +81 @@
+-const gridResize = ({ state, table: { node, tablePos }, widths, firstColumn, lastColumn }) => {
++const gridResize = ({ state, table: { node, tablePos }, widths, firstColumn, lastColumn, tableWidth }) => {
+@@ -84 +84,2 @@
+-		columnWidths: widths,
++		columnWidths: widths,
++		...tableWidth === void 0 ? {} : { width: tableWidth, widthType: "dxa" },
+@@ -154 +155 @@
+-		if (idx === opts.rowIdx) {
++		if (idx === opts.rowIdx || opts.heights?.[idx] !== void 0) {
+@@ -158 +159 @@
+-				height: opts.newHeight,
++				height: opts.heights?.[idx] ?? opts.newHeight,
+@@ -172 +173 @@
+-	const widths = [...sourceWidths];
++	const widths = [...opts.widths ?? sourceWidths];
+@@ -178,2 +179,3 @@
+-		firstColumn: colIdx,
+-		lastColumn: colIdx
++		tableWidth: widths.reduce((total, width) => total + width, 0),
++		firstColumn: opts.widths ? 0 : colIdx,
++		lastColumn: opts.widths ? widths.length - 1 : colIdx
+diff --git a/dist/prosemirror/tableResize.d.ts b/dist/prosemirror/tableResize.d.ts
+--- a/dist/prosemirror/tableResize.d.ts
++++ b/dist/prosemirror/tableResize.d.ts
+@@ -49 +49,2 @@
+-  newHeight: number;
++  newHeight: number;
++  heights?: number[];
+@@ -55 +56,2 @@
+-  newWidth: number;
++  newWidth: number;
++  widths?: number[];

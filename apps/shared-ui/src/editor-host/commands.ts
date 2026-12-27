@@ -1,5 +1,8 @@
-import { outline, headingId, UNTITLED_SECTION } from "../lib/outline.ts";
-import type { ExecCommand, EditorState } from "./protocol";
+import { alignTable, fullWidthTable, selectedTable } from "../lib/table-alignment";
+import { outline, headingId, outlineBlocks, UNTITLED_SECTION } from "../lib/outline.ts";
+import { headingMathLabel } from "../lib/heading-label";
+import type { Node } from "@tiptap/pm/model";
+import type { EditorState, ExecCommand, NativeTodoCapture, OutlineBlock } from "./protocol";
 import { sectionOffset, sectionToTop } from "./scroll.ts";
 import { suppressesTextInput } from "../lib/editor-input.ts";
 import type { Editor } from "@tiptap/core";
@@ -40,10 +43,54 @@ export function editorOutline(editor: Editor) {
   return editorOutlines(editor).headings;
 }
 
+const blocksByDocument = new WeakMap<Node, Map<number, OutlineBlock[]>>();
+
+export function outlineBlockGroups(doc: Node) {
+  const cached = blocksByDocument.get(doc);
+  if (cached) return cached;
+  const groups = new Map<number, OutlineBlock[]>();
+  for (const { pos, title, headingPos } of outlineBlocks(doc)) {
+    if (headingPos === null) continue;
+    let text = "";
+    title.forEach(child => { text += child.type.name === "inlineMath" ? headingMathLabel(child.textContent) : child.textContent; });
+    const group = groups.get(headingPos) ?? [];
+    group.push({ pos, text: text.trim() || "Untitled block" });
+    groups.set(headingPos, group);
+  }
+  blocksByDocument.set(doc, groups);
+  return groups;
+}
+
+export function revealOutlineTarget(editor: Editor, pos: number, focusing = false) {
+  for (const range of getFoldedRanges(editor.state)) {
+    if ((pos >= range.from && pos < range.to) || (focusing && range.heading === pos)) {
+      editor.commands.toggleFold(range.heading);
+    }
+  }
+  const focus = getFocusedSectionRange(editor.state);
+  if (!focusing && focus && (pos < focus.from || pos >= focus.to)) editor.commands.showDocument();
+}
+
+export function readTodoCapture(editor: Editor, moduleId: string, moduleName: string): NativeTodoCapture {
+  const { doc, selection } = editor.state;
+  const { $head, from, to } = selection;
+  const pos = $head.depth > 0 ? $head.before(1) : $head.pos;
+  const heading = outline(doc).slice().reverse().find(item => item.pos <= pos);
+  const title = selection.empty ? "" : doc.textBetween(from, to, " ").replace(/\s+/g, " ").trim();
+  return {
+    module_id: moduleId,
+    title,
+    source: heading?.id ? {
+      type: "heading", module_id: moduleId, heading_id: heading.id, label: `${moduleName} / ${heading.title}`,
+    } : undefined,
+  };
+}
+
 export function editorState(editor: Editor, reduced = false): EditorState {
   const marks = ["bold", "italic", "underline", "strike", "code", "link", "highlight"].filter(mark => editor.isActive(mark));
   const focusedPos = sectionFocusKey.getState(editor.state);
   const focusedHeading = focusedPos == null ? null : editor.state.doc.nodeAt(focusedPos);
+  const inTable = editor.isActive("table");
   const caretHeading = editor.state.selection.$from.parent;
   const { heading } = currentSection(editor.state);
   const sectionNode = heading ? editor.state.doc.nodeAt(heading.pos) : null;
@@ -59,11 +106,14 @@ export function editorState(editor: Editor, reduced = false): EditorState {
     focusedSectionId: focusedHeading ? sectionId(focusedHeading, focusedPos!) : null,
     headingId: caretHeading.type.name === "heading" ? sectionId(caretHeading, editor.state.selection.$from.before()) : null,
     highlightColor: editor.isActive("highlight") ? editor.getAttributes("highlight").color : null,
+    linkHref: marks.includes("link") ? editor.getAttributes("link").href ?? null : null,
     marks, blockType: editor.state.selection.$from.parent.type.name,
     headingLevel: editor.isActive("heading") ? Number(editor.getAttributes("heading").level) : null,
     bulletList: editor.isActive("bulletList"), orderedList: editor.isActive("orderedList"),
     blockquote: editor.isActive("blockquote"),
-    inTable: editor.isActive("table"),
+    inTable,
+    tableAlignment: inTable ? editor.getAttributes("table").alignment ?? "left" : "left",
+    canAlignTable: inTable && editor.isEditable && !fullWidthTable(selectedTable(editor)),
     canMergeCells: editor.can().mergeCells(), canSplitCell: editor.can().splitCell(),
     canAddRowBefore: editor.isEditable && editor.can().addRowBefore(),
     canAddRowAfter: editor.isEditable && editor.can().addRowAfter(),
@@ -87,7 +137,7 @@ export function editorState(editor: Editor, reduced = false): EditorState {
     folded: !reduced && editor.can().unfoldCurrentSection(),
     canFold: !reduced && editor.can().foldCurrentSection(),
     canUndo: editor.can().undo(), canRedo: editor.can().redo(),
-    hasSelection: !editor.state.selection.empty, editable: editor.isEditable,
+    hasSelection: !editor.state.selection.empty, hasFocus: editor.isFocused, editable: editor.isEditable,
     suppressKeyboard: suppressesTextInput(editor.state.selection),
   };
 }
@@ -105,6 +155,9 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
     case "deleteRow": return commands.deleteRow();
     case "deleteColumn": return commands.deleteColumn();
     case "toggleHeaderRow": return commands.toggleHeaderRow();
+    case "alignTable":
+      if (args.alignment !== "left" && args.alignment !== "center" && args.alignment !== "right") return false;
+      return alignTable(editor, args.alignment, false);
     case "mergeCells": return commands.mergeCells();
     case "splitCell": return commands.splitCell();
     case "deleteTable": return commands.deleteTable();
@@ -125,12 +178,21 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
     case "bulletList": return commands.toggleBulletList();
     case "orderedList": return commands.toggleOrderedList();
     case "blockquote": return commands.toggleBlockquote();
-    case "inlineMath": return commands.insertInlineMath(typeof args.tex === "string" ? args.tex : undefined);
+    case "inlineMath": return typeof args.tex === "string" ? commands.insertInlineMath(args.tex) : commands.toggleInlineMath();
     case "mathBlock": return commands.toggleMathBlock();
-    case "link":
-      if (args.href === null || args.href === "") return commands.unsetLink();
-      if (typeof args.href !== "string") throw new Error("link requires href");
-      return commands.setLink({ href: args.href });
+    case "link": {
+      if (args.href !== null && typeof args.href !== "string") throw new Error("link requires href");
+      // Edit the whole link under the caret, then restore the original selection
+      // so typing after the popover closes cannot replace the whole label.
+      const { selection } = editor.state;
+      const chain = editor.chain().extendMarkRange("link");
+      if (args.href) chain.setLink({ href: args.href });
+      else chain.unsetLink();
+      return chain.command(({ tr }) => {
+        tr.setSelection(selection.map(tr.doc, tr.mapping));
+        return true;
+      }).run();
+    }
     case "undo": return commands.undo();
     case "redo": return commands.redo();
     case "insertListCard": return commands.insertGroupCard("list");
@@ -182,6 +244,16 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
     case "beginDrawing": return beginDrawing(editor, args.imageId);
     case "commitDrawing": return commitDrawing(editor, args);
     case "discardEmptyDrawing": return discardEmptyDrawing(editor, args.imageId);
+    case "scrollToOutlineBlock": {
+      const heading = allHeadings(editor).find(item => item.id === args.headingId);
+      const block = heading && outlineBlockGroups(editor.state.doc).get(heading.pos)?.find(item =>
+        item.pos === args.pos && item.text === args.text);
+      if (!block) return false;
+      revealOutlineTarget(editor, block.pos);
+      commands.setTextSelection(block.pos + 2); // Start of the details summary.
+      sectionToTop(editor, block.pos);
+      return true;
+    }
     case "fold":
     case "unfold":
     case "focusSection":
@@ -191,12 +263,7 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
       if (args.revealHidden === true && (command === "focusSection" || command === "scrollToHeading")) {
         // Contents browses the whole tree, including folded/focused-out nodes.
         // Reveal only the target's ancestors; leave unrelated folds untouched.
-        for (const range of getFoldedRanges(editor.state)) {
-          if ((heading.pos >= range.from && heading.pos < range.to) ||
-              (command === "focusSection" && range.heading === heading.pos)) commands.toggleFold(range.heading);
-        }
-        const focus = getFocusedSectionRange(editor.state);
-        if (command === "scrollToHeading" && focus && (heading.pos < focus.from || heading.pos >= focus.to)) commands.showDocument();
+        revealOutlineTarget(editor, heading.pos, command === "focusSection");
       }
       if (command === "focusSection") {
         // Outline/breadcrumb actions can target a section outside the selection.

@@ -2,31 +2,31 @@ import { memo, useCallback, useEffect, useRef, useState, type DragEvent, type Mo
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, MeasuringStrategy, PointerSensor, pointerWithin, useDndContext, useDraggable, useDroppable, useSensor, useSensors } from "@dnd-kit/core";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Ellipsis, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, CloudDownload, Folder, FolderInput, FolderPlus, FolderX, Pencil, Trash2, Upload } from "lucide-react";
 import { documentsKey, useDocumentOwnershipMoves, useDocuments } from "@/lib/use-documents";
 import { moveDocument, type DocumentRecord } from "@/lib/documents";
 import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type FileFolderSource } from "@/lib/file-folders";
 import { useModules } from "@/lib/modules";
 import { documentName } from "@/lib/pdf-state";
-import { DocumentIcon, documentLabel } from "@/lib/document-kinds";
-import { droppedDocuments } from "@/lib/document-drop";
-import { toast } from "sonner";
+import { preparePdf } from "@/lib/pdf-open";
+import { DocumentIcon, documentLabel, prepareViewer } from "@/lib/document-kinds";
 import { writeOperation } from "@/lib/write-lifecycle";
-import { DocumentActions } from "@/components/document-actions";
+import { DocumentActions, FileRowActions } from "@/components/document-actions";
 import { FileCreateMenuItems } from "@/components/file-create-menu";
-import { FolderNameDialog } from "@/components/folder-name-dialog";
+import { MiddleTruncate } from "./middle-truncate";
+import { NameDialog } from "@/components/name-dialog";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import type { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { ToolButton } from "@/components/ui/tool-button";
-import { dropPdfs, pickPdfs } from "@/components/add-pdf";
+import { addFilesLabel, receiveDocumentDrop, pickPdfs } from "@/components/add-pdf";
 import { call, isNativeHost, isTauri } from "@/lib/backend";
 import { hasWebShell } from "@/lib/web-shell";
 
-const rowClass = "flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm";
-const rowInteraction = "hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none";
-const trackedRowInteraction = "data-[file-hovered]:bg-accent data-[file-hovered]:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none";
+const rowClass = "@container/file-row flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm";
+const rowFocus = "focus-visible:outline-hidden focus-visible:inset-ring-2 focus-visible:inset-ring-ring";
+const rowInteraction = `hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground ${rowFocus}`;
 const fileFoldersKey = [...documentsKey, "folders"];
 const folderFoldPrefix = "file-folders-collapsed:";
 const folderDropHighlight = "bg-primary/15";
@@ -48,15 +48,16 @@ function FolderLabel({ folder, open }: { folder: FileFolder; open: boolean }) {
   return <>
     <ChevronRight className={`size-3 shrink-0 text-muted-foreground motion-safe:transition-transform ${open ? "rotate-90" : ""}`} />
     <Folder className="size-4 shrink-0 text-muted-foreground" />
-    <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+    <span className="min-w-0 flex-1"><MiddleTruncate text={folder.name} /></span>
   </>;
 }
 
 function FileLabel({ doc }: { doc: DocumentRecord }) {
   return <>
     <DocumentIcon kind={doc.kind} className="size-4 shrink-0 text-muted-foreground" />
-    <span className="min-w-0 flex-1 truncate">{documentName(doc.name)}</span>
-    <span className="shrink-0 text-xs text-muted-foreground">{documentLabel(doc)}</span>
+    <span className="min-w-0 flex-1"><MiddleTruncate text={documentName(doc.name)} title={doc.name} /></span>
+    <span className={doc.available && doc.kind === "pdf" ? "sr-only" : "shrink-0 text-xs text-muted-foreground @max-[18rem]/file-row:sr-only"}>{documentLabel(doc)}</span>
+    {!doc.available && <span className="hidden shrink-0 text-muted-foreground @max-[18rem]/file-row:block" title={documentLabel(doc)}><CloudDownload aria-hidden className="size-4" /></span>}
   </>;
 }
 
@@ -103,14 +104,7 @@ function FileRootIndicator({ scope, position, indent = 0 }: {
     : (folder ? "first-pdf" : "last-pdf");
   if (position !== location) return null;
   return <li aria-hidden className="relative list-none"><div data-file-drop-indicator
-    className="pointer-events-none absolute end-2 -top-px z-10 h-0.5 rounded-full bg-primary" style={{ insetInlineStart: indent + 8 }} /></li>;
-}
-
-function receivePdfs(event: DragEvent, moduleId?: string | null) {
-  if (!event.dataTransfer.files.length) return;
-  event.preventDefault();
-  event.stopPropagation();
-  void droppedDocuments(event.dataTransfer).then(files => dropPdfs(files, moduleId)).catch(error => toast.error(String(error)));
+    className="pointer-events-none absolute end-2 -top-px z-10 h-0.5 rounded-full bg-primary" style={{ insetInlineStart: `calc(min(${indent}px, 30%) + 8px)` }} /></li>;
 }
 
 type OpenFile = (doc: DocumentRecord) => void;
@@ -119,7 +113,7 @@ type FileRowProps = {
   doc: DocumentRecord; disabled: boolean; indent: number;
   selected: boolean; active: boolean; dragging: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
   onOpen: OpenFile; alternateOpen?: FileBrowserProps["alternateOpen"];
-  onMove?: () => void; onNewFolder?: () => void;
+  onMove?: () => void;
 };
 type DragRowBindings = Pick<ReturnType<typeof useDraggable>, "setNodeRef" | "listeners">;
 
@@ -130,16 +124,22 @@ function FileRow(props: FileRowProps) {
 }
 
 const FileRowView = memo(function FileRowView({
-  doc, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, onNewFolder, setNodeRef, listeners,
+  doc, disabled, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, setNodeRef, listeners,
 }: FileRowProps & DragRowBindings) {
-  return <li style={{ paddingInlineStart: indent }} onDrop={event => receivePdfs(event, doc.moduleId)}>
-    <div ref={setNodeRef} className={`relative ${dragging ? "opacity-40" : ""}`}>
-      <DocumentActions doc={doc} onOpen={() => onOpen(doc)}
+  return <li style={{ paddingInlineStart: `min(${indent}px, 30%)` }} onDrop={event => receiveDocumentDrop(event, doc.moduleId)}>
+    <div className={`relative ${dragging ? "opacity-40" : ""}`}>
+      <DocumentActions doc={doc} disabled={disabled} highlight={active ? "bg-primary/25" : selected ? folderDropHighlight : undefined} onOpen={() => onOpen(doc)}
         alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
-        onMove={onMove} onNewFolder={onNewFolder}>
-        <button type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined} data-file-hover-row
-          className={`${rowClass} ${active ? "bg-primary/25" : selected ? folderDropHighlight : trackedRowInteraction} w-full select-none text-left focus-visible:outline-primary`}
-          onPointerDown={event => listeners?.onPointerDown?.(event)} onClick={event => {
+        onMove={onMove}>
+        <button ref={setNodeRef} type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
+          className={`${rowClass} flex-1 select-none text-left ${rowFocus}`}
+          onPointerEnter={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
+          onFocus={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
+          onPointerDown={event => {
+            listeners?.onPointerDown?.(event);
+            if (event.button === 0 && event.isPrimary && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
+                doc.available && doc.kind === "pdf" && !isNativeHost()) preparePdf(doc);
+          }} onClick={event => {
             onSelect(event);
             if (!event.defaultPrevented) onOpen(doc);
           }}><FileLabel doc={doc} /></button>
@@ -182,9 +182,8 @@ const FolderRowView = memo(function FolderRowView({
   isDragging: boolean; isOver: boolean; overBefore: boolean; overAfter: boolean;
   setDropRef: DragRowBindings["setNodeRef"]; setBeforeRef: DragRowBindings["setNodeRef"]; setAfterRef: DragRowBindings["setNodeRef"];
 }) {
-  const RowTrigger = isNativeHost() ? "div" : ContextMenuTrigger;
   const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem, Separator: typeof ContextMenuSeparator | typeof DropdownMenuSeparator) => <>
-    {onNew && <Item onClick={onNew}><FolderPlus />New folder</Item>}
+    {onNew && <><Item onClick={onNew}><FolderPlus />New folder</Item><Separator /></>}
     <Item onClick={onRename}><Pencil />Rename</Item>
     {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
     <Separator />
@@ -192,24 +191,14 @@ const FolderRowView = memo(function FolderRowView({
     {onDeleteContents && <Item variant="destructive" onClick={onDeleteContents}><Trash2 />Delete with contents</Item>}
   </>;
   return <li className="relative">
-    <div className="relative" style={{ marginInlineStart: indent }}>
-      <ContextMenu disabled={disabled || isNativeHost()}>
-        <RowTrigger data-file-folder-drop={isOver || undefined} data-file-hover-row
-          className={`flex items-center rounded-md ${isOver ? folderDropHighlight : "data-[file-hovered]:bg-accent data-[file-hovered]:text-accent-foreground has-[>button:focus-visible]:bg-accent has-[>button:focus-visible]:text-accent-foreground"}`}>
-          <button ref={setNodeRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
-            onPointerDown={event => listeners?.onPointerDown?.(event)}
-            className={`${rowClass} flex-1 select-none text-left ${isOver ? "" : "focus-visible:outline-none"} ${isDragging ? "opacity-40" : ""}`}>
-            <FolderLabel folder={folder} open={open} />
-          </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Actions for ${folder.name}`} className="text-muted-foreground hover:bg-transparent" />}><Ellipsis /></DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {menuItems(DropdownMenuItem, DropdownMenuSeparator)}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </RowTrigger>
-        <ContextMenuContent>{menuItems(ContextMenuItem, ContextMenuSeparator)}</ContextMenuContent>
-      </ContextMenu>
+    <div className="relative" style={{ marginInlineStart: `min(${indent}px, 30%)` }}>
+      <FileRowActions name={folder.name} disabled={disabled} items={menuItems} folderDrop={isOver} highlight={isOver ? folderDropHighlight : undefined}>
+        <button ref={setNodeRef} type="button" aria-expanded={open} onClick={() => onOpen(folder.id, !open)}
+          onPointerDown={event => listeners?.onPointerDown?.(event)}
+          className={`${rowClass} flex-1 select-none text-left ${rowFocus} ${isDragging ? "opacity-40" : ""}`}>
+          <FolderLabel folder={folder} open={open} />
+        </button>
+      </FileRowActions>
       <div ref={setDropRef} aria-hidden className={`pointer-events-none absolute inset-x-0 ${draggingFolder ? "inset-y-1/4" : "inset-y-0"}`} />
       <div ref={setBeforeRef} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/4" />
       <div ref={setAfterRef} aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-1/4" />
@@ -217,7 +206,7 @@ const FolderRowView = memo(function FolderRowView({
     {open && <ul aria-label={folder.name}>{children}</ul>}
     {(overBefore || overAfter) && <div aria-hidden data-file-drop-indicator
       className={`pointer-events-none absolute end-2 z-10 h-0.5 rounded-full bg-primary ${overAfter ? "-bottom-px" : "-top-px"}`}
-      style={{ insetInlineStart: indent + 8 }} />}
+      style={{ insetInlineStart: `calc(min(${indent}px, 30%) + 8px)` }} />}
   </li>;
 });
 
@@ -257,6 +246,8 @@ type FileBrowserProps = {
   onUnassigned?: () => void;
   alternateOpen?: { label: string; run: OpenFile };
   activeDocumentId?: string;
+  /** A file that is already on screen. */
+  excludeDocumentId?: string;
   renderModuleHeading?: (moduleId: string, title: string, className: string) => ReactNode;
   renderActions?: (newFolderButton: ReactNode) => ReactNode;
   listClassName?: string;
@@ -266,13 +257,13 @@ type FileBrowserProps = {
 
 export function FileBrowser({
   moduleId, onOpen, onUnassigned, alternateOpen, activeDocumentId, renderModuleHeading, renderActions,
-  listClassName, compact = false, canCreate = true,
+  listClassName, compact = false, canCreate = true, excludeDocumentId,
 }: FileBrowserProps) {
   const native = isNativeHost();
   const canChangeOwner = useDocumentOwnershipMoves();
   const { data: allDocs = [], error, isPending: loadingDocs } = useDocuments();
   const { data: modules = [] } = useModules();
-  const docs = moduleId ? allDocs.filter(doc => doc.moduleId === moduleId) : allDocs;
+  const docs = allDocs.filter(doc => (!moduleId || doc.moduleId === moduleId) && doc.id !== excludeDocumentId);
   const { data: items = [], error: folderError, isPending: loadingFolders } = useQuery({
     queryKey: fileFoldersKey, queryFn: () => call<FileFolderItem[]>("file_folder_items"),
   });
@@ -351,14 +342,20 @@ export function FileBrowser({
       next?.setAttribute("data-file-hovered", "");
       hoveredRow.current = next;
     };
+    // Tabbing away should not leave a second row and its actions highlighted.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") clearRowHover();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointermove", updateHover, true);
-    window.addEventListener("pointerup", clearRowHover, true);
+    window.addEventListener("scroll", clearRowHover, true);
     window.addEventListener("pointercancel", clearRowHover, true);
     window.addEventListener("blur", clearRowHover);
     return () => {
       clearRowHover();
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointermove", updateHover, true);
-      window.removeEventListener("pointerup", clearRowHover, true);
+      window.removeEventListener("scroll", clearRowHover, true);
       window.removeEventListener("pointercancel", clearRowHover, true);
       window.removeEventListener("blur", clearRowHover);
     };
@@ -394,6 +391,7 @@ export function FileBrowser({
   }, []);
   const [dialog, setDialog] = useState<FolderDialog | null>(null);
   const [name, setName] = useState("");
+  const [renamingFolder, setRenamingFolder] = useState(false);
 
   const [collapsed, setCollapsed] = useState(readCollapsedFolders);
   const updateFold = useCallback((id: string, open: boolean) => {
@@ -483,6 +481,7 @@ export function FileBrowser({
     documentMove.reset();
     folderPlaceMutation.reset();
     deleteMutation.reset();
+    setRenamingFolder(next.kind === "rename");
     setName(next.kind === "rename" ? next.folder.name : "");
     setDialog(next);
   };
@@ -722,7 +721,6 @@ export function FileBrowser({
           onSelect={event => selectFile(event, doc.id)}
           onOpen={onOpen} alternateOpen={alternateOpen}
           indent={fileIndent}
-          onNewFolder={canCreate && !native && !createDisabled ? () => createFolder(parent, scope) : undefined}
           onMove={!busy && (canChangeOwner || folders.length) ? () => openDialog({ kind: "move", sources: documentSources(doc.id), scope }) : undefined} />)}
     </>;
   };
@@ -752,7 +750,7 @@ export function FileBrowser({
     return <div key={folder.id}>
       <Button variant="ghost" className="w-full justify-start" style={{ paddingInlineStart: 10 + Math.min(depth, 8) * 16 }}
         disabled={!moving || busy || !canMove(moving, folder.id)} onClick={() => { if (moving) move(moving, folder.id, true); }}>
-        <Folder className="text-muted-foreground" /><span className="truncate">{folder.name}</span>
+        <Folder className="text-muted-foreground" /><MiddleTruncate text={folder.name} />
       </Button>
       {destinations(folder.id, depth + 1)}
     </div>;
@@ -774,14 +772,19 @@ export function FileBrowser({
   return <ContextMenu disabled={native}>
     {renderActions?.(<ToolButton label="New folder" disabled={createDisabled}
       onClick={() => createFolder(null)}><FolderPlus /></ToolButton>)}
-    <ListTrigger className={listClassName ?? "min-h-full select-auto"} onDragOver={(event: DragEvent) => {
+    <ListTrigger data-file-browser className={listClassName ?? "min-h-full select-auto"} onDragOver={(event: DragEvent) => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
-  }} onDrop={(event: DragEvent) => receivePdfs(event, moduleId)}>
+  }} onDrop={(event: DragEvent) => receiveDocumentDrop(event, moduleId)}>
       <DndContext sensors={sensors} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} collisionDetection={args => {
+        // dnd-kit shifts measured areas by the distance scrolled, but the sticky top one stays
+        // put. Without measuring it live, a drop after auto-scrolling there did nothing.
+        const droppableRects = new Map(args.droppableRects);
+        const sticky = args.droppableContainers.find(container => container.id === "root:unassigned-top")?.node.current;
+        if (sticky) droppableRects.set("root:unassigned-top", sticky.getBoundingClientRect());
         const hits = pointerWithin({
-          ...args, droppableContainers: args.droppableContainers.filter(container => {
+          ...args, droppableRects, droppableContainers: args.droppableContainers.filter(container => {
             const target = container.data.current;
             if (!dragged || !target) return false;
             if (target.kind === "root") return canDropAtRoot(target.scope);
@@ -873,10 +876,13 @@ export function FileBrowser({
           }
         }}>
         {!compact && <UnassignedTopDropTarget enabled={canDropAtRoot(null)} />}
-        <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
-          {problem && <p role="alert" className="text-center text-sm text-destructive">{problem.message}</p>}
+        <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-(--page-width) gap-6 px-4 py-8"}`}>
+          {problem && <p role="alert" className="text-center text-sm text-destructive [overflow-wrap:anywhere]">{problem.message}</p>}
           {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
-          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <p className="text-center text-sm text-muted-foreground">Drop files here{canCreate && (isTauri() || hasWebShell()) && <>, or <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => pickPdfs(moduleId)}>choose files</button></>}.</p>}
+          {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <div className="flex flex-col items-center gap-2 px-2 py-4 text-center text-sm text-muted-foreground">
+            <p>{canCreate && (isTauri() || hasWebShell()) ? "Drop files here" : "No files yet"}</p>
+            {canCreate && (isTauri() || hasWebShell()) && <Button variant="ghost" className="text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>}
+          </div>}
           <div className="relative">
             {moduleId ? <div className="relative">
               <ul aria-label="Files">{itemRows(null, 0, moduleId)}
@@ -885,11 +891,11 @@ export function FileBrowser({
               <FileRootDropTarget scope={moduleId} enabled={canDropAtRoot(moduleId)} tall />
             </div> : <div className="space-y-5">
               {orderedScopes.map((scope, index, list) => {
-                const title = docsByModule.get(scope)?.[0]?.moduleName || modules.find(module => module.id === scope)?.name || "Unassigned";
+                const title = scope === null ? "Unassigned" : (modules.find(module => module.id === scope)?.name ?? docsByModule.get(scope)?.[0]?.moduleName) || "Untitled module";
                 return <section key={scope ?? "unassigned"} aria-label={title} className="relative">
                   {scope !== null && <h2 className="relative mb-1 text-sm font-semibold">
                     {(scope && renderModuleHeading?.(scope, title, `${rowInteraction} block truncate rounded-md px-2 py-1.5`))
-                      || <span className="block px-2 py-1.5">{title}</span>}
+                      || <span className="block truncate px-2 py-1.5" title={title}>{title}</span>}
                     <FileRootDropTarget scope={scope} position="header" enabled={canDropAtRoot(scope)} />
                   </h2>}
                   <ul>{itemRows(null, 0, scope)}
@@ -913,10 +919,17 @@ export function FileBrowser({
     </ListTrigger>
     {canCreate && <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
-      <FileCreateMenuItems item={ContextMenuItem} moduleId={moduleId} />
+      <ContextMenuSeparator />
+      <FileCreateMenuItems item={ContextMenuItem} separator={ContextMenuSeparator} moduleId={moduleId} onWordCreated={compact ? onOpen : undefined} />
     </ContextMenuContent>}
-    <FolderNameDialog open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={dialog?.kind === "rename"}
-      name={name} onNameChange={setName} onClose={() => setDialog(null)} pending={folderMutation.isPending} error={folderMutation.error?.message}
+    <NameDialog subject="folder" open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={renamingFolder}
+      name={name} onNameChange={value => {
+        if (folderMutation.isError) folderMutation.reset();
+        setName(value);
+      }} onClose={() => {
+        if (folderMutation.isError) folderMutation.reset();
+        setDialog(null);
+      }} pending={folderMutation.isPending} error={folderMutation.error?.message}
       onSave={() => {
         if (dialog?.kind === "create") {
           const { folderId } = dialog;
@@ -934,16 +947,16 @@ export function FileBrowser({
           }
         }
       }} />
-    <Dialog open={!!moving} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent>
+    <Dialog open={!!moving} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent showCloseButton={!busy}>
       <DialogHeader><DialogTitle>Move to…</DialogTitle></DialogHeader>
-      {moving && <div className="max-h-[50vh] overflow-auto">
+      {moving && <div className="max-h-[50dvh] overflow-y-auto overscroll-contain">
         <Button variant="ghost" className="w-full justify-start" disabled={busy || !canMove(moving, null)} onClick={() => move(moving, null, true)}>
           <Folder className="text-muted-foreground" />Files
         </Button>
         {destinations(null, 1)}
-        {moduleDestinations.map(({ id, name }) => <Button key={id ?? "unassigned"} variant="ghost" className="w-full justify-start"
+        {moduleDestinations.map(({ id, name }) => <Button key={id ?? "unassigned"} variant="ghost" disabled={busy} className="w-full justify-start"
           onClick={() => moveToScope(moving, id)}>
-          <FolderInput className="text-muted-foreground" /><span className="truncate">{name}</span>
+          <FolderInput className="text-muted-foreground" /><MiddleTruncate text={name || "Untitled module"} />
         </Button>)}
       </div>}
       {moving && (folderMutation.error || folderPlaceMutation.error || documentMove.error) && <p role="alert" className="text-sm text-destructive">{(folderMutation.error ?? folderPlaceMutation.error ?? documentMove.error)?.message}</p>}
@@ -951,7 +964,7 @@ export function FileBrowser({
     </DialogContent></Dialog>
     <Dialog open={!!deletion} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent showCloseButton={false}>
       {deletion && <DialogHeader>
-        <DialogTitle>Delete “{deletion.folder.name}” and its contents?</DialogTitle>
+        <DialogTitle className="leading-snug">Delete “{deletion.folder.name}” and its contents?</DialogTitle>
         <DialogDescription>
           This removes {pdfCount} {pdfCount === 1 ? "file" : "files"} and {subfolderCount} {subfolderCount === 1 ? "subfolder" : "subfolders"} from every device. This cannot be undone.
         </DialogDescription>

@@ -1,3 +1,5 @@
+import { selectedWordImage } from "../image-selection";
+import { WordZoom } from "./document-controls";
 import { toast } from "sonner";
 import { Suspense, useRef, useState, useLayoutEffect, type ReactNode } from "react";
 import { FolioUIProvider } from "@stll/folio-react";
@@ -7,6 +9,8 @@ import { executeEditorCommand } from "@stll/folio-core/prosemirror/executeEditor
 import * as commands from "@stll/folio-core/prosemirror";
 import { TextSelection, type Command } from "@tiptap/pm/state";
 import {
+  Keyboard,
+  ChevronDown,
   AArrowDown,
   AArrowUp,
   ArrowDownToLine,
@@ -39,6 +43,7 @@ import {
 import { ToolButton } from "@/components/ui/tool-button";
 import { folioComponents } from "../folio-components";
 import { resolveHighlightToCss } from "@stll/folio-core/utils/colorResolver";
+import { IS_IOS } from "@/lib/platform";
 import { formatKeys } from "@/lib/shortcuts";
 import { useWordShortcuts, wordKeys, wordStyleKeys } from "../shortcuts";
 import { isWriteAdmitted } from "@/lib/write-lifecycle";
@@ -49,7 +54,8 @@ import { InlineCaption, captionAction, captionTarget, useWordCaptions } from "..
 import { WordContextMenu } from "../context-menu";
 import { WordLinkMenu } from "../link-menu";
 import { ContextTools } from "./context-tools";
-import { insertImageFile } from "../insert-image";
+import { insertImageFiles } from "../insert-image";
+import { captureSymbolTarget } from "../story-edit";
 import { ImageDescriptionDialog } from "./image-description";
 import { ImageSizeDialog } from "./image-size";
 import { caretSectionIndex } from "./section";
@@ -58,17 +64,21 @@ import { InsertLayoutMenus, insertWordNote } from "./insert-layout";
 import { checklist, ListPresets } from "./list-presets";
 import { StyleFontControls } from "./style-font";
 
-export function WordToolbar(props: WordControlsProps) {
+export function WordToolbar(props: WordControlsProps & { leading?: ReactNode; setZoomInMenu: (value: boolean) => void }) {
   const { editor, selection, mode, disabled, onComment, ready, findNavigation, canUndo, canRedo } = props;
   const [dialog, setDialog] = useState<"link" | "page" | "symbol" | "image" | "image-size" | null>(null);
+  const symbolTarget = useRef<ReturnType<typeof captureSymbolTarget>>(null);
   const [sectionScope, setSectionScope] = useState<"all" | "section">("all");
   const imageInput = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
+  const zoomInMenu = IS_IOS || width < 980;
+  const { setZoomInMenu } = props;
+  useLayoutEffect(() => setZoomInMenu(zoomInMenu), [zoomInMenu, setZoomInMenu]);
   const [collapse, setCollapse] = useState(0);
   useLayoutEffect(() => {
     const element = row.current;
-    if (!element) return;
+    if (IS_IOS || !element) return;
     const observer = new ResizeObserver(() => {
       setWidth(element.clientWidth);
       setCollapse(0);
@@ -79,7 +89,7 @@ export function WordToolbar(props: WordControlsProps) {
   }, []);
   useLayoutEffect(() => {
     const element = row.current;
-    if (!element) return;
+    if (IS_IOS || !element) return;
     const style = getComputedStyle(element);
     const groups = Array.from(element.children);
     const occupied = groups.reduce((sum, group) => sum + group.getBoundingClientRect().width, 0)
@@ -138,17 +148,40 @@ export function WordToolbar(props: WordControlsProps) {
     setDialog("link");
   };
   const state = editor.current?.getEditor()?.getState();
-  const image =
-    state?.selection.$from.nodeAfter?.type.name === "image"
-      ? { pos: state.selection.from, node: state.selection.$from.nodeAfter }
-      : null;
+  // Read the active view when the menu command runs. React's last selection
+  // can still refer to the document before an undo or a switch to a header.
+  const selectedImage = () => {
+    const view = editor.current?.getEditorRef()?.getActiveView();
+    const selection = selectedWordImage(view?.state.selection);
+    return view && selection ? { view, pos: selection.from, node: selection.node } : null;
+  };
   const replacingImage = useRef(false);
-  const imageTarget = useRef<typeof image>(null);
+  const imageTarget = useRef<ReturnType<typeof selectedImage>>(null);
   const openImage = () => { replacingImage.current = false; imageTarget.current = null; imageInput.current?.click(); };
-  const replaceImage = () => { imageTarget.current = image; replacingImage.current = true; imageInput.current?.click(); };
-  const imageProperties = () => { imageTarget.current = image; setDialog("image"); };
-  const imageSize = () => { imageTarget.current = image; setDialog("image-size"); };
+  const withImage = (action: "replace" | "image" | "image-size") => {
+    imageTarget.current = selectedImage();
+    if (!imageTarget.current) { toast.error("Select the image again."); return; }
+    if (action === "replace") { replacingImage.current = true; imageInput.current?.click(); }
+    else setDialog(action);
+  };
+  const replaceImage = () => withImage("replace");
+  const imageProperties = () => withImage("image");
+  const imageSize = () => withImage("image-size");
   const dialogImage = imageTarget.current;
+  const validImage = ({ view, pos, node }: NonNullable<ReturnType<typeof selectedImage>>) =>
+    !view.isDestroyed && view.editable && !readonly && isWriteAdmitted() &&
+    pos <= view.state.doc.content.size && view.state.doc.nodeAt(pos)?.eq(node);
+  const updateImage = (attrs: { width: number; height: number } | { alt: string; title: string }) => {
+    setDialog(null);
+    if (!dialogImage) return;
+    const { view, pos, node } = dialogImage;
+    if (!validImage(dialogImage)) {
+      toast.error("The document changed. Select the image again.");
+      return;
+    }
+    view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...attrs }));
+    view.focus();
+  };
   const size = (selection?.textFormatting.fontSize ?? 24) / 2;
   const model = useWordModel(editor);
   const sectionIndex = caretSectionIndex(editor);
@@ -214,8 +247,8 @@ export function WordToolbar(props: WordControlsProps) {
     editAction("footnote", "Footnote", () => insertWordNote(editor, run, "footnote")),
     editAction("endnote", "Endnote", () => insertWordNote(editor, run, "endnote")),
     editAction("comment", "Comment", onComment),
-    { id: "find", title: "Find in Word document", keys: wordKeys.find, readOnly: true, run: () => editor.current?.openFind() },
-    editAction("replace", "Find and replace in Word document", () => editor.current?.openReplace()),
+    { id: "find", title: "Find in document", keys: wordKeys.find, readOnly: true, run: () => editor.current?.openFind() },
+    editAction("replace", "Find and replace in document", () => editor.current?.openReplace()),
     { id: "nextMatch", title: "Next match", keys: wordKeys.nextMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.next },
     { id: "previousMatch", title: "Previous match", keys: wordKeys.previousMatch, readOnly: true, available: findNavigation.hasMatches, run: findNavigation.previous },
     ...wordStyleKeys.map((keys, level) => ({
@@ -327,6 +360,12 @@ export function WordToolbar(props: WordControlsProps) {
     <MenuItem label="Superscript" hint={wordKeys.superscript} icon={Superscript} checked={selection?.textFormatting.vertAlign === "superscript"} action={() => run(commands.toggleSuperscript)} />
     <MenuItem label="Clear formatting" hint={wordKeys.clearFormatting} icon={RemoveFormatting} action={() => run(commands.clearFormatting)} />
   </>;
+  const paragraphStyle = <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />;
+  const fontTools = (<div className="word-tool-group">
+    {!IS_IOS && paragraphStyle}
+    {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
+    {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
+  </div>);
   return (
     <WordFocus value={() => captionFocus.current ? false : editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
       <FolioUIProvider components={folioComponents}>
@@ -334,18 +373,14 @@ export function WordToolbar(props: WordControlsProps) {
           <div
             ref={row}
             role="toolbar"
-            aria-label="Word formatting"
+            aria-label="Document formatting"
             className="word-formatting-toolbar flex flex-nowrap items-center bg-background px-2 py-1"
             onMouseDown={(event) => {
               if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
             }}
           >
-
-            <div className="word-tool-group">
-              <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="style" />
-              {!compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font" />}
-              {!compactSize && <Menu label={String(size)} ariaLabel="Font size" width={36} disabled={readonly} chevron={false}>{sizeItems}</Menu>}
-            </div>
+            {props.leading && <div className="word-tool-group whitespace-nowrap">{props.leading}</div>}
+            {IS_IOS ? <div className="word-tool-group">{paragraphStyle}</div> : fontTools}
             <div className="word-tool-group">
               {tool("Bold", <Bold />, commands.toggleBold, selection?.textFormatting.bold, wordKeys.bold)}
               {tool("Italic", <Italic />, commands.toggleItalic, selection?.textFormatting.italic, wordKeys.italic)}
@@ -356,6 +391,7 @@ export function WordToolbar(props: WordControlsProps) {
                 {formattingItems}
               </Menu>}
             </div>
+            {IS_IOS && fontTools}
             <div className="word-tool-group">
               {tool("Bullets", <List />, commands.toggleBulletList, selection?.listState.type === "bullet", wordKeys.bullets)}
               {tool("Numbering", <ListOrdered />, commands.toggleNumberedList, selection?.listState.type === "numbered", wordKeys.numbering)}
@@ -370,7 +406,10 @@ export function WordToolbar(props: WordControlsProps) {
                 <TablePicker disabled={readonly} icon={<Table className="size-4" />} insert={(rows, columns) => run(commands.insertTable(rows, columns))} />
               </>}
               <InsertLayoutMenus editor={editor} disabled={readonly} onComment={onComment} run={run}
-                openDialog={setDialog} onCaption={openCaption} scope={sectionScope} setScope={setSectionScope}
+                openDialog={next => {
+                  if (next === "symbol") symbolTarget.current = captureSymbolTarget(editor);
+                  setDialog(next);
+                }} onCaption={openCaption} scope={sectionScope} setScope={setSectionScope}
                 collapsed={compactInsert} narrow={narrow} onLink={openLink} onImage={openImage} />
               {compactSpacing && <Menu label="More tools" icon={<MoreHorizontal className="size-4" />} chevron={false} disabled={readonly}>
                 {compactFont && <StyleFontControls editor={editor} selection={selection} disabled={readonly} run={run} controls="font-menu" />}
@@ -381,8 +420,24 @@ export function WordToolbar(props: WordControlsProps) {
                 <SubMenu label="Spacing" icon={AlignVerticalSpaceAround}>{spacingItems}</SubMenu>
               </Menu>}
             </div>
+            {!zoomInMenu && <div className="ml-auto flex shrink-0 items-center gap-1">
+              <WordZoom zoom={props.zoom} onZoom={props.onZoom} />
+            </div>}
           </div>
-          <WordContextMenu onCaption={openCaption} editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
+          {IS_IOS && <button
+            type="button"
+            aria-label="Hide keyboard"
+            className="word-hide-keyboard"
+            onMouseDown={event => event.preventDefault()}
+            onClick={event => {
+              const field = document.activeElement;
+              if (field instanceof HTMLElement && event.currentTarget.closest(".word-editor")?.contains(field)) field.blur();
+            }}
+          >
+            <Keyboard size={20} />
+            <ChevronDown size={14} />
+          </button>}
+          <WordContextMenu applyStyle={applyStyle} onCaption={openCaption} editor={editor} selection={selection} disabled={readonly} run={run} onImage={openImage} onLink={openLink} onComment={onComment} onReplaceImage={replaceImage} onImageSize={imageSize} onImageProperties={imageProperties} />
           <WordLinkMenu editor={editor} selection={selection} editing={dialog === "link"} setEditing={open => setDialog(open ? "link" : null)} run={run} />
           <ContextTools
             onCaption={openCaption}
@@ -402,13 +457,16 @@ export function WordToolbar(props: WordControlsProps) {
             accept="image/*"
             onChange={(event) => {
               const file = event.target.files?.[0];
-              const view = editor.current?.getEditorRef()?.getActiveView();
-              if (file && view) {
-                const replaceAt = replacingImage.current ? imageTarget.current?.pos : undefined;
-                replacingImage.current = false;
-                void insertImageFile(view, file, replaceAt);
-              }
+              const target = replacingImage.current ? imageTarget.current : null;
+              replacingImage.current = false;
               event.target.value = "";
+              if (!file) return;
+              if (target && !validImage(target)) {
+                toast.error("The document changed. Select the image again.");
+                return;
+              }
+              const view = target?.view ?? editor.current?.getEditorRef()?.getActiveView();
+              if (view) void insertImageFiles(view, [file], target?.pos);
             }}
           />
           <Suspense fallback={null}>
@@ -416,53 +474,28 @@ export function WordToolbar(props: WordControlsProps) {
               <ImageSizeDialog
                 node={dialogImage.node}
                 onClose={() => setDialog(null)}
-                onApply={(width, height) => {
-                  const view = editor.current?.getEditorRef()?.getActiveView();
-                  if (view) {
-                    view.dispatch(
-                      view.state.tr.setNodeMarkup(dialogImage.pos, undefined, {
-                        ...dialogImage.node.attrs,
-                        width,
-                        height,
-                      }),
-                    );
-                    view.focus();
-                  }
-                  setDialog(null);
-                }}
+                onApply={(width, height) => updateImage({ width, height })}
               />
             )}
             {dialog === "image" && dialogImage && (
-              <ImageDescriptionDialog node={dialogImage.node} onClose={() => setDialog(null)} onApply={(alt, title) => {
-                const view = editor.current?.getEditorRef()?.getActiveView();
-                if (view) { view.dispatch(view.state.tr.setNodeMarkup(dialogImage.pos, undefined, { ...dialogImage.node.attrs, alt, title })); view.focus(); }
-                setDialog(null);
-              }} />
+              <ImageDescriptionDialog node={dialogImage.node} onClose={() => setDialog(null)}
+                onApply={(alt, title) => updateImage({ alt, title })} />
             )}
             {dialog === "symbol" && (
               <InsertSymbolDialog
                 isOpen
-                onClose={() => setDialog(null)}
+                onClose={() => { symbolTarget.current = null; setDialog(null); }}
                 onInsert={(text) => {
-                  const engine = editor.current?.getEditor();
-                  const view = engine?.getView();
-                  if (view && engine) {
-                    const end = view.state.selection.from + text.length;
-                    const inserted = engine.replaceCanonicalStoryText({
-                      view,
-                      story: "main",
-                      intent: {
-                        from: view.state.selection.from,
-                        to: view.state.selection.to,
-                        text,
-                      },
-                    });
-                    setDialog(null);
-                    requestAnimationFrame(() => {
-                      if (inserted && !view.isDestroyed) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)));
-                      editor.current?.focus();
-                    });
-                  } else setDialog(null);
+                  const inserted = !readonly && isWriteAdmitted() && symbolTarget.current?.(text);
+                  symbolTarget.current = null;
+                  setDialog(null);
+                  if (!inserted) { toast.error("Could not insert symbol"); return; }
+                  const { view, end } = inserted;
+                  requestAnimationFrame(() => {
+                    if (view.isDestroyed) return;
+                    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)));
+                    view.focus();
+                  });
                 }}
               />
             )}

@@ -111,7 +111,7 @@ function PdfSourceLink({ source, router }: { source: PdfSource; router?: ReturnT
     }
   };
   return <span className="block py-1 text-xs text-muted-foreground" contentEditable={false}>
-    <button type="button" disabled={opening} className="text-left underline underline-offset-2 hover:text-foreground disabled:opacity-50" onClick={() => void open()}>{sourceLabel(source)}</button>
+    <button type="button" data-pdf-destination disabled={opening} className="text-left underline underline-offset-2 hover:text-foreground disabled:opacity-50" onClick={() => void open()}>{sourceLabel(source)}</button>
     {error && <span role="status" className="ml-2">{error}</span>}
   </span>;
 }

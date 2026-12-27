@@ -1,4 +1,5 @@
 import { Kbd } from "@/components/ui/kbd";
+import { IS_IOS } from "@/lib/platform";
 import { formatKeys } from "@/lib/shortcuts";
 import { useContext, useRef, type ReactNode, type RefObject } from "react";
 import { DocumentEditorFocus as WordFocus } from "../../document-editor-focus";
@@ -57,6 +58,8 @@ export function useWordModel(editor: WordControlsProps["editor"]) {
   }
   return model.current;
 }
+const touchMenuRows = IS_IOS ? "[&_[role=menuitem]]:min-h-11 [&_button]:min-h-11 [&_button]:min-w-11" : undefined;
+
 export function Menu({
   label,
   children,
@@ -100,7 +103,7 @@ export function Menu({
         ))}
         {chevron && <ChevronDown className="size-3 shrink-0" />}
       </DropdownMenuTrigger>
-      <DropdownMenuContent finalFocus={finalFocus}>{children}</DropdownMenuContent>
+      <DropdownMenuContent className={touchMenuRows} finalFocus={finalFocus}>{children}</DropdownMenuContent>
     </DropdownMenu>
   );
 }
@@ -124,7 +127,7 @@ export function MenuItem({
   return (
     <DropdownMenuItem disabled={disabled} onClick={action} style={style} className={checked ? "bg-accent text-accent-foreground" : undefined}>
       <Icon aria-hidden="true" className="size-4 shrink-0" />
-      {label}
+      <span className="min-w-0 truncate" title={label}>{label}</span>
       {hint && <Kbd className="ml-auto">{formatKeys(hint)}</Kbd>}
     </DropdownMenuItem>
   );
@@ -137,8 +140,8 @@ export function SubMenu({ label, icon: Icon, value, children }: { label: string;
     <DropdownMenuSubTrigger>
       <Icon aria-hidden="true" className="size-4 shrink-0" />
       {label}
-      {value && <span className="ml-auto pl-6 text-xs text-muted-foreground">{value}</span>}
+      {value && <span className="ml-auto min-w-0 truncate pl-6 text-xs text-muted-foreground" title={value}>{value}</span>}
     </DropdownMenuSubTrigger>
-    <DropdownMenuSubContent finalFocus={finalFocus}>{children}</DropdownMenuSubContent>
+    <DropdownMenuSubContent className={touchMenuRows} finalFocus={finalFocus}>{children}</DropdownMenuSubContent>
   </DropdownMenuSub>;
 }

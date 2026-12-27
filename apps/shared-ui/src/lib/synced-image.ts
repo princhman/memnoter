@@ -12,5 +12,5 @@ export function useSyncedImageUrl(key: string, fileId: string) {
   const { isError, refetch } = image;
   useEffect(() => { if (isError) requestSyncedFile(fileId); }, [isError, fileId]);
   useEffect(() => { if (isError) void refetch(); }, [arrived]);
-  return { data: image.data, isError, refetch, waitingForDownload: isWebHost() && isFileNotDownloaded(image.error) };
+  return { data: image.data, isError, isPending: image.isPending, isFetching: image.isFetching, refetch, waitingForDownload: isWebHost() && isFileNotDownloaded(image.error) };
 }

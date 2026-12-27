@@ -16,28 +16,43 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: "navigation.files", title: "Go to Files", keys: "Alt-f" },
   { id: "navigation.questions", title: "Go to Questions", keys: "Alt-q" },
   { id: "navigation.review", title: "Go to Review", keys: "Alt-r" },
+  { id: "navigation.cards", title: "Go to Cards", keys: "Alt-c" },
+  { id: "navigation.all.cards", title: "Go to Cards in all modules", keys: "Alt-Shift-c" },
+  { id: "navigation.statistics", title: "Go to Statistics", keys: "Alt-s" },
+  { id: "navigation.todo", title: "Go to Todo", keys: "Alt-t" },
   { id: "navigation.all.files", title: "Go to Files in all modules", keys: "Alt-Shift-f" },
   { id: "navigation.all.questions", title: "Go to Questions in all modules", keys: "Alt-Shift-q" },
   { id: "navigation.all.review", title: "Go to Review in all modules", keys: "Alt-Shift-r" },
+  { id: "navigation.all.todo", title: "Go to Todo in all modules", keys: "Alt-Shift-t" },
+  { id: "todo.add", title: "Add todo", keys: "Mod-Shift-a" },
   { id: "settings.open", title: "Settings", keys: "Mod-,", menuId: "settings" },
   { id: "module.new", title: "New module", keys: "Mod-n", menuId: "new-module" },
-  { id: "module.importAnki", title: "Import Anki deck…", keys: "", menuId: "import-anki" },
-  { id: "module.import", title: "Import Folder…", keys: "", menuId: "import-folder" },
+  { id: "module.importAnki", title: "Import cards…", keys: "", menuId: "import-anki" },
+  { id: "module.import", title: "Import folder…", keys: "", menuId: "import-folder" },
   { id: "find.open", title: "Find in note", keys: "Mod-f", menuId: "find" },
   { id: "sidebar.toggle", title: "Toggle sidebar", keys: "Mod-d", menuId: "toggle-sidebar" },
   { id: "window.new", title: "New window", keys: "Mod-Shift-n", menuId: "new-window" },
   { id: "window.fullscreen", title: "Full screen", keys: "F11" },
+  { id: "review.today", title: "Review today’s cards", keys: "Space Enter" },
+  { id: "review.good", title: "Show answer, then Good, in review", keys: "Space Enter" },
+  { id: "review.grade", title: "Rate card, in review", keys: "1…4" },
+  { id: "review.edit", title: "Edit in note, in review", keys: "e" },
+  { id: "review.replay", title: "Replay audio, in review", keys: "r" },
+  { id: "review.suspend", title: "Suspend card, in review", keys: "@ !" },
+  { id: "review.bury", title: "Bury card until tomorrow, in review", keys: "-" },
+  { id: "review.flag", title: "Flag card, in review", keys: "Mod-1…7" },
   { id: "history.undo", title: "Undo", keys: "Mod-z", menuId: "editor-undo" },
   { id: "history.redo", title: "Redo", keys: "Mod-Shift-z", menuId: "editor-redo" },
-  { id: "pdf.toggle-pane", title: "Toggle files panel", keys: "Mod-Shift-d" },
-  { id: "pdf.open-beside", title: "Open PDF beside note", keys: "Mod-Alt-o" },
-  { id: "pdf.open-fullscreen", title: "Open PDF full screen", keys: "Mod-Shift-o" },
-  { id: "pdf.open-files", title: "Open PDF in Files", keys: "Mod-Alt-Shift-o" },
+  { id: "agent.toggle", title: "Show or hide chat", keys: "Mod-j" },
+  { id: "pdf.toggle-pane", title: "Show or hide files", keys: "Mod-Shift-d" },
+  { id: "pdf.open-beside", title: "Open beside note", keys: "Mod-Alt-o" },
+  { id: "pdf.open-fullscreen", title: "Open full screen", keys: "Mod-Shift-o" },
+  { id: "pdf.open-files", title: "Open in Files", keys: "Mod-Alt-Shift-o" },
   { id: "pdf.zoom-in", title: "Zoom in PDF", keys: "Mod-Alt-ArrowUp" },
   { id: "pdf.zoom-out", title: "Zoom out PDF", keys: "Mod-Alt-ArrowDown" },
-  { id: "pdf.go-to-page", title: "Go to PDF page", keys: "Mod-Alt-p" },
+  { id: "pdf.go-to-page", title: "Go to page", keys: "Mod-Alt-p" },
   { id: "pdf.crop-question", title: "Crop question", keys: "Mod-Alt-q" },
-  { id: "pdf.annotate-area", title: "Annotate PDF area", keys: "Mod-Alt-h" },
+  { id: "pdf.annotate-area", title: "Annotate area", keys: "Mod-Alt-h" },
   { id: "pdf.select-region", title: "Quote region", keys: "Mod-Shift-x" },
   { id: "pdf.quote.insert", title: "Insert PDF quote", keys: "Mod-Enter" },
   { id: "pdf.tool.select", title: "Select PDF text", keys: "v" },
@@ -126,10 +141,18 @@ export function action(id: string): ShortcutAction {
 }
 
 export function formatKeys(keys: string, apple = IS_APPLE): string {
-  const names: Record<string, string> = apple
-    ? { Mod: "⌘", Alt: "⌥", Shift: "⇧", Control: "⌃", Enter: "↵", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" }
-    : { Mod: "Ctrl", Alt: "Alt", Shift: "Shift", Control: "Ctrl" };
-  return keys.split(" ").map(stroke => stroke.split("-").map((key) => names[key] ?? (key.length === 1 ? key.toUpperCase() : key)).join(apple ? "" : "+")).join(" ");
+  const names: Record<string, string> = {
+    ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→",
+    Escape: "Esc", PageUp: "PgUp", PageDown: "PgDn",
+    ...(apple
+      ? { Mod: "⌘", Alt: "⌥", Shift: "⇧", Control: "⌃", Enter: "↵", Backspace: "⌫" }
+      : { Mod: "Ctrl", Alt: "Alt", Shift: "Shift", Control: "Ctrl", Enter: "Enter", Backspace: "Backspace" }),
+  };
+  return keys.split(" ").map(stroke => {
+    // A trailing hyphen can itself be the key, as in Mod--.
+    const parts = stroke.replace(/(^|-)-$/, "$1−").split("-");
+    return parts.map(key => names[key] ?? (key.length === 1 ? key.toUpperCase() : key)).join(apple ? "" : "+");
+  }).join(" ");
 }
 
 export function matchesShortcut(event: KeyboardEvent, keys: string): boolean {
@@ -159,15 +182,30 @@ export function acceptsPdfShortcut(event: KeyboardEvent, scopes: readonly (Eleme
   return !editable || editable.matches('.ProseMirror') && (allowScopedEditor || !!editable.closest('[data-pdf-note]'));
 }
 
+/** Like a reader's shortcut, but also from anywhere in the side panel, so it can switch tabs. */
+export function acceptsPanelShortcut(event: KeyboardEvent, scopes: readonly (Element | null)[], allowScopedEditor = false): boolean {
+  const target = event.target;
+  if (target instanceof Element && target.closest("[data-side-panel]") && !target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
+    return !event.defaultPrevented && !event.repeat && !event.isComposing;
+  return acceptsPdfShortcut(event, scopes, allowScopedEditor);
+}
+
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';
 const FIELDS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .ProseMirror, [role="textbox"], [role="searchbox"]';
 
+// WebKit may clear isComposing before the keydown that confirms an IME candidate.
+export function isComposingKey(event: KeyboardEvent) {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function acceptsAppShortcut(event: KeyboardEvent, allowNoteEditor = false) {
-  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return false;
+  if (event.defaultPrevented || event.repeat || isComposingKey(event)) return false;
   const blocked = (target: Element) => {
     if (target.closest(OVERLAYS)) return true;
     const field = target.closest(FIELDS);
-    return !!field && !(allowNoteEditor && field.matches('.ProseMirror') && field.closest('[data-pdf-note]'));
+    return !!field && !(allowNoteEditor && (field.matches('.ProseMirror') && field.closest('[data-pdf-note]')
+      // A dead key in the Todo composer is typing: leaving would drop the draft.
+      || event.key !== "Dead" && field.closest('[data-section-shortcuts]')));
   };
   if (event.composedPath().some(target => target instanceof Element && blocked(target))) return false;
   if (document.activeElement && blocked(document.activeElement)) return false;

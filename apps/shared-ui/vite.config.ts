@@ -151,6 +151,18 @@ export default defineConfig(async ({ command, mode }) => ({
       },
     }] : [react()]),
     tailwindcss(),
+    {
+      // Tailwind probes margin-trim:inline, which fails even on WebKit with
+      // @property. Avoid resetting ~80 variables on every editor descendant
+      // when the engine explicitly supports registered properties.
+      name: "tailwind-property-fallback",
+      enforce: "pre",
+      transform(css, id) {
+        if (!id.endsWith("/src/App.css")) return;
+        return css.replace(/not \(margin-trim:\s*inline\)/g,
+          "not ((margin-trim: inline) or at-rule(@property))");
+      },
+    },
   ],
   build: {
     ...(mode === "ios" ? { outDir: "dist/ios" } : mode === "web" ? { outDir: "dist-web" } : {}),
@@ -177,6 +189,9 @@ export default defineConfig(async ({ command, mode }) => ({
     dedupe: ["react", "react-dom", "use-intl"],
     alias: {
       "@": new URL("./src", import.meta.url).pathname,
+      // blake3-wasm 2.1.5 has an incomplete browser entry. Siglum falls back
+      // to its own change-detection hash, as its bundler guide describes.
+      "blake3-wasm/browser.js": new URL("./src/lib/latex/blake3-disabled.ts", import.meta.url).pathname,
     },
   },
 

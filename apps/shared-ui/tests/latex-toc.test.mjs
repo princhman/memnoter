@@ -13,6 +13,11 @@ test('source contents jumps to section lines, tracks caret and scroll, and refre
     let viewModule;
     page.on('request', request => { if (request.url().includes('codemirror_view.js')) viewModule = request.url(); });
     await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    // WebKit must deliver the click to the original widget before moving the caret.
+    await page.locator('.cm-foldGutter .cm-gutterElement:visible span').first().click();
+    const fold = page.locator('.cm-foldPlaceholder');
+    await fold.click();
+    await fold.waitFor({ state: 'hidden' });
     await page.evaluate(async url => {
       const { EditorView } = await import(url);
       window.tocView = EditorView.findFromDOM(document.querySelector('.cm-editor'));
@@ -32,6 +37,10 @@ test('source contents jumps to section lines, tracks caret and scroll, and refre
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Analysis');
     await page.locator('.cm-scroller').hover();
     await page.mouse.wheel(0, -10000);
+    // Introduction becomes active before the wheel reaches the top. Let
+    // CodeMirror finish measuring that scroll before moving the caret.
+    await page.waitForFunction(() => tocView.scrollDOM.scrollTop === 0);
+    await page.evaluate(() => new Promise(resolve => tocView.requestMeasure({ read: () => {}, write: () => resolve() })));
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Introduction');
     await page.evaluate(() => { tocView.dispatch({ selection: { anchor: tocView.state.doc.toString().indexOf('Participants') } }); tocView.focus(); });
     await page.waitForFunction(() => document.querySelector('.toc-dash[data-active="true"]')?.getAttribute('aria-label') === 'Participants');

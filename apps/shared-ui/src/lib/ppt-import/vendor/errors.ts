@@ -21,12 +21,12 @@ export type LegacyPptErrorCode = (typeof LEGACY_PPT_ERROR_CODES)[number]
 
 /** What the user can do about each failure; appended to every message. */
 const ADVICE: Record<LegacyPptErrorCode, string> = {
-  not_cfb: 'The file does not look like a PowerPoint 97-2003 presentation.',
+  not_cfb: 'This file is not a supported .ppt presentation.',
   truncated: 'The file is shorter than its own structure claims.',
   missing_stream: 'The presentation stream is missing from the file.',
-  unsupported_version: 'Only PowerPoint 97-2003 (.ppt) files are supported.',
+  unsupported_version: 'This .ppt version is unsupported. Save the presentation as .pptx before importing it.',
   encrypted:
-    'The presentation is password-protected; remove the password in PowerPoint before converting it.',
+    'The presentation is password-protected. Remove the password before converting it.',
   limits_exceeded: 'The presentation is too large to convert.',
   corrupt: 'The presentation structure is damaged beyond parsing.',
   bad_persist: 'The presentation change directory is damaged.',

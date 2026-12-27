@@ -43,12 +43,32 @@ enum AppStoreUpdate {
     }
 }
 
+struct UpdateNoticePresentation {
+    enum Offer: Equatable { case requiredUpdate, optionalUpdate }
+    private var requiredShown = false
+    private var optionalShown = false
+
+    mutating func next(required: Bool, availableVersion: String?, dismissedVersion: String?,
+                       lastOptionalShown: TimeInterval, now: TimeInterval) -> Offer? {
+        guard let availableVersion else { return nil }
+        if required {
+            guard !requiredShown else { return nil }
+            requiredShown = true
+            return .requiredUpdate
+        }
+        guard !requiredShown && !optionalShown,
+              availableVersion != dismissedVersion,
+              now - lastOptionalShown >= 86_400 else { return nil }
+        optionalShown = true
+        return .optionalUpdate
+    }
+}
+
 struct UpdateNoticeView: View {
     let required: Bool
     @State private var availableVersion: String?
     @State private var showing = false
-    @State private var requiredShown = false
-    @State private var optionalShown = false
+    @State private var presentation = UpdateNoticePresentation()
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
@@ -89,10 +109,14 @@ struct UpdateNoticeView: View {
     }
 
     private func presentIfNeeded() {
-        guard let availableVersion else { return }
-        if required {
-            guard !requiredShown else { return }
-            requiredShown = true
+        let now = Date().timeIntervalSince1970
+        let defaults = UserDefaults.standard
+        guard let offer = presentation.next(
+            required: required, availableVersion: availableVersion,
+            dismissedVersion: defaults.string(forKey: "dismissedRelease"),
+            lastOptionalShown: defaults.double(forKey: "releasePopupShown"), now: now
+        ) else { return }
+        if offer == .requiredUpdate {
             if showing {
                 // Replace the optional alert after its native dismissal finishes.
                 showing = false
@@ -101,13 +125,8 @@ struct UpdateNoticeView: View {
                     showing = true
                 }
             } else { showing = true }
-        } else if !requiredShown && !optionalShown {
-            let now = Date().timeIntervalSince1970
-            let defaults = UserDefaults.standard
-            guard availableVersion != defaults.string(forKey: "dismissedRelease"),
-                  now - defaults.double(forKey: "releasePopupShown") >= 86_400 else { return }
+        } else {
             defaults.set(now, forKey: "releasePopupShown")
-            optionalShown = true
             showing = true
         }
     }

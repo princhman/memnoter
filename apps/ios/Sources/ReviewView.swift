@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Notification.Name {
+    static let reviewFileArrived = Notification.Name("memnoter.reviewFileArrived")
+}
+
 struct ReviewView: View {
     let client: CoreClient
     let directory: URL
@@ -7,11 +11,16 @@ struct ReviewView: View {
     let preferences: UserDefaults
     let compactBreadcrumb: ((CGFloat) -> AnyView)?
     let editCard: (String, String) -> Void
+    let openNote: (String) -> Void
+    /// Set while a study, Statistics or Cards is open, so the app bar can drop its breadcrumb.
+    var hidesBreadcrumb: Binding<Bool>? = nil
+    private var onPanel: Bool { state.home && (state.statistics || state.cards) }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var toolbarWidth: CGFloat = 0
     @State private var compactActionsWidth: CGFloat = 0
     @State private var controlsWidth: CGFloat = 0
+    @AppStorage("learnAhead") private var learnAhead = false
     @AppStorage("skipCardsCreatedToday") private var skipCardsCreatedToday = false
     @State private var session: WebSession?
     private var state: ReviewState { session?.reviewState ?? ReviewState() }
@@ -23,8 +32,9 @@ struct ReviewView: View {
             if let error = session?.error { Text(error).foregroundStyle(.red).padding() }
             if let session {
                 WebSurface(session: session)
-                if state.hasCard { ratingControls }
-                else if state.canShowNow {
+                if state.home {}
+                else if state.hasCard && state.cardReady { ratingControls }
+                else if !state.hasCard && state.canShowNow {
                     Button("Show now") { command(.showNow) }.keyboardShortcut(.space, modifiers: [])
                 }
             }
@@ -33,7 +43,7 @@ struct ReviewView: View {
         .background(Color(uiColor: .systemBackground))
         .overlay {
             if session?.ready != true, session?.error == nil {
-                ProgressView("Loading cards…")
+                ProgressView("Loading review…")
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarWidth = $0 }
@@ -42,7 +52,20 @@ struct ReviewView: View {
             if #available(iOS 26.0, *), horizontalSizeClass != .compact {
                 ToolbarSpacer(.fixed, placement: .topBarLeading)
             }
-            if let compactBreadcrumb {
+            if onPanel {
+                ToolbarItem(placement: .topBarLeading) { homeAction }
+                if state.statistics && !state.periods.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) { periodMenu }
+                }
+            } else if state.home {
+                if let compactBreadcrumb {
+                    ToolbarItem(placement: .principal) { compactBreadcrumb(max(0, toolbarWidth - 92)).modifier(TabletGlassPill()) }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cards", systemImage: "rectangle.stack") { command(.openCards) }
+                        .disabled(session?.ready != true)
+                }
+            } else if let compactBreadcrumb {
                 // The principal item stays in the bar instead of participating
                 // in SwiftUI's automatic overflow for leading and trailing items.
                 ToolbarItem(placement: .principal) { compactToolbar(compactBreadcrumb) }
@@ -53,31 +76,45 @@ struct ReviewView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) { reviewActions() }
             } else {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    historyActions
-                    if toolbarWidth < 700 {
-                        Menu { cardActions } label: { Label("Card actions", systemImage: "ellipsis") }
-                            .disabled(!state.hasCard || busy)
-                    } else {
-                        cardActions
-                    }
-                }
+                // Back on its own, then the history; the card's own action ends the bar.
+                ToolbarItem(placement: .topBarLeading) { homeAction }
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+                ToolbarItemGroup(placement: .topBarLeading) { historyActions }
                 countsToolbar
+                if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+                ToolbarItem(placement: .topBarTrailing) { cardActions }
             }
         }
         .onAppear {
             guard session == nil else { return }
             let web = WebSession(client: client, directory: directory, entry: BridgeProtocol.reviewEntry, preferences: preferences)
-            web.onReady = { command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
+            web.onReady = { showHome() }
             session = web
         }
-        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await session?.updateCardPreference() } }
-        .onChange(of: moduleId) { _, _ in command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
+        .onChange(of: session?.requestedCard) { _, request in
+            guard let request else { return }
+            session?.requestedCard = nil
+            editCard(request.moduleId, request.cardId)
+        }
+        .onChange(of: session?.requestedModule) { _, destination in
+            guard let destination else { return }
+            session?.requestedModule = nil
+            openNote(destination)
+        }
+        .onChange(of: learnAhead) { _, _ in Task { await session?.updatePreferences() } }
+        .onChange(of: skipCardsCreatedToday) { _, _ in Task { await session?.updatePreferences() } }
+        .onChange(of: moduleId) { _, _ in showHome() }
+        .onChange(of: !state.home || onPanel, initial: true) { _, hides in hidesBreadcrumb?.wrappedValue = session != nil && hides }
+        .onReceive(NotificationCenter.default.publisher(for: .reviewFileArrived)) { notification in
+            guard let changedClient = notification.object as? CoreClient, changedClient === client else { return }
+            command(.fileArrived)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .cardsDidChange)) { notification in
             guard let changedClient = notification.object as? CoreClient, changedClient === client else { return }
-            command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"])
+            if state.home { showHome() } else { command(.load, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
         }
         .onDisappear {
+            hidesBreadcrumb?.wrappedValue = false
             session?.web.stopLoading()
             session?.dispose()
             session = nil
@@ -107,6 +144,7 @@ struct ReviewView: View {
     }
     private func reviewActions(fillsPill: Bool = false) -> some View {
         Menu {
+            homeAction
             historyActions
             cardActions
         } label: {
@@ -133,6 +171,25 @@ struct ReviewView: View {
         if #available(iOS 26.0, *) { return 0 }
         return 16 // Older navigation bars have no shared glass; leave a visible gap.
     }
+    private var periodMenu: some View {
+        Menu {
+            Picker("Period", selection: Binding(get: { state.period }, set: { period in
+                command(.setStatisticsPeriod, ["period": period], parameters: ["period"])
+            })) {
+                ForEach(state.periods, id: \.id) { Text($0.name).tag($0.id) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(state.periods.first { $0.id == state.period }?.name ?? "Period")
+                Image(systemName: "chevron.down").font(.caption)
+            }
+        }
+        .accessibilityLabel("Statistics period")
+    }
+    private var homeAction: some View {
+        Button("Review home", systemImage: "chevron.backward") { showHome() }
+            .keyboardShortcut(.escape, modifiers: [])
+    }
     @ViewBuilder private var historyActions: some View {
         Button("Undo", systemImage: "arrow.uturn.backward") { undo() }
             .disabled(!state.canUndo || busy).keyboardShortcut("z")
@@ -147,28 +204,13 @@ struct ReviewView: View {
         if let moduleId = state.moduleId, let cardId = state.cardId { editCard(moduleId, cardId) }
     }
     private var countsLabel: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            countLabel(state.counts.learning, later: state.laterToday.learning, current: state.currentKind == "learning", index: 0)
-            countLabel(state.counts.review, later: state.laterToday.review, current: state.currentKind == "review", index: 1)
-            countLabel(state.counts.new, later: 0, current: state.currentKind == "new", index: 2)
-        }
+        ReviewCountLabel(learning: state.counts.learning, due: state.counts.review, new: state.counts.new,
+                         laterLearning: state.laterToday.learning, laterDue: state.laterToday.review, currentKind: state.currentKind)
         .font(.system(size: 14)).monospacedDigit()
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(state.countsLabel)
         .accessibilityIdentifier("review.counts")
-    }
-    private func countLabel(_ count: Int, later: Int, current: Bool, index: Int) -> some View {
-        let rgb = (colorScheme == .dark ? ReviewPalette.countsDark : ReviewPalette.countsLight)[index]
-        return HStack(alignment: .firstTextBaseline, spacing: 1) {
-            Text(count.formatted(.number.grouping(.never)))
-                .fontWeight(current ? .bold : .regular).underline(current)
-                .opacity(count > 0 ? 1 : 0.4)
-            if later > 0 {
-                Text("+\(later)").font(.system(size: 9)).baselineOffset(5).opacity(0.7)
-            }
-        }
-        .foregroundStyle(Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255))
     }
     private let gradeTitles = ["Again", "Hard", "Good", "Easy"]
     private func color(_ rgb: Int) -> Color {
@@ -186,7 +228,7 @@ struct ReviewView: View {
                         Button { rate(index + 1) } label: {
                             HStack(spacing: 6) {
                                 Text(gradeTitles[index])
-                                if intervals.count == 4 { Text("(\(intervals[index]))").fontWeight(.regular).opacity(0.7).monospacedDigit() }
+                                if intervals.count == 4 { Text("(\(intervals[index]))").fontWeight(.regular).monospacedDigit() }
                             }
                             .font(.system(size: 14, weight: .medium))
                             .frame(maxWidth: .infinity).frame(height: 48)
@@ -211,6 +253,7 @@ struct ReviewView: View {
         .buttonStyle(.plain).disabled(busy)
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
+    func showHome() { command(.showHome, ["scope": moduleId as Any? ?? NSNull()], parameters: ["scope"]) }
     func reveal() { command(.reveal) }
     func rate(_ rating: Int) { command(.rate, ["grade": rating], parameters: ["grade"]) }
     func undo() { command(.undo) }
@@ -221,5 +264,38 @@ struct ReviewView: View {
             do { _ = try await session.callReview(method, args, parameters: parameters) }
             catch { session.error = String(describing: error) }
         }
+    }
+}
+
+struct ReviewCountLabel: View {
+    let learning: Int
+    let due: Int
+    let new: Int
+    var laterLearning = 0
+    var laterDue = 0
+    var currentKind: String?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            countLabel(learning, later: laterLearning, current: currentKind == "learning", index: 0)
+            countLabel(due, later: laterDue, current: currentKind == "review", index: 1)
+            countLabel(new, later: 0, current: currentKind == "new", index: 2)
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(learning) learn, \(due) due, \(new) new")
+    }
+
+    private func countLabel(_ count: Int, later: Int, current: Bool, index: Int) -> some View {
+        let rgb = (colorScheme == .dark ? ReviewPalette.countsDark : ReviewPalette.countsLight)[index]
+        return HStack(alignment: .firstTextBaseline, spacing: 1) {
+            Text(count.formatted(.number.grouping(.never)))
+                .fontWeight(current ? .bold : .regular).underline(current)
+            if later > 0 {
+                Text("+\(later)").font(.system(size: 9)).baselineOffset(5)
+            }
+        }
+        .foregroundStyle(Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255))
     }
 }

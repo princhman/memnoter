@@ -1,0 +1,50 @@
+diff --git a/dist/ops/documentOps.js b/dist/ops/documentOps.js
+--- a/dist/ops/documentOps.js
++++ b/dist/ops/documentOps.js
+@@ -28698 +28698,31 @@
+-	else widths.splice(op.column, op.count ?? 1);
++	else widths.splice(op.column, op.count ?? 1);
++	// A new column shares the table's fixed width. Scale grid boundaries
++	// together so rounding never pushes the final cell past the right edge.
++	const target = table.formatting?.width;
++	if (op.type === DOCUMENT_OP_TYPES.INSERT_COLUMN && !op.revision && !table.formatting?.gridChange &&
++		target?.type === "dxa" && target.value >= widths.length && widths.every(width => width > 0)) {
++		const total = widths.reduce((sum, width) => sum + width, 0);
++		if (total > target.value) {
++			const edges = [0];
++			let offset = 0;
++			for (const width of widths) {
++				offset += width;
++				edges.push(Math.round(offset * target.value / total));
++			}
++			const fitted = widths.map((_, i) => edges[i + 1] - edges[i]);
++			if (fitted.every(width => width > 0)) {
++				const rows = table.rows.map(row => {
++					let column = row.formatting?.gridBefore ?? 0;
++					const cells = row.cells.map(cell => {
++						const start = column;
++						column += gridSpanInColumns(cell.formatting?.gridSpan);
++						if (column > fitted.length || cell.formatting?.width?.type !== "dxa") return cell;
++						const width = { type: "dxa", value: edges[column] - edges[start] };
++						return { ...cell, formatting: authored({ ...cell.formatting, width }) };
++					});
++					return { ...row, cells };
++				});
++				return withTableColumnWidths({ ...table, rows }, fitted);
++			}
++		}
++	}
+@@ -29180 +29210,6 @@
+-		const cells = [];
++		const cells = [];
++		// Carry direct cell borders across the inserted column. Leave inherited
++		// borders to the table style and keep the fresh paragraph and cell IDs.
++		const entries = grid.rows[rowIndex] ?? [];
++		const neighbour = entries.find(entry => entry.start === op.column) ?? entries.at(-1);
++		const borders = neighbour?.cell.formatting?.borders;
+@@ -29182,2 +29217,3 @@
+-			const cell = fresh.value[freshIndex++];
+-			if (cell === void 0) return mismatch(op, "A fresh cell is missing.");
++			const blank = fresh.value[freshIndex++];
++			if (blank === void 0) return mismatch(op, "A fresh cell is missing.");
++			const cell = borders === void 0 ? blank : { ...blank, formatting: { ...blank.formatting, borders } };

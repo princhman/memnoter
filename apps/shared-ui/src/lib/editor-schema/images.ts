@@ -77,7 +77,8 @@ export const InlineImage = SavedImage.extend({
     return attributes;
   },
   parseHTML() {
-    return [{ tag: "img[data-inline-image]", priority: 70 }];
+    // The span is what Files copies for a recording; its name is the plain form.
+    return [{ tag: "img[data-inline-image]", priority: 70 }, { tag: "span[data-memnoter-recording]", priority: 70 }];
   },
   renderHTML({ HTMLAttributes }) {
     return ["img", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, { "data-inline-image": "" })];

@@ -269,12 +269,12 @@ test('PRI-500: right-click Parent section splits prose at its caret and is unava
   await openAt(pos);
   await filter().fill('parent');
   assert.match(await page.getByRole('option').first().textContent(), /Parent section/);
-  await page.getByRole('option', { name: 'Parent section', exact: true }).click();
+  await page.getByRole('option', { name: /^Parent section(?:\s|$)/ }).click();
   assert.deepEqual(await page.evaluate(() => editor.getJSON().content.map(n => [n.type, n.attrs?.level ?? null, n.content?.[0]?.text ?? ''])), [
     ['heading', 1, 'Root'], ['heading', 2, 'Topic'], ['heading', 3, 'Detail'], ['paragraph', null, 'Before '], ['heading', 2, ''], ['paragraph', null, 'after'],
   ]);
   await page.evaluate(() => editor.commands.insertTable({ rows: 1, cols: 1 }));
   await openAt(await page.evaluate(() => editor.state.selection.from));
   await filter().fill('parent');
-  assert.equal(await page.getByRole('option', { name: 'Parent section', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('option', { name: /^Parent section(?:\s|$)/ }).count(), 0);
 });

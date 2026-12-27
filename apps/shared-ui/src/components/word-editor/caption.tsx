@@ -1,3 +1,4 @@
+import { paintedImage, selectedWordImage } from "./image-selection";
 import { CanonicalSessionError } from "@stll/folio-core/canonical/canonicalSession";
 import type { DocxEditorRef } from "@stll/folio-react";
 import type { BlockContent, Paragraph, StyleDefinitions } from "@stll/folio-core/types/document";
@@ -82,7 +83,7 @@ function selectedObject(engine: Engine, tablePos?: number): ObjectTarget | undef
   const state = engine.getState();
   if (!state) return;
   const { $from } = state.selection;
-  if (tablePos === undefined && $from.nodeAfter?.type.name === "image" && typeof $from.parent.attrs.paraId === "string") {
+  if (tablePos === undefined && selectedWordImage(state.selection) && typeof $from.parent.attrs.paraId === "string") {
     return { blockId: $from.parent.attrs.paraId, label: "Figure", node: $from.parent, imageOffset: $from.parentOffset };
   }
   const pos = tablePos ?? getTableContext(state).tablePos;
@@ -362,7 +363,7 @@ export function InlineCaption({ instance, target, close }: { instance: DocxEdito
       const object = target.object;
       const pos = object && objectPosition(target.engine, object);
       const selector = id ? `${paintedCaption}[data-para-id="${CSS.escape(id)}"]` : pos === undefined ? null :
-        `${object?.label === "Table" ? ".layout-table" : ":is(.layout-run-image, .layout-block-image, .layout-page-floating-image, .layout-cell-floating-image, .layout-run:has(> .layout-run-image))"}${paintedStartSelector(pos)}`;
+        `${object?.label === "Table" ? ".layout-table" : paintedImage}${paintedStartSelector(pos)}`;
       const anchor = target.anchor?.isConnected ? target.anchor : selector ?
         scroll.querySelector<HTMLElement>(`.layout-page ${selector}`) ??
           (!id && object?.label === "Figure"

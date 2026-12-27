@@ -6,10 +6,12 @@ import { createRootRoute, createRouter, RouterProvider } from "@tanstack/react-r
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
 import { queryClient } from "@/lib/query-client";
-import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
 import { PdfRegionSelection } from "@/components/pdf-region-selection";
 import { PdfViewer } from "@/components/pdf-viewer";
 import type { PdfRegion } from "@/lib/pdf-quote";
+
+const pendingPdfQuote = pdfQuoteStore("module");
 
 function Fixture() {
   const [readerMounted, setReaderMounted] = useState(true);
@@ -36,7 +38,7 @@ function Fixture() {
     <button onClick={() => setWidth(value => value === 200 ? 300 : 200)}>Resize page</button>
     <button onClick={() => setGeneration(value => value + 1)}>Replace page</button>
     <button onClick={() => pendingPdfQuote.setState(() => null)}>Clear quote</button>
-    <button onClick={() => pendingPdfQuote.setState(() => ({ id: crypto.randomUUID(), kind: "image", moduleId: "other", file: new File(["existing"], "existing.png"), source: { documentId: "other", name: "Existing.pdf", page: 1, region: { x: 0, y: 0, width: 1, height: 1 } }, status: "draft" }))}>Stage other quote</button>
+    <button onClick={() => pendingPdfQuote.setState(() => ({ id: crypto.randomUUID(), kind: "image", moduleId: "module", file: new File(["existing"], "existing.png"), source: { documentId: "other", name: "Existing.pdf", page: 1, region: { x: 0, y: 0, width: 1, height: 1 } }, status: "draft" }))}>Stage other quote</button>
     <div hidden><output id="regions">{JSON.stringify(regions)}</output><output id="cancelled">{cancelled}</output>
     <output id="crop">{JSON.stringify(crop)}</output><output id="pending">{pending?.kind === "image" ? pending.source.name : pending ? "text" : "none"}</output></div>
     <div id="selection-sandbox" style={{ position: "relative", width, height: 100, margin: 20 }}>

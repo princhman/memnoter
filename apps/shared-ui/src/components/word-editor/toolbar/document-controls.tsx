@@ -1,11 +1,14 @@
-import { IS_APPLE } from "@/lib/platform";
+import { DocumentZoom } from "../../document-zoom";
+import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "@stll/folio-core/utils/zoom";
+import { IS_APPLE, IS_IOS, IS_IPAD } from "@/lib/platform";
 import { wordKeys } from "../shortcuts";
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  Download, Eye, ListTree, MessageSquare, MessageSquarePlus, MoreHorizontal, MoveHorizontal,
-  Pencil, Printer, Replace, Ruler, Scan, Search, TextCursorInput, ZoomOut, ZoomIn, type LucideIcon,
+  Download, Eye, FolderOpen, ListTree, MessageSquare, MessageSquarePlus, MoreHorizontal, MoveHorizontal,
+  Pencil, Printer, Replace, Ruler, Scaling, Scan, Search, TextCursorInput, type LucideIcon,
 } from "lucide-react";
 import { HistoryButtons } from "@/components/undo-redo";
+import { canRevealDocument, revealDocumentLabel } from "@/lib/documents";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -14,7 +17,11 @@ import { toast } from "sonner";
 
 import { formatKeys } from "@/lib/shortcuts";
 
-export function WordDocumentControls(props: WordControlsProps & { beside?: ReactNode; paneHistory?: boolean }) {
+function stepZoom(percent: number, direction: -1 | 1) {
+  return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, percent / 100 + direction * ZOOM_STEP));
+}
+
+export function WordDocumentControls(props: WordControlsProps & { beside?: ReactNode; paneHistory?: boolean; zoomInMenu: boolean }) {
   const {
     editor,
     mode,
@@ -54,7 +61,7 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
       if (event.shiftKey ? event.key !== "+" : !["+", "=", "-", "0"].includes(event.key)) return;
       event.preventDefault(); event.stopPropagation();
       if (event.key === "0") onZoom(1);
-      else onZoom(Math.max(.25, Math.min(3, zoom / 100 + (event.key === "-" ? -.1 : .1))));
+      else onZoom(stepZoom(zoom, event.key === "-" ? -1 : 1));
     };
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
@@ -62,15 +69,20 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
   const item = (label: string, icon: LucideIcon, action: () => void, checked?: boolean, hint?: string) => (
     <MenuItem key={label} label={label} icon={icon} action={action} checked={checked} hint={hint} />
   );
+  const showZoomMenu = IS_IOS && !IS_IPAD;
+  const zoomItems = <>
+    {props.zoomInMenu && <WordZoom inMenu zoom={zoom} onZoom={onZoom} />}
+    {item("Fit width", MoveHorizontal, onFitWidth, fitWidth)}
+    {item("Actual size", Scan, () => onZoom(1), !fitWidth && zoom === 100, "Mod-0")}
+  </>;
   return (
-    <WordFocus value={() => editor.current?.getEditorRef()?.getActiveView()?.dom ?? false}>
+    <WordFocus value={() => {
+      // An exiting menu must not move focus out of the next menu or dialog.
+      if (document.querySelector('[data-slot="dropdown-menu-content"][data-open], [role="dialog"][data-open]')) return false;
+      return editor.current?.getEditorRef()?.getActiveView()?.dom ?? false;
+    }}>
       <div className="flex shrink-0 items-center gap-1" aria-label="Document controls">
         {props.paneHistory && <WordHistory {...props} />}
-        <div className="word-header-zoom flex items-center gap-1 mr-3">
-          <ToolButton label="Zoom out" hint={formatKeys("Mod--")} disabled={zoom <= 25} onClick={() => onZoom(Math.max(.25, zoom / 100 - .1))}><ZoomOut /></ToolButton>
-          <span className="min-w-8 text-center text-[11px] tabular-nums text-muted-foreground" aria-label="Zoom level">{zoom}%</span>
-          <ToolButton label="Zoom in" hint={formatKeys("Mod-=")} disabled={zoom >= 300} onClick={() => onZoom(Math.min(3, zoom / 100 + .1))}><ZoomIn /></ToolButton>
-        </div>
         <Menu
           label={mode === "editing" ? "Editing" : mode === "suggesting" ? "Suggesting" : "Viewing"}
           disabled={disabled}
@@ -88,22 +100,16 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
         >
           <MessageSquare />
         </ToolButton>
-        {props.beside}
+        {showZoomMenu && <Menu label="Zoom" icon={<Scaling className="size-4" />} chevron={false}>
+          {zoomItems}
+        </Menu>}
         <Menu label="More" icon={<MoreHorizontal className="size-4" />} chevron={false}>
           {item("Find", Search, () => editor.current?.openFind(), undefined, wordKeys.find)}
           <MenuItem label="Find and replace" icon={Replace} action={() => editor.current?.openReplace()} disabled={disabled || mode === "viewing"} hint={wordKeys.replace} />
-          {item("Outline", ListTree, () => setOutline(!outline), outline)}
-          {item("Ruler", Ruler, () => setRuler(!ruler), ruler)}
           <DropdownMenuSeparator />
-          <div className="word-menu-zoom items-center gap-1 px-1.5 py-1">
-            <Search aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="mr-auto text-sm">Zoom</span>
-            <ToolButton label="Zoom out" hint={formatKeys("Mod--")} disabled={zoom <= 25} onClick={() => onZoom(Math.max(.25, zoom / 100 - .1))}><ZoomOut /></ToolButton>
-            <span className="min-w-10 text-center text-xs tabular-nums">{zoom}%</span>
-            <ToolButton label="Zoom in" hint={formatKeys("Mod-=")} disabled={zoom >= 300} onClick={() => onZoom(Math.min(3, zoom / 100 + .1))}><ZoomIn /></ToolButton>
-          </div>
-          {item("Fit width", MoveHorizontal, onFitWidth, fitWidth)}
-          {item("Actual size", Scan, () => onZoom(1), !fitWidth && zoom === 100)}
+          {item("Outline", ListTree, () => setOutline(!outline), outline)}
+          {mode !== "viewing" && item("Ruler", Ruler, () => setRuler(!ruler), ruler)}
+          {!showZoomMenu && <><DropdownMenuSeparator />{zoomItems}</>}
           <DropdownMenuSeparator />
           {item("Word count", TextCursorInput, () => {
             const state = editor.current?.getEditor()?.getState();
@@ -116,13 +122,14 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
             });
           })}
           <DropdownMenuSeparator />
-          {item("Download .docx", Download, () => {
+          {item(canRevealDocument() ? revealDocumentLabel : "Download .docx", canRevealDocument() ? FolderOpen : Download, () => {
             void onDownload().catch((error) =>
-              toast.error(error instanceof Error ? error.message : "Could not download document"),
+              toast.error(error instanceof Error ? error.message : "Could not open the document's file"),
             );
           })}
           {item("Print / Save as PDF", Printer, onPrint)}
         </Menu>
+        {props.beside}
         {count && (
           <Dialog
             open
@@ -150,6 +157,12 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
   );
 }
 
+
+export function WordZoom({ zoom, onZoom, inMenu }: Pick<WordControlsProps, "zoom" | "onZoom"> & { inMenu?: boolean }) {
+  return <DocumentZoom inMenu={inMenu} percent={zoom} canDecrease={zoom > ZOOM_MIN * 100} canIncrease={zoom < ZOOM_MAX * 100}
+    outHint={formatKeys("Mod-−")} inHint={formatKeys("Mod-=")}
+    decrease={() => onZoom(stepZoom(zoom, -1))} increase={() => onZoom(stepZoom(zoom, 1))} />;
+}
 
 export function WordHistory(props: WordControlsProps) {
   const readonly = props.disabled || props.mode === "viewing";

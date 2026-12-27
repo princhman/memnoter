@@ -1,6 +1,8 @@
+import { readPdfSearchText } from "@/lib/pdf-page-requests";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { ChevronDown, ChevronUp, Search } from "lucide-react";
+import { FindMatchButtons, FindMatchCount, findInputClass } from "./find-bar-view";
+import { Search } from "lucide-react";
 import { ToolButton } from "./ui/tool-button";
 import { FIND_EVENT } from "@/lib/app-events";
 import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
@@ -11,26 +13,24 @@ export function usePdfFind(pdf: PDFDocumentProxy | null, root: RefObject<HTMLDiv
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [texts, setTexts] = useState<string[]>([]);
-  const [failure, setFailure] = useState("");
+  const [failed, setFailed] = useState(0);
+  const [attempt, setAttempt] = useState(0);
   const [current, setCurrent] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const cache = useRef<{ pdf: PDFDocumentProxy; texts: string[] } | null>(null);
-  useEffect(() => { setOpen(false); setQuery(""); setTexts([]); cache.current = null; }, [pdf]);
+  useEffect(() => { setOpen(false); setQuery(""); setTexts([]); setFailed(0); setCurrent(0); cache.current = null; }, [pdf]);
   useEffect(() => {
     if (!pdf || !open || cache.current?.pdf === pdf) return;
     let cancelled = false;
-    setFailure("");
-    void (async () => {
-      const result: string[] = [];
-      for (let page = 1; page <= pdf.numPages; page++) {
-        if (cancelled) return;
-        const content = await (await pdf.getPage(page)).getTextContent();
-        result.push(content.items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join(""));
-      }
-      if (!cancelled) { cache.current = { pdf, texts: result }; setTexts(result); }
-    })().catch(error => { if (!cancelled) setFailure(String(error)); });
+    setFailed(0);
+    void readPdfSearchText(pdf, () => cancelled).then(result => {
+      if (!result || cancelled) return;
+      if (!result.failed) cache.current = { pdf, texts: result.texts };
+      setTexts(result.texts);
+      setFailed(result.failed);
+    });
     return () => { cancelled = true; };
-  }, [pdf, open]);
+  }, [pdf, open, attempt]);
   const matches = useMemo(() => {
     if (!open || !query) return [];
     const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"), "gi");
@@ -66,14 +66,19 @@ export function usePdfFind(pdf: PDFDocumentProxy | null, root: RefObject<HTMLDiv
     window.addEventListener(FIND_EVENT, nativeFind, true);
     return () => { window.removeEventListener("keydown", handle, true); window.removeEventListener(FIND_EVENT, nativeFind, true); };
   });
-  const button = <ToolButton label="Find in PDF" hint={formatKeys(action("find.open").keys)} pressed={open} onClick={() => open ? close() : show()}><Search /></ToolButton>;
-  const bar = open && <div role="search" aria-label="Find in PDF" className="flex shrink-0 items-center gap-1 bg-background p-1">
-    <input ref={input} aria-label="Find in PDF" placeholder="Find" className="h-7 min-w-0 flex-1 rounded-md bg-muted px-2 text-sm outline-none placeholder:text-muted-foreground" spellCheck={false} autoCapitalize="off" autoCorrect="off" value={query} onChange={event => { setQuery(event.target.value); setCurrent(0); }} onKeyDown={event => {
+  const button = <ToolButton label="Find in PDF" hint={formatKeys(action("find.open").keys)} pressed={open} disabled={!pdf && !open} onClick={() => open ? close() : show()}><Search /></ToolButton>;
+  const bar = open && <div role="search" aria-label="Find in PDF" className="flex shrink-0 flex-wrap items-center gap-1 bg-background p-1">
+    <input ref={input} aria-label="Find in PDF" placeholder="Find" className={`${findInputClass} min-w-16`} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={query} onChange={event => { setQuery(event.target.value); setCurrent(0); }} onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       if (["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); step(event.key === "ArrowUp" || event.shiftKey ? -1 : 1); }
     }} />
-    <span role="status" className="shrink-0 text-xs text-muted-foreground tabular-nums">{failure ? "Search failed" : query && cache.current?.pdf !== pdf ? "Searching…" : `${selected ? current + 1 : 0} / ${matches.length}`}</span>
-    <ToolButton label="Previous PDF match" hint={formatKeys(action("find.previous").keys)} size="icon-xs" disabled={!matches.length} onClick={() => step(-1)}><ChevronUp /></ToolButton>
-    <ToolButton label="Next PDF match" hint={formatKeys(action("find.next").keys)} size="icon-xs" disabled={!matches.length} onClick={() => step(1)}><ChevronDown /></ToolButton>
+    <FindMatchCount query={query} current={selected ? current + 1 : 0} total={matches.length} searching={!failed && cache.current?.pdf !== pdf} />
+    <div className="ml-auto flex items-center gap-1 pointer-coarse:[&_button]:size-11">
+      <FindMatchButtons pdf hasResults={!!matches.length} goToPrevious={() => step(-1)} goToNext={() => step(1)} />
+    </div>
+    {failed > 0 && <button type="button" className="basis-full text-left text-xs text-destructive underline" onClick={() => { setCurrent(0); setAttempt(value => value + 1); }}>
+      {failed} {failed === 1 ? "page" : "pages"} skipped. Retry
+    </button>}
   </div>;
   return { button, bar, matches, selected, toggle: () => open ? close() : show() };
 }
@@ -102,5 +107,5 @@ export function PdfFindHighlights({ layer, matches, selected, ready }: { layer: 
     }));
   }, [layer, matches, selected, ready]);
   useLayoutEffect(() => { active.current?.scrollIntoView({ block: "center", inline: "nearest" }); }, [rects]);
-  return <div className="pointer-events-none absolute inset-0">{rects.map((rect, index) => <div key={index} ref={rect.current ? active : undefined} data-pdf-find-match={rect.current ? "current" : "match"} className={rect.current ? "absolute rounded-sm bg-primary/50 outline outline-2 outline-primary" : "absolute rounded-sm bg-primary/25"} style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }} />)}</div>;
+  return <div className="pointer-events-none absolute inset-0 mix-blend-multiply">{rects.map((rect, index) => <div key={index} ref={rect.current ? active : undefined} data-pdf-find-match={rect.current ? "current" : "match"} className={rect.current ? "absolute rounded-sm bg-[#ff9933]/65" : "absolute rounded-sm bg-[#ffdf4d]/55"} style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }} />)}</div>;
 }

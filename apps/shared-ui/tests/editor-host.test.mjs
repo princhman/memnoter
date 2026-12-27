@@ -1,4 +1,4 @@
-import { browserHarness } from "./support/browser.mjs";
+import { browserHarness, installTestBridge, waitForEditorSelection } from "./support/browser.mjs";
 import { execFileSync } from "node:child_process";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -8,6 +8,34 @@ const { createServer, webkit } = browserHarness(import.meta.url);
 
 test('checked-in Swift bridge matches the web protocol', () => {
   execFileSync(process.execPath, [new URL('../../../scripts/generate-bridge-protocol.mjs', import.meta.url).pathname, '--check']);
+});
+
+test('Files transfers text and image quotes without overwriting an unfinished note draft', async () => {
+  const { exportPdfDraft, importPdfDraft } = await import('../src/editor-host/pdf-draft.ts');
+  const { pdfQuoteStore } = await import('../src/lib/pending-pdf-quote.ts');
+  const store = pdfQuoteStore('math');
+  const source = { documentId: 'book', name: 'Book', page: 2 };
+  for (const content of [
+    { kind: 'image', file: new File([new Uint8Array([0, 128, 255])], 'Book.png', { type: 'image/png' }), source },
+    { kind: 'text', parts: [{ text: 'Theorem', source }] },
+  ]) {
+    const draft = { id: 'draft', status: 'draft', moduleId: 'math', ...content };
+    store.setState(() => draft);
+    const payload = await exportPdfDraft('math');
+    assert.throws(() => importPdfDraft('other', payload), /destination/);
+    store.setState(() => ({ ...draft, id: 'previous' }));
+    importPdfDraft('math', payload);
+    assert.equal(store.state.id, 'previous');
+    store.setState(() => null);
+    await Promise.resolve();
+    assert.equal(store.state.id, 'draft');
+    if (content.kind === 'image') {
+      assert.equal(store.state.file.name, 'Book.png');
+      assert.deepEqual(await store.state.file.arrayBuffer(), await content.file.arrayBuffer());
+      assert.deepEqual(store.state.source, source);
+    } else assert.deepEqual(store.state, draft);
+    store.setState(() => null);
+  }
 });
 
 test('native entry installs its API and ready signal before initialization returns', async () => {
@@ -82,6 +110,7 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
             state: args.moduleId === 'one' ? saved : args.moduleId === 'newer' ? newer : [], updates: [], files: [],
           };
           if (command === 'add_update') value = { id: window.messages.length, bytes: args.bytes };
+          if (command === 'set_card_state') value = [{}];
           if (['sync_cards', 'card_schedules', 'unindexed_card_modules', 'unindexed_modules', 'list_documents'].includes(command)) value = [];
           window.__memnoterBridge.resolve(id, value);
         });
@@ -134,6 +163,13 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
 
     assert.equal(await page.evaluate(() => window.memnoterEditor.navigateSidebar('one', { kind: 'add' })), 'applied');
     await page.evaluate(() => window.memnoterEditor.setBottomInset(380));
+    await page.evaluate(async () => {
+      const { editFromCardDot } = await import('/src/lib/card-dot-actions.ts');
+      await editFromCardDot(['test-card'], [{ field: 'flag', value: 1 }]);
+    });
+    const toaster = page.locator('[data-sonner-toaster][data-x-position="right"][data-y-position="bottom"]');
+    await toaster.getByText('Flagged red', { exact: true }).waitFor();
+    assert.equal(await toaster.evaluate(node => getComputedStyle(node).bottom), '396px');
     const newSection = await latest();
     assert.equal(newSection.sections.find(section => section.key === newSection.focusedKey)?.title, 'Untitled section');
     assert.equal(newSection.sections.length, 5);
@@ -171,6 +207,97 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
     await page.evaluate(() => window.memnoterEditor.open('newer'));
     assert.equal(await page.evaluate(() => window.memnoterEditor.navigateSidebar('newer', { kind: 'add' })), 'read-only');
     assert.match((await latest()).error, /newer version/);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
+test('native sidebar reorders sections with their content in open and closed notes', async () => {
+  const state = (prefix, ids) => {
+    const doc = new Y.Doc();
+    const block = (type, text, attrs = {}) => {
+      const element = new Y.XmlElement(type);
+      for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+      const content = new Y.XmlText();
+      content.insert(0, text);
+      element.insert(0, [content]);
+      return element;
+    };
+    doc.getXmlFragment('default').insert(0, [
+      block('paragraph', `${prefix} intro`),
+      block('heading', `${prefix} first`, { level: 1, 'data-toc-id': ids[0] }),
+      block('paragraph', `${prefix} first body`),
+      block('heading', `${prefix} second`, { level: 1, 'data-toc-id': ids[1] }),
+      block('paragraph', `${prefix} second body`),
+      block('heading', `${prefix} subsection`, { level: 2 }),
+      block('paragraph', `${prefix} subsection body`),
+    ]);
+    const bytes = Array.from(Y.encodeStateAsUpdate(doc));
+    doc.destroy();
+    return bytes;
+  };
+  const states = { open: state('Open', ['first', 'second']), closed: state('Closed', ['duplicate', 'duplicate']) };
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+    await page.addInitScript(states => {
+      window.messages = [];
+      const updates = { open: [], closed: [] };
+      window.installTestBridge({ native(message) {
+        window.messages.push(message);
+        if (message.kind !== 'call') return;
+        const { id, command, args } = message;
+        let value = null;
+        if (command === 'modules') value = Object.keys(states).map(id => ({ id, heading_numbering: true }));
+        if (command === 'get_content') value = { state: states[args.moduleId], updates: updates[args.moduleId], files: [] };
+        if (command === 'add_update') {
+          value = { id: window.messages.length, bytes: args.bytes };
+          updates[args.moduleId].push(value);
+        }
+        if (['sync_cards', 'card_schedules', 'unindexed_card_modules', 'unindexed_modules', 'list_documents'].includes(command)) value = [];
+        queueMicrotask(() => window.__memnoterBridge.resolve(id, value));
+      } });
+    }, states);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.messages.some(message => message.event === 'ready'));
+    await page.evaluate(async () => {
+      window.memnoterEditor.setSidebarSectionsTracking(true);
+      await window.memnoterEditor.open('open');
+    });
+    const live = () => page.evaluate(() => window.messages.findLast(message => message.event === 'sidebarSections').payload);
+    const saved = id => page.evaluate(id => window.memnoterEditor.readSidebarSections(id), id);
+    const move = (moduleId, [anchor, heading]) => page.evaluate(move => window.memnoterEditor.reorderSidebarSection(move),
+      { moduleId, headingId: heading.key, anchorId: anchor.key, edge: 'before' });
+    const entries = snapshot => snapshot.sections.map(({ title, number }) => [title, number]);
+    const blocks = () => page.locator('.tiptap > :is(h1, h2, p)').allTextContents();
+    const expected = prefix => [`${prefix} intro`, `1\u00a0${prefix} second`, `${prefix} second body`,
+      `1.1\u00a0${prefix} subsection`, `${prefix} subsection body`, `2\u00a0${prefix} first`, `${prefix} first body`];
+    const reordered = prefix => [[`${prefix} second`, '1'], [`${prefix} first`, '2']];
+
+    const open = await live();
+    assert.deepEqual(entries(open), [['Open first', '1'], ['Open second', '2']]);
+    await move('open', open.sections);
+    assert.deepEqual(await blocks(), expected('Open'));
+    assert.deepEqual(entries(await live()), reordered('Open'));
+    assert.deepEqual(entries(await saved('open')), reordered('Open'));
+
+    const closed = await saved('closed');
+    assert.deepEqual(entries(closed), [['Closed first', '1'], ['Closed second', '2']]);
+    assert.ok(closed.sections.every(section => section.target.kind === 'legacy-heading'));
+    await move('closed', closed.sections);
+    assert.equal(await page.evaluate(() => window.messages.filter(message =>
+      message.command === 'add_update' && message.args.moduleId === 'closed').length), 1);
+    assert.deepEqual(entries(await saved('closed')), reordered('Closed'));
+    assert.deepEqual(await blocks(), expected('Open'));
+    assert.equal((await live()).moduleId, 'open');
+
+    await page.evaluate(() => window.memnoterEditor.open('closed'));
+    assert.deepEqual(await blocks(), expected('Closed'));
+    assert.deepEqual(entries(await live()), reordered('Closed'));
   } finally {
     await browser?.close();
     await server.close();
@@ -345,8 +472,8 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
         } else if (scenario === 'quote') {
           await scrollPage.emulateMedia({ reducedMotion: 'no-preference' });
           await scrollPage.evaluate(async moduleId => {
-            const { pendingPdfQuote } = await import('/src/lib/pending-pdf-quote.ts');
-            pendingPdfQuote.setState(() => ({ id: 'scroll-quote', moduleId, kind: 'text', status: 'draft',
+            const { pdfQuoteStore } = await import('/src/lib/pending-pdf-quote.ts');
+            pdfQuoteStore(moduleId).setState(() => ({ id: 'scroll-quote', moduleId, kind: 'text', status: 'draft',
               parts: [{ text: 'Inserted quote at the very end of the long note. '.repeat(5),
                 source: { documentId: 'source-pdf', name: 'Source.pdf', page: 1, region: { x: 0, y: 0, width: 1, height: 1 } } }] }));
           }, moduleId);
@@ -548,7 +675,7 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
       } finally { await tapPage.close(); }
     });
     // A blurred editor can retain a completely different model caret. Start
-    // at the actual scroll limit and use taps before native reports occlusion.
+    // with the last line near the bottom and tap before native reports occlusion.
     for (const [device, width, height, keyboard] of [['iPhone 11', 414, 896, 336], ['iPad', 820, 1180, 400]]) {
       for (const scenario of ['last caret', 'bar-only line', 'below end', 'late opening', 'visible line']) {
         await t.test(`${device}: hidden keyboard tap ${scenario} reveals once with trailing room`, async () => {
@@ -566,7 +693,8 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
               document.activeElement.blur();
               window.memnoterEditor.setBottomInset(0);
               const container = document.querySelector('.app-scroll-container');
-              container.scrollTop = container.scrollHeight;
+              const end = document.querySelector('.tiptap').getBoundingClientRect().bottom;
+              container.scrollTop += end - container.getBoundingClientRect().bottom + 24;
             });
             await tapPage.waitForTimeout(100);
             const target = await tapPage.evaluate(({ scenario, height, keyboard }) => {
@@ -592,7 +720,8 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
               return { x, y, hitText: hit.startContainer.textContent,
                 before: container.scrollTop, max: container.scrollHeight - container.clientHeight };
             }, { scenario, height, keyboard });
-            assert.ok(Math.abs(target.before - target.max) <= 1, 'reader starts at max scroll');
+            const trailing = target.max - target.before + 24;
+            assert.ok(Math.abs(trailing - (height - 16) * 0.8) < 6, `last line has Mac scroll range: ${trailing}`);
             if (scenario === 'last word') await tapPage.mouse.dblclick(target.x, target.y);
             else await tapPage.touchscreen.tap(target.x, target.y);
             const placed = await tapPage.evaluate(() => ({ text: getSelection().focusNode.textContent, offset: getSelection().focusOffset }));
@@ -644,13 +773,37 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
             if (scenario === 'below end') assert.equal(result.end, result.node.length, 'blank area places caret at note end');
             assert.ok(result.bottom <= result.limit + 1, `caret is covered: ${JSON.stringify(result)}`);
             if (scenario !== 'visible line') assert.ok(result.bottom >= result.limit - 2, `reveal must be minimal: ${JSON.stringify(result)}`);
-            assert.ok(result.max > target.max, 'occlusion must grow trailing scroll range');
+            const growth = result.max - target.max;
+            assert.ok(Math.abs(growth - steps.at(-1) * 0.2) < 3, `keyboard leaves 80% of visible height below the note: ${growth}`);
             assert.ok(result.movements.length <= (scenario === 'visible line' ? 1 : 2), `one tap must move at most once: ${JSON.stringify(result)}`);
             assert.ok(result.movements.every((v, i, values) => i === 0 || v >= values[i - 1]), 'no reverse correction');
           } finally { await tapPage.close(); }
         });
       }
     }
+    await t.test('Todo capture reads the selected text and heading without moving the caret or scroll', async () => {
+      const capture = await context.newPage();
+      await capture.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+      await capture.waitForFunction(() => window.messages.some(m => m.event === 'ready'));
+      await capture.evaluate(() => window.memnoterEditor.open('one'));
+      const result = await capture.evaluate(() => {
+        const node = document.querySelector('.tiptap');
+        const editor = node.editor;
+        editor.commands.setContent('<h1>Induction</h1><p>Read examples together</p>');
+        const start = editor.state.doc.firstChild.nodeSize + 1;
+        editor.commands.setTextSelection({ from: start, to: start + 'Read examples'.length });
+        const scroll = node.closest('.app-scroll-container');
+        const before = [editor.state.selection.toJSON(), editor.getJSON(), scroll?.scrollTop];
+        const todo = window.memnoterEditor.readTodoCapture('one', 'Logic');
+        const after = [editor.state.selection.toJSON(), editor.getJSON(), scroll?.scrollTop];
+        return { before, todo, after };
+      });
+      assert.equal(result.todo.title, 'Read examples');
+      assert.equal(result.todo.source?.label, 'Logic / Induction');
+      assert.ok(result.todo.source?.heading_id);
+      assert.deepEqual(result.after, result.before);
+      await capture.close();
+    });
     await t.test('numbering in the note and native outline follows module preferences and the whole document', async () => {
       const numbered = await context.newPage();
       await numbered.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
@@ -684,6 +837,51 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
         assert.equal((await outline()).at(-1).number, enabled ? '2' : null);
       }
       await numbered.close();
+    });
+    await t.test('native Contents jumps to a foldable block and reveals its heading', async () => {
+      const page = await context.newPage();
+      try {
+        await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+        await page.waitForFunction(() => window.messages.some(m => m.event === 'ready'));
+        await page.evaluate(() => window.memnoterEditor.open('outline-blocks'));
+        await page.locator('.tiptap').evaluate(node => {
+          const text = text => [{ type: 'text', text }];
+          const heading = title => ({ type: 'heading', attrs: { level: 1, 'data-toc-id': title }, content: text(title) });
+          const block = (title, nested) => ({ type: 'details', content: [
+            { type: 'detailsSummary', content: text(title) },
+            { type: 'detailsContent', content: [{ type: 'paragraph' }, ...(nested ? [nested] : [])] },
+          ] });
+          node.editor.commands.setContent({ type: 'doc', content: [
+            block('Before headings'), heading('First'),
+            ...Array.from({ length: 30 }, () => ({ type: 'paragraph', content: text('Before target') })),
+            block('Target', block('Nested block')),
+            heading('Second'), block('Other block'),
+          ] });
+        });
+        const outline = () => page.evaluate(() => window.messages.findLast(m => m.event === 'outline').payload.allHeadings);
+        await page.waitForFunction(() => window.messages.findLast(m => m.event === 'outline')?.payload.allHeadings[1]?.blocks);
+        const headings = await outline();
+        assert.deepEqual(headings.map(h => h.blocks.map(block => block.text)), [['Target'], ['Other block']]);
+        const exec = (command, args) => page.evaluate(({ command, args }) => window.memnoterEditor.exec(command, args), { command, args });
+        const [first, second] = headings;
+        await exec('fold', { id: first.id });
+        await exec('fold', { id: second.id });
+        await exec('focusSection', { id: second.id });
+        assert.equal(await exec('scrollToOutlineBlock', { headingId: first.id, ...first.blocks[0] }), true);
+        const result = await page.locator('.tiptap').evaluate(node => ({
+          caret: node.editor.state.selection.$from.parent.textContent,
+          focus: window.messages.findLast(m => m.event === 'state').payload.focusedSectionId,
+        }));
+        assert.deepEqual(result, { caret: 'Target', focus: null });
+        assert.deepEqual((await outline()).map(h => h.folded), [false, true]);
+        await page.waitForFunction(() => {
+          const summary = [...document.querySelectorAll('.foldable-block summary')].find(node => node.textContent === 'Target');
+          const container = document.querySelector('.app-scroll-container');
+          if (!summary || !container) return false;
+          const top = container.getBoundingClientRect().top + container.clientTop + Number(container.dataset.topInset ?? 0);
+          return Math.abs(summary.closest('.foldable-block').getBoundingClientRect().top - top) < 2;
+        });
+      } finally { await page.close(); }
     });
     await t.test('read-only Contents navigation works during an exclusive write while mutations stay blocked', async () => {
       const readOnly = await context.newPage();
@@ -766,11 +964,14 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
     assert.deepEqual(await page.evaluate(async () => {
       const { appStore } = await import('/src/lib/store.ts');
       const initial = appStore.state.skipCardsCreatedToday;
+      window.__memnoterBridge.emit('editorPreferences', { learnAhead: true, autoCorrectPastedImages: true });
+      const prefs = [appStore.state.learnAhead, appStore.state.autoCorrectPastedImages];
+      window.__memnoterBridge.emit('editorPreferences', { learnAhead: false, autoCorrectPastedImages: false });
       window.__memnoterBridge.emit('skip-cards-created-today', true);
       const enabled = appStore.state.skipCardsCreatedToday;
       window.__memnoterBridge.emit('skip-cards-created-today', false);
-      return [initial, enabled, appStore.state.skipCardsCreatedToday];
-    }), [false, true, false], 'only the native event controls the review preference');
+      return [initial, enabled, appStore.state.skipCardsCreatedToday, ...prefs, appStore.state.learnAhead, appStore.state.autoCorrectPastedImages];
+    }), [false, true, false, true, true, false, false], 'native settings control review and pasted images');
     await page.evaluate(() => window.memnoterEditor.open('one'));
     await page.locator('.tiptap[contenteditable=true]').waitFor();
     assert.equal(await page.locator('header, aside, nav').count(), 0);
@@ -972,6 +1173,13 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
     assert.equal(result.unknown, false);
     // Exercise the public WK bridge against the real shared schema/commands.
     const state = () => page.evaluate(() => window.messages.filter(m => m.event === 'state').at(-1).payload);
+    // A hardware keyboard can leave a collapsed caret with no keyboard frame.
+    // The native formatting row needs a signal on focus and on dismissal.
+    await page.locator('.tiptap').click();
+    await page.waitForFunction(() => window.messages.findLast(m => m.event === 'state').payload.hasFocus === true);
+    assert.equal((await state()).hasSelection, false);
+    await page.locator('.tiptap').evaluate(element => element.blur());
+    await page.waitForFunction(() => window.messages.findLast(m => m.event === 'state').payload.hasFocus === false);
     await page.evaluate(() => window.memnoterEditor.focus());
     await page.waitForFunction(() => document.activeElement === document.querySelector('.tiptap'));
     for (let level = 1; level <= 6; level++) {
@@ -1088,6 +1296,80 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
   }
 });
 
+test('the native card flag palette fits above the bottom inset without moving the note', async () => {
+  const root = new URL('../', import.meta.url).pathname;
+  const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen(); browser = await webkit.launch();
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1024, height: 768 }]) {
+      const page = await browser.newPage({ hasTouch: true, viewport });
+      try {
+        await page.addInitScript(() => {
+          window.cardEdits = [];
+          window.installTestBridge({ native(message) {
+            if (message.kind !== 'call') return;
+            const { id, command, args } = message;
+            let result = [];
+            if (command === 'modules') result = [{ id: 'flags', name: 'Card flags' }];
+            if (command === 'get_content') result = { state: [], updates: [], files: [] };
+            if (command === 'add_update') result = { id: 1, bytes: args.bytes };
+            if (command === 'card_schedules') result = [{ id: 'palette-card', state: 0, dueAt: 0, createdAt: 0, lastReviewAt: null }];
+            if (command === 'set_card_state') window.cardEdits.push(args);
+            queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+          } });
+        });
+        await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+        await page.waitForFunction(() => window.memnoterEditor);
+        await page.evaluate(async () => {
+          await window.memnoterEditor.open('flags');
+          const { flushCardSyncs } = await import('/src/lib/card-sync.ts');
+          const { editFromCardDot } = await import('/src/lib/card-dot-actions.ts');
+          const editor = document.querySelector('.tiptap').editor;
+          editor.commands.setContent('<p>Filler</p>'.repeat(12) + '<p data-card-id="palette-card">Capital of France :: Paris</p>');
+          await flushCardSyncs();
+          editor.commands.setCardSchedules([{ id: 'palette-card', state: 0, dueAt: 0, createdAt: 0, lastReviewAt: null }], Date.now(), editFromCardDot);
+        });
+        const dot = page.locator('.card-info');
+        const popup = page.locator('.card-info-popup');
+        await dot.tap();
+        const closedHeight = await popup.evaluate(node => node.getBoundingClientRect().height);
+        await dot.tap();
+        await dot.evaluate((node, height) => {
+          const bottom = Math.ceil(node.getBoundingClientRect().bottom + height + 18);
+          window.memnoterEditor.setBottomInset(window.innerHeight - bottom);
+        }, closedHeight);
+        const geometry = () => page.evaluate(() => ({
+          dot: document.querySelector('.card-info').getBoundingClientRect().toJSON(),
+          text: document.querySelector('.card-block').getBoundingClientRect().toJSON(),
+          scroll: document.querySelector('.app-scroll-container').scrollTop,
+        }));
+        const original = await geometry();
+        await dot.tap();
+        assert.ok(await popup.evaluate(node => node.getBoundingClientRect().top > node.parentElement.getBoundingClientRect().bottom));
+        const flag = page.getByRole('button', { name: 'Flag', exact: true });
+        await flag.tap();
+        const fits = () => page.waitForFunction(() => {
+          const container = document.querySelector('.app-scroll-container');
+          const bottom = container.getBoundingClientRect().bottom - Number(container.dataset.bottomInset);
+          const popup = document.querySelector('.card-info-popup')?.getBoundingClientRect();
+          return popup?.height > 0 && popup.bottom <= bottom - 8;
+        }, undefined, { timeout: 2000 });
+        await fits();
+        assert.deepEqual(await geometry(), original);
+        await flag.tap();
+        await fits();
+        await flag.tap();
+        await fits();
+        await page.getByRole('button', { name: 'Purple flag', exact: true }).tap();
+        assert.deepEqual(await page.evaluate(() => window.cardEdits.map(args => args.edits)), [[{ field: 'flag', value: 7 }]]);
+      } finally { await page.close(); }
+    }
+  } finally {
+    await browser?.close(); await server.close();
+  }
+});
+
 test('native group card commands publish menu eligibility, preserve content and restore the text responder', { timeout: 60000 }, async () => {
   const root = new URL('../', import.meta.url).pathname;
   const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });
@@ -1160,6 +1442,27 @@ test('native group card commands publish menu eligibility, preserve content and 
           assert.equal(await exec('undo'), true);
           assert.equal((await snapshot()).cards[0].id, identity);
         }
+        // Writing a card: Enter after the question goes to its answer, and the marker stays.
+        for (const [kind, keys] of [['Block', ['Answer']], ['List', ['First', 'Enter', 'Second', 'Enter', 'Enter', 'After']]]) {
+          await page.evaluate(() => {
+            const e = document.querySelector('.tiptap').editor;
+            e.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+            e.commands.setTextSelection(1);
+          });
+          assert.equal(await exec(`insert${kind}Card`), true);
+          await page.waitForFunction(() => document.activeElement === document.querySelector('.tiptap'));
+          await page.keyboard.type('Question');
+          await page.keyboard.press('Enter');
+          for (const key of keys) {
+            if (key === 'Enter') await page.keyboard.press(key);
+            else await page.keyboard.type(key);
+          }
+          const written = await snapshot();
+          assert.equal(written.cards.length, 1, `${kind} card survives writing its answer: ${written.text}`);
+          assert.equal(written.cards[0].kind, kind === 'List' ? 'list' : 'basic');
+          assert.equal(written.text, kind === 'List' ? 'Question ::listFirstSecond::endAfter' : 'Question ::blockAnswer::end');
+          assert.equal(written.focused, true);
+        }
         await page.evaluate(() => {
           const e = document.querySelector('.tiptap').editor;
           e.setEditable(false); e.view.dispatch(e.state.tr);
@@ -1169,5 +1472,324 @@ test('native group card commands publish menu eligibility, preserve content and 
         assert.equal(await page.evaluate(() => window.memnoterEditor.exec('insertListCard')), false);
       } finally { await page.close(); }
     }
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('native Files opens a module Word document and a standalone presentation in the editors', async () => {
+  const { readFileSync } = await import('node:fs');
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" });
+    const files = ['docx', 'pptx'].map(kind => {
+      const bytes = readFileSync(new URL('../src/assets/blank.' + kind, import.meta.url));
+      return { id: kind, kind, moduleId: kind === 'docx' ? 'math' : '', moduleName: kind === 'docx' ? 'Math' : '',
+        name: 'Example.' + kind, size: bytes.length, available: true, createdAt: 1, pageCount: null,
+        contentId: kind, base64: bytes.toString('base64') };
+    });
+    await page.addInitScript(files => {
+      window.installTestBridge({ native(message) {
+        if (message.kind !== 'call') return;
+        const { command, args, id } = message;
+        let result = null;
+        if (command === 'modules') result = [{ id: 'math', name: 'Math' }];
+        if (command === 'get_content') result = { state: [], updates: [], files: [] };
+        if (command === 'list_documents') result = files.filter(file => !args?.moduleId || file.moduleId === args.moduleId);
+        if (command === 'read_document_content') result = files.find(file => file.id === args.id);
+        if (['unindexed_modules', 'unindexed_card_modules', 'card_schedules', 'sync_cards'].includes(command)) result = [];
+        queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+      } });
+    }, files);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.memnoterEditor);
+    await page.evaluate(async () => {
+      document.documentElement.classList.add('native-phone');
+      const api = window.memnoterEditor;
+      await api.open('math');
+      await api.openDocument('docx');
+    });
+    await page.locator('.word-editor .layout-page').first().waitFor();
+    const row = page.getByRole('toolbar', { name: 'Document formatting' });
+    const editing = row.getByRole('button', { name: 'Editing', exact: true });
+    const bold = row.getByRole('button', { name: 'Bold', exact: true });
+    await editing.waitFor();
+    const paragraph = page.locator('.word-editor .layout-page .layout-paragraph').first();
+    await paragraph.tap({ position: { x: 10, y: 8 } });
+    const dismiss = page.getByRole('button', { name: 'Hide keyboard' });
+    await dismiss.waitFor({ timeout: 5000 });
+    await bold.scrollIntoViewIfNeeded();
+    assert.ok(await row.evaluate(element => element.scrollLeft > 0), 'formatting scrolls into reach on the phone');
+    assert.equal((await editing.boundingBox()).y, (await bold.boundingBox()).y);
+    await dismiss.tap();
+    await dismiss.waitFor({ state: 'hidden', timeout: 3000 });
+    assert.equal(await page.evaluate(() => document.activeElement.isContentEditable), false);
+    await editing.tap();
+    await page.getByRole('menuitem', { name: 'Viewing' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1376, height: 1032 });
+    await page.locator('.native-editor-workspace[data-wide="true"] .native-pdf-cover .word-editor').waitFor();
+    await page.evaluate(() => window.memnoterEditor.openDocument('pptx'));
+    await page.locator('.presentation-body:not([inert]) .presentation-canvas').waitFor();
+    await assert.rejects(page.evaluate(() => window.memnoterEditor.openDocument('missing')), /Document not found/);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
+test('iPad divider resizes a PDF beside a note and remembers the split through rotation and reopening', async () => {
+  const { chromium } = await import('playwright');
+  const { pdfBytes } = await import('./browser/pdf-region-selection-pdf.mjs');
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  try {
+    await server.listen();
+    for (const engine of [webkit, chromium]) {
+      const browser = await engine.launch();
+      try {
+        const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true, userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
+        page.setDefaultTimeout(10000);
+        await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (chunk => {
+          window.installTestBridge({ native(message) {
+            if (message.kind !== 'call') return;
+            const { command, id } = message;
+            let result = [];
+            if (command === 'modules') result = [{ id: 'math', name: 'Math' }];
+            if (command === 'get_content') result = { state: [], updates: [], files: [] };
+            if (command === 'list_documents') result = [{ id: 'book', moduleId: 'math', kind: 'pdf', name: 'Book.pdf', available: true, pageCount: 1 }];
+            if (command === 'read_pdf_chunk') result = chunk;
+            if (command === 'load_annotations') result = { state: null, revision: 0, generation: 'resize' };
+            queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+          } });
+        })(${JSON.stringify({ total: pdfBytes(1).length, data: pdfBytes(1).toString('base64'), offset: 0 })});`);
+        await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+        const open = async () => {
+          await page.waitForFunction(() => window.memnoterEditor);
+          await page.evaluate(() => window.memnoterEditor.open('math'));
+          await page.locator('[data-pdf-note="math"]').waitFor();
+          await page.evaluate(() => window.memnoterEditor.pdfCommand('openFile', 'book'));
+          await page.locator('.native-pdf-beside .pdf-page canvas').first().waitFor();
+        };
+        await open();
+        const divider = page.getByRole('separator', { name: 'Resize files panel' });
+        const pane = page.locator('.native-pdf-beside');
+        const start = (await pane.boundingBox()).width;
+        const grip = await divider.boundingBox();
+        const x = grip.x + 14, y = grip.y + grip.height / 2;
+        if (engine === chromium) {
+          const touch = await page.context().newCDPSession(page);
+          await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{x,y}] });
+          await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{x:x-220,y}] });
+          await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        } else {
+          await page.mouse.move(x,y); await page.mouse.down();
+          await page.mouse.move(x-220,y,{steps:8}); await page.mouse.up();
+        }
+        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth >= width - 1, start + 220);
+        const expanded = (await pane.boundingBox()).width;
+        await page.waitForFunction(width => {
+          const sheet = document.querySelector('.native-pdf-beside .pdf-page').getBoundingClientRect();
+          return Math.abs(sheet.width - width) < 1 && Math.abs(sheet.right - window.innerWidth) < 1;
+        }, expanded);
+        assert.ok(Math.abs(expanded - start - 220) <= 1);
+        await page.setViewportSize({ width: 820, height: 1180 });
+        await page.waitForFunction(() => document.querySelector('.native-pdf-beside')?.clientWidth === 460);
+        await page.setViewportSize({ width: 620, height: 820 });
+        await page.locator('.native-pdf-cover').waitFor();
+        assert.equal(await divider.count(), 0);
+        await page.setViewportSize({ width: 1180, height: 820 });
+        await pane.waitFor();
+        assert.equal((await pane.boundingBox()).width, expanded);
+        await page.evaluate(() => window.memnoterEditor.pdfCommand('zoomIn'));
+        await page.waitForFunction(width => document.querySelector('.pdf-page').clientWidth > width, expanded);
+        const manual = (await page.locator('.pdf-page').first().boundingBox()).width;
+        await page.reload(); await open();
+        await page.setViewportSize({ width: 1000, height: 800 });
+        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth < width, expanded);
+        assert.equal((await page.locator('.pdf-page').first().boundingBox()).width, manual);
+        await page.setViewportSize({ width: 1180, height: 820 });
+        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth === width, expanded);
+        assert.equal((await pane.boundingBox()).width, expanded);
+      } finally { await browser.close(); }
+    }
+  } finally { await server.close(); }
+});
+
+test('iPad note links open without focusing the editor and regular text still edits', async () => {
+  const note = new Y.Doc();
+  const paragraph = new Y.XmlElement('paragraph');
+  const text = new Y.XmlText();
+  text.insert(0, 'Read article', { link: { href: 'https://example.org/article' } });
+  const reference = new Y.XmlElement('mention');
+  reference.setAttribute('target', { kind: 'module', id: 'two', nodeId: null, locator: null });
+  reference.setAttribute('mentionId', 'ref1');
+  paragraph.insert(0, [text, reference]);
+  const next = new Y.XmlElement('paragraph');
+  const plain = new Y.XmlText();
+  plain.insert(0, 'Edit here');
+  next.insert(0, [plain]);
+  note.getXmlFragment('default').insert(0, [paragraph, next]);
+  const state = Array.from(Y.encodeStateAsUpdate(note));
+  note.destroy();
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ hasTouch: true, userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(`window.messages = []; (${installTestBridge.toString()})({ native(message) {
+      window.messages.push(message);
+      if (message.kind !== 'call') return;
+      const result = message.command === 'get_content' ? { state: ${JSON.stringify(state)}, updates: [], files: [] } :
+        message.command === 'modules' ? [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }] : [];
+      queueMicrotask(() => window.__memnoterBridge.resolve(message.id, result));
+    } });`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.memnoterEditor);
+    await page.evaluate(() => window.memnoterEditor.open('one'));
+    await page.locator('.tiptap a').evaluate(el => {
+      window.focusCount = 0;
+      el.closest('.tiptap').addEventListener('focus', () => window.focusCount++);
+    });
+    await page.locator('.tiptap a').tap();
+    await page.waitForFunction(() => window.messages.some(m => m.command === 'open_external_link' && m.args.href === 'https://example.org/article'));
+    await page.locator('.tiptap [data-mention]').tap();
+    await page.waitForFunction(() => window.messages.some(m => m.event === 'openModule'));
+    assert.equal(await page.evaluate(() => window.focusCount), 0);
+    await page.getByText('Edit here').tap();
+    await page.waitForFunction(() => document.activeElement.matches('.tiptap'));
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test('iPad inserts a section mention above the keyboard and sends its exact destination on tap', async () => {
+  const note = new Y.Doc();
+  const heading = new Y.XmlElement('heading');
+  heading.setAttribute('level', 1);
+  heading.setAttribute('data-toc-id', 'eigenvectors');
+  const title = new Y.XmlText();
+  title.insert(0, 'Eigenvectors');
+  heading.insert(0, [title]);
+  const intro = new Y.XmlElement('paragraph');
+  const text = new Y.XmlText();
+  text.insert(0, 'Introduction');
+  intro.insert(0, [text]);
+  note.getXmlFragment('default').insert(0, [intro, heading]);
+  const state = Array.from(Y.encodeStateAsUpdate(note));
+  note.destroy();
+  const source = new Y.Doc();
+  const paragraphs = Array.from({ length: 17 }, (_, index) => {
+    const paragraph = new Y.XmlElement('paragraph');
+    const text = new Y.XmlText();
+    text.insert(0, `Paragraph ${index + 1}`);
+    paragraph.insert(0, [text]);
+    return paragraph;
+  });
+  source.getXmlFragment('default').insert(0, [...paragraphs, new Y.XmlElement('paragraph')]);
+  const sourceState = Array.from(Y.encodeStateAsUpdate(source));
+  source.destroy();
+
+  const server = await createServer({ logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 820, height: 900 }, hasTouch: true,
+      userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(({ state, sourceState }) => {
+      window.messages = [];
+      window.installTestBridge({ native(message) {
+        window.messages.push(message);
+        if (message.kind !== 'call') return;
+        const { command, args } = message;
+        let result = [];
+        if (command === 'get_content') result = { state: args.moduleId === 'two' ? state : sourceState, updates: [], files: [] };
+        if (command === 'modules') result = [{ id: 'one', name: 'Scratch' }, { id: 'two', name: 'Linear Algebra' }];
+        if (command === 'list_documents') result = [{ id: 'guide', name: 'Study guide.pdf', moduleId: 'two', moduleName: 'Linear Algebra',
+          kind: 'pdf', available: false, size: 0, pageCount: 2, createdAt: 0, contentId: 'guide-content' }];
+        if (command === 'question_bank_enabled') result = true;
+        if (command === 'question_bank_index' && args.moduleId === 'two') result = {
+          questions: [{ id: 'proof', title: 'Prove the theorem', order: 0 }],
+          worksheets: [{ id: 'practice', title: 'Practice worksheet' }],
+        };
+        if (command === 'add_update') result = { id: window.messages.length, bytes: args.bytes };
+        queueMicrotask(() => window.__memnoterBridge.resolve(message.id, result));
+      } });
+    }, { state, sourceState });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.memnoterEditor);
+    await page.evaluate(async () => {
+      await window.memnoterEditor.open('one');
+      window.memnoterEditor.setTopInset(60);
+    });
+    await page.locator('.tiptap p').last().tap();
+    await waitForEditorSelection(page);
+    await page.keyboard.type('@');
+    await page.getByRole('option', { name: 'Linear Algebra', exact: true }).waitFor();
+    await page.getByRole('option', { name: 'Study guide', exact: true }).waitFor();
+    await page.getByRole('option', { name: /Prove the theorem/ }).waitFor();
+    await page.getByRole('option', { name: /Practice worksheet/ }).waitFor();
+    const menu = page.getByRole('listbox');
+    const keyboardTop = await page.evaluate(() => {
+      const { view, state } = document.querySelector('.tiptap').editor;
+      return Math.ceil(view.coordsAtPos(state.selection.head).bottom + 36);
+    });
+    const bottomBeforeKeyboard = await menu.evaluate(list => list.getBoundingClientRect().bottom);
+    assert.ok(bottomBeforeKeyboard > keyboardTop, `The inset at ${keyboardTop}px must overlap the original menu at ${bottomBeforeKeyboard}px`);
+    await page.evaluate(top => window.memnoterEditor.setBottomInset(window.innerHeight - top), keyboardTop);
+    await page.waitForFunction(top => {
+      const list = document.querySelector('[role="listbox"]');
+      return list?.getBoundingClientRect().bottom <= top;
+    }, keyboardTop);
+    await page.keyboard.type('eigen');
+    const option = page.getByRole('option', { name: 'Eigenvectors Linear Algebra' });
+    await option.waitFor();
+    assert.ok(await menu.evaluate((list, top) => list.getBoundingClientRect().bottom <= top, keyboardTop));
+    await option.tap();
+
+    const link = page.locator('.tiptap [data-mention]');
+    await link.waitFor();
+    assert.match(await link.textContent(), /Eigenvectors/);
+    assert.deepEqual(JSON.parse(await link.getAttribute('data-target')),
+      { kind: 'heading', id: 'two', nodeId: 'eigenvectors', locator: null });
+    await waitForEditorSelection(page);
+    await page.waitForFunction(top => {
+      const { view, state } = document.querySelector('.tiptap').editor;
+      return view.coordsAtPos(state.selection.head).bottom <= top;
+    }, keyboardTop);
+
+    await link.tap();
+    await page.waitForFunction(() => window.messages.some(message => message.event === 'openModule'));
+    assert.deepEqual(await page.evaluate(() => window.messages.filter(message => message.event === 'openModule').map(message => message.payload)),
+      [{ moduleId: 'two', reference: { kind: 'heading', nodeId: 'eigenvectors' } }]);
+
+    assert.equal(await page.evaluate(async () => {
+      const { moduleId, reference } = window.messages.find(message => message.event === 'openModule').payload;
+      await window.memnoterEditor.open(moduleId);
+      return window.memnoterEditor.navigateMention(moduleId, reference);
+    }), true);
+    await page.waitForFunction(() => Math.abs(document.querySelector('.tiptap h1').getBoundingClientRect().top -
+      document.querySelector('.app-scroll-container').getBoundingClientRect().top - 60) < 2);
+
+    await page.evaluate(() => window.memnoterEditor.open('one'));
+    await page.locator('.tiptap p').last().tap();
+    await waitForEditorSelection(page);
+    await page.evaluate(() => {
+      const editor = document.querySelector('.tiptap').editor;
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    });
+    await waitForEditorSelection(page);
+    await page.keyboard.type('@study');
+    await page.getByRole('option', { name: 'Study guide', exact: true }).tap();
+    await page.locator('.tiptap [data-mention]').filter({ hasText: 'Study guide' }).tap();
+    await page.waitForFunction(() => {
+      const reader = window.messages.findLast(message => message.event === 'pdfReader')?.payload;
+      return reader?.activeId === 'guide' && reader.moduleId === 'one' && reader.fullscreen;
+    });
+    // The iPad's Exit full screen button sends openBeside.
+    await page.evaluate(() => window.memnoterEditor.pdfCommand('openBeside'));
+    await page.getByRole('complementary', { name: 'Files' }).waitFor({ state: 'hidden' });
   } finally { await browser?.close(); await server.close(); }
 });

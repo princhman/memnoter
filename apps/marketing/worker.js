@@ -1,41 +1,82 @@
-// Serves the static site, but keeps download links on the newest GitHub release
-// without a redeploy. The build bakes in the release current at build time;
-// this Worker swaps in a newer tag when one exists and falls back to the baked
-// page if GitHub cannot be reached.
-const REPO = 'https://github.com/princhman/memnoter';
-const TAG = /^v\d+\.\d+\.\d+$/;
-const ASSET = /\/releases\/download\/v(\d+\.\d+\.\d+)\/Memnoter_\1_/;
+import { listPublishedReleases, renderChangelog } from './changelog.mjs';
+import { latestCompleteRelease, releaseSite, releasesUrl } from './releases.mjs';
 
-async function latestTag() {
-  // The releases/latest page redirects to the tag; unlike the REST API it has
-  // no per-IP rate limit that shared Cloudflare egress addresses would hit.
-  const response = await fetch(`${REPO}/releases/latest`, {
-    redirect: 'manual',
+const githubHeaders = { 'User-Agent': 'memnoter-website', Accept: 'application/vnd.github+json' };
+
+async function recentReleases() {
+  const response = await fetch(`${releasesUrl}?per_page=10`, {
+    headers: githubHeaders,
     cf: { cacheTtl: 300, cacheEverything: true },
     signal: AbortSignal.timeout(3000),
   });
-  const tag = response.headers.get('location')?.split('/releases/tag/')[1];
-  return tag && TAG.test(tag) ? tag : null;
+  if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+  const releases = await response.json();
+  return releases.filter((release) => !release.draft && release.published_at)
+    .sort((a, b) => b.published_at.localeCompare(a.published_at));
+}
+
+async function refreshChangelog(page) {
+  try {
+    const signal = AbortSignal.timeout(3000);
+    const { releases, incomplete } = await listPublishedReleases(async (url) => {
+      const response = await fetch(url, {
+        headers: githubHeaders,
+        cf: {
+          cacheEverything: true,
+          cacheTtlByStatus: { '200': 300, '403': 300, '429': 300, '500-599': 30 },
+        },
+        signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response;
+    });
+    if (incomplete || !releases.length) return page;
+
+    const history = renderChangelog(releases);
+    const rewritten = new HTMLRewriter()
+      .on('[data-release-history]', {
+        element(node) {
+          if (releases[0].published_at >= node.getAttribute('data-history-since')) {
+            node.setInnerContent(history, { html: true });
+          }
+        },
+      })
+      .transform(page);
+    const response = new Response(rewritten.body, rewritten);
+    response.headers.delete('etag');
+    response.headers.delete('last-modified');
+    response.headers.set('cache-control', 'public, max-age=60');
+    return response;
+  } catch (error) {
+    console.warn(`Could not refresh changelog: ${error.message}`);
+    return page;
+  }
 }
 
 export default {
   async fetch(request, env) {
-    const page = await env.ASSETS.fetch(request);
-    const type = page.headers.get('content-type') ?? '';
-    if (!page.ok || !type.includes('text/html')) return page;
-    let tag = null;
-    try { tag = await latestTag(); } catch {}
-    if (!tag) return page;
-    const version = tag.slice(1);
+    const { pathname } = new URL(request.url);
+    const changelog = pathname === '/changelog' || pathname === '/changelog.html';
+    const refreshHistory = changelog && request.method === 'GET';
+    // Use the full template even when a browser has cached the static fallback.
+    const page = await env.ASSETS.fetch(refreshHistory ? new Request(request.url) : request);
+    if (!page.ok || !page.headers.get('content-type')?.includes('text/html')) return page;
+    if (changelog) return refreshHistory ? refreshChangelog(page) : page;
+
+    let releases;
+    try { releases = await recentReleases(); } catch { return page; }
+    const release = latestCompleteRelease(releases);
+    if (!release) return page;
+    const { tag, installers } = release;
     const rewritten = new HTMLRewriter()
-      .on('a[href*="/releases/download/"]', {
+      .on('a[data-platform]', {
         element(link) {
-          const href = link.getAttribute('href');
-          const match = href.match(ASSET);
-          if (match) link.setAttribute('href', href.replace(ASSET, `/releases/download/${tag}/Memnoter_${version}_`));
+          const url = installers[link.getAttribute('data-platform')];
+          if (url) link.setAttribute('href', url);
         },
       })
-      .on('[data-version]', { element(node) { node.setInnerContent(version); } })
+      .on('a[data-release]', { element(link) { link.setAttribute('href', `${releaseSite}/tag/${tag}`); } })
+      .on('[data-version]', { element(node) { node.setInnerContent(tag.slice(1)); } })
       .transform(page);
     const response = new Response(rewritten.body, rewritten);
     response.headers.set('cache-control', 'public, max-age=300');

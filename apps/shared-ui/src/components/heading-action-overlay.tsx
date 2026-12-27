@@ -47,9 +47,21 @@ export const HeadingActionOverlay = ({
       if (editor.view.hasFocus() || isCoarsePointer()) showCaretHeading();
     };
     follow();
-    editor.on("transaction", follow);
+    // Loading and restoring a note dispatch several transactions in one frame.
+    let frame: number | undefined;
+    const schedule = () => {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        if (!editor.isDestroyed) follow();
+      });
+    };
+    editor.on("transaction", schedule);
     editor.on("focus", follow);
-    return () => { editor.off("transaction", follow); editor.off("focus", follow); };
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      editor.off("transaction", schedule);
+      editor.off("focus", follow);
+    };
   }, [editor, backlinksOpen]);
 
   useEffect(() => {

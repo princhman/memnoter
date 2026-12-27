@@ -1,11 +1,11 @@
+import { useSelector } from "@tanstack/react-store";
 import { WorksheetBeside } from "./worksheet-beside";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { isNativeHost, postNativeEvent } from "@/lib/backend";
 import { editorHost } from "@/lib/editor-host";
-import { useSyncedImageUrl } from "@/lib/synced-image";
-import { FILE_DOWNLOAD_MESSAGE } from "@/lib/sync/file-requests";
+import { QuestionCropImage, QuestionSheet } from "./question-crop-image";
 import { partOutline, questionLabel, type Bank } from "@/lib/question-bank";
 import type { WorksheetRevision } from "@/lib/worksheets";
 import { answerKey, useWorksheetAnswers } from "@/lib/worksheet-session";
@@ -14,9 +14,11 @@ import { Button } from "./ui/button";
 import { IconTooltip } from "./ui/icon-tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { WorksheetAnswerEditor } from "./worksheet-answer-editor";
-import { ownPartLabel, questionCropClass, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
+import { WorksheetMark } from "./worksheet-mark";
+import { useMarks, useSetMark, worksheetScore } from "@/lib/worksheet-marks";
+import { ownPartLabel, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { cn } from "@/lib/utils";
-import { WORKSHEET_ACTIONS_SLOT, WORKSHEET_CRUMB_SLOT, worksheetView } from "@/lib/pdf-pane";
+import { WORKSHEET_ACTIONS_SLOT, worksheetCrumbSlot, worksheetView } from "@/lib/pdf-pane";
 
 // Validate before walking: missing or cyclic historical content must not crash
 // the whole bank, and must never silently fall back to the latest revision.
@@ -55,15 +57,6 @@ export function worksheetProgress(bank: Bank, attemptId: string, drafts: AnswerD
   }
   return { total, answered };
 }
-function WorksheetCropImage({ assetId, label, seam }: { assetId: string; label: string; seam?: string }) {
-  const [failed, setFailed] = useState(false);
-  const image = useSyncedImageUrl("bank-image", assetId);
-  if (image.waitingForDownload) return <p role="status" className="question-sheet-note">{FILE_DOWNLOAD_MESSAGE}</p>;
-  if (failed || image.isError) return <p role="alert" className="question-sheet-note">Question crop unavailable on this device.</p>;
-  return image.data
-    ? <figure className="question-sheet-crop w-fit max-w-full"><img src={image.data} alt={label} className={questionCropClass} style={{ marginTop: seam }} onError={() => setFailed(true)} /></figure>
-    : <p className="question-sheet-note">Loading question crop…</p>;
-}
 export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onBack }: { moduleId: string; attemptId: string; bank: Bank; nativeToolbar: boolean; onBack: () => void }) {
   const answers = useWorksheetAnswers(moduleId, attemptId);
   // Leaving for a full-screen PDF and coming back keeps the place.
@@ -73,6 +66,8 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   view.index = index;
   view.folded = folded;
   const attempt = bank.attempts[attemptId];
+  const marks = useMarks(moduleId);
+  const marking = useSetMark(moduleId, attemptId);
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [replacement, setReplacement] = useState<{ revisionId: string; partId: string; expected: string } | null>(null);
   const retryAnswer = async (revisionId: string, partId: string, confirmedBase?: string) => {
@@ -81,13 +76,20 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   };
   // Desktop puts the worksheet's title and controls in the window header (the
   // root layout's slots); iPad/iPhone show them in the native toolbar instead.
-  const [slots, setSlots] = useState<{ crumb: HTMLElement | null; actions: HTMLElement | null }>({ crumb: null, actions: null });
+  const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    if (!isNativeHost()) setSlots({ crumb: document.getElementById(WORKSHEET_CRUMB_SLOT), actions: document.getElementById(WORKSHEET_ACTIONS_SLOT) });
+    if (!isNativeHost()) setActionsSlot(document.getElementById(WORKSHEET_ACTIONS_SLOT));
   }, []);
+  const crumbSlot = useSelector(worksheetCrumbSlot, element => isNativeHost() ? null : element);
+  const slots = { crumb: crumbSlot, actions: actionsSlot };
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState("");
   const finished = attempt?.finished === true;
+  const requestFinish = () => {
+    if (finished || finishing) return;
+    setFinishError("");
+    setConfirmFinish(true);
+  };
   const finish = async () => {
     if (finishing) return;
     setFinishing(true); setFinishError("");
@@ -98,12 +100,15 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
         if ((key.startsWith("worksheet-inline-drawing:") || key.startsWith("worksheet-drawing:")) && key.includes(attemptId)) throw new Error("Save or discard your unsaved drawing before finishing.");
       }
       await answers.finish();
-      onBack();
-    } catch (cause) { setFinishError(String(cause)); }
+      // Marking starts at the first question.
+      setConfirmFinish(false);
+      goToQuestion(0);
+    } catch (cause) { setFinishError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setFinishing(false); }
   };
   const close = () => { void answers.flush(); onBack(); };
   const progress = worksheetProgress(bank, attemptId, answers.values);
+  const score = finished ? worksheetScore(bank, marks, attemptId).label : "";
   const pending = Object.keys(answers.drafts).length > 0;
   const nativeStatus = answers.error ? "Save failed" : "";
   const questionCount = attempt?.questions.length ?? 0;
@@ -116,9 +121,12 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   });
   const labelsKey = questionLabels.join("\n");
   const currentIndex = Math.min(index, Math.max(0, questionCount - 1));
-  const describeQuestion = (questionId: string, position: number) => {
-    const title = bank.questions[questionId]?.title?.trim();
-    return title ? `Question ${position + 1}: ${title}` : `Question ${position + 1}`;
+  const labelCounts = new Map<string, number>();
+  for (const name of questionLabels) labelCounts.set(name, (labelCounts.get(name) ?? 0) + 1);
+  const describeQuestion = (position: number) => {
+    const label = questionLabels[position];
+    return labelCounts.get(label) === 1
+      ? `Question ${label}` : `Question ${label} (${position + 1}/${questionCount})`;
   };
   const page = useRef<HTMLElement>(null);
   const questionScroll = useRef(view.scroll);
@@ -167,8 +175,8 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
     if (scroller) questionScroll.current.set(currentIndex, pendingScroll.current ?? scroller.scrollTop);
   };
   useLayoutEffect(() => () => lastScroll.current(), []);
-  const actions = useRef({ close, goToQuestion, finish: () => setConfirmFinish(true), retry: () => { void answers.flush(); } });
-  actions.current = { close, goToQuestion, finish: () => { if (!finished) setConfirmFinish(true); }, retry: () => { void answers.flush(); } };
+  const actions = useRef({ close, goToQuestion, finish: requestFinish, retry: () => { void answers.flush(); } });
+  actions.current = { close, goToQuestion, finish: requestFinish, retry: () => { void answers.flush(); } };
   useEffect(() => {
     if (!isNativeHost() || !nativeToolbar) return;
     const back = () => actions.current.close();
@@ -191,9 +199,9 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
     };
   }, [nativeToolbar]);
   useEffect(() => {
-    if (isNativeHost() && nativeToolbar) postNativeEvent("worksheetState", { title: attempt?.title || "Worksheet", answered: progress.answered, total: progress.total, status: nativeStatus, finished, index: currentIndex, count: questionCount, labels: questionLabels });
-  }, [nativeToolbar, attempt?.title, progress.answered, progress.total, nativeStatus, finished, currentIndex, questionCount, labelsKey]);
-  if (!attempt || attempt.deleted) return <section className="space-y-3"><Button variant="ghost" onClick={close}>Back to questions</Button><p role="alert">This worksheet is unavailable.</p></section>;
+    if (isNativeHost() && nativeToolbar) postNativeEvent("worksheetState", { title: attempt?.title || "Worksheet", answered: progress.answered, total: progress.total, status: nativeStatus, finished, score, index: currentIndex, count: questionCount, labels: questionLabels });
+  }, [nativeToolbar, attempt?.title, progress.answered, progress.total, nativeStatus, finished, score, currentIndex, questionCount, labelsKey]);
+  if (!attempt || attempt.deleted) return <section className="space-y-3"><Button variant="ghost" onClick={close}>Back to questions</Button><p role="alert" className="text-sm text-destructive">This worksheet is unavailable.</p></section>;
   const pin = attempt.questions[currentIndex];
   const revision = pin && bank.revisions[pin.revisionId];
   const label = pin ? questionLabels[currentIndex] : "";
@@ -208,18 +216,18 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
       refresh={(...args) => answers.refreshDocument(pin!.revisionId, partId, ...args)}
       save={(document, expected, text, hasContent) => answers.setDocument(pin!.revisionId, partId, document, expected, text, hasContent)} flush={() => { void answers.flush(); }} />;
   };
-  return <WorksheetBeside moduleId={moduleId} attemptId={attemptId} toolbar={slots.actions}><section ref={page} aria-label={attempt.title || "Worksheet"} className={cn(questionReadingWidth, "question-bank-page space-y-5")}>
+  return <WorksheetBeside moduleId={moduleId} attemptId={attemptId} toolbar={slots.actions}><QuestionSheet ref={page} moduleId={moduleId} aria-label={attempt.title || "Worksheet"} className={cn(questionReadingWidth, "question-bank-page space-y-5")}>
     <Dialog open={confirmFinish} onOpenChange={open => { if (!finishing) setConfirmFinish(open); }}>
       <DialogContent><DialogTitle>Finish worksheet?</DialogTitle>
-        <p className="text-sm text-muted-foreground">Answers become read-only.</p>
-        {finishError && <p role="alert" className="text-sm text-destructive">{finishError}</p>}
-        <div className="flex justify-end gap-2"><Button variant="ghost" disabled={finishing} onClick={() => setConfirmFinish(false)}>Cancel</Button><Button disabled={finishing} onClick={() => void finish()}>{finishing ? "Finishing…" : "Finish"}</Button></div>
+        <p className="text-sm text-muted-foreground">Answers become read-only, ready for you to mark.</p>
+        {finishError && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{finishError}</p>}
+        <div className="flex flex-wrap justify-end gap-2"><Button variant="ghost" disabled={finishing} onClick={() => setConfirmFinish(false)}>Cancel</Button><Button disabled={finishing} onClick={() => void finish()}>{finishing ? "Finishing…" : "Finish"}</Button></div>
       </DialogContent>
     </Dialog>
     <Dialog open={replacement !== null} onOpenChange={open => { if (!open) setReplacement(null); }}>
       <DialogContent><DialogTitle>Replace the synced answer?</DialogTitle>
         <p className="text-sm text-muted-foreground">Your local draft will replace the text and drawings saved on the other device.</p>
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={() => setReplacement(null)}>Cancel</Button>
           <Button variant="destructive" disabled={answers.saving} onClick={() => {
             if (replacement) void retryAnswer(replacement.revisionId, replacement.partId, replacement.expected);
@@ -229,31 +237,35 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
     </Dialog>
     {slots.crumb && createPortal(<div className="flex min-w-0 items-center gap-0.5">
       <IconTooltip label="Back to questions"><Button size="icon-sm" variant="ghost" aria-label="Back to questions" onClick={close}><ChevronLeft /></Button></IconTooltip>
-      <h2 className="min-w-0 truncate text-sm font-medium text-foreground" data-tauri-drag-region="deep">{attempt.title || "Worksheet"}</h2>
+      <h2 title={attempt.title || "Worksheet"} className="min-w-0 truncate text-sm font-medium text-foreground" data-tauri-drag-region="deep">{attempt.title || "Worksheet"}</h2>
     </div>, slots.crumb)}
     {slots.actions && createPortal(<div className="flex items-center gap-1">
-      {answers.saving || pending ? <span role="status" className="mr-1 text-xs text-muted-foreground">Saving…</span> : null}
-      {answers.error && <IconTooltip label="Save failed. Retry"><Button size="icon-sm" variant="ghost" className="text-destructive" aria-label="Save failed. Retry" onClick={() => void answers.flush()}><AlertTriangle /></Button></IconTooltip>}
-      {questionCount > 0 && <nav aria-label="Worksheet questions" className="flex items-center gap-0.5">
-        <IconTooltip label="Previous question"><Button size="icon-xs" variant="ghost" aria-label="Previous question" disabled={currentIndex === 0} onClick={() => goToQuestion(currentIndex - 1)}><ChevronLeft /></Button></IconTooltip>
-        {questionCount <= 3 ? attempt.questions.map((question, number) => <Button key={`${question.revisionId}:${number}`} size="xs" className="min-w-6 px-1.5 tabular-nums" variant={number === currentIndex ? "default" : "ghost"} aria-label={describeQuestion(question.questionId, number)} aria-current={number === currentIndex ? "step" : undefined} onClick={() => goToQuestion(number)}>{number + 1}</Button>)
+      {!finished && <div className="flex w-14 shrink-0 justify-end">
+        {answers.error
+          ? <IconTooltip label="Save failed. Retry"><Button size="icon-sm" variant="ghost" className="text-destructive" aria-label="Save failed. Retry" onClick={() => void answers.flush()}><AlertTriangle /></Button></IconTooltip>
+          : <span role="status" className="text-xs text-muted-foreground">{answers.saving || pending ? "Saving…" : ""}</span>}
+      </div>}
+      {questionCount > 0 && <nav aria-label="Worksheet questions" className="flex shrink-0 items-center gap-0.5">
+        {questionCount > 1 && <IconTooltip label="Previous question"><Button size="icon-xs" variant="ghost" aria-label="Previous question" disabled={currentIndex === 0} onClick={() => goToQuestion(currentIndex - 1)}><ChevronLeft /></Button></IconTooltip>}
+        {questionCount <= 3 ? attempt.questions.map((question, number) => <Button key={`${question.revisionId}:${number}`} size="xs" className="min-w-6 max-w-[min(10vw,10rem)] px-1.5 tabular-nums" title={describeQuestion(number)} variant={number === currentIndex ? "default" : "ghost"} aria-label={describeQuestion(number)} aria-current={number === currentIndex ? "step" : undefined} onClick={() => goToQuestion(number)}><span className="truncate">{questionLabels[number]}</span></Button>)
           : <DropdownMenu>
-            <DropdownMenuTrigger render={<Button size="xs" variant="ghost" className="gap-1 tabular-nums" aria-label={`Choose question, ${currentIndex + 1} of ${questionCount}`}>{currentIndex + 1}/{questionCount}<ChevronDown className="size-3" /></Button>} />
-            <DropdownMenuContent align="end" className="max-h-[min(20rem,var(--available-height))]">
+            <DropdownMenuTrigger render={<Button size="xs" variant="ghost" className="gap-1 tabular-nums" title={describeQuestion(currentIndex)} aria-label={`Choose question, ${label}, ${currentIndex + 1} of ${questionCount}`}><span className="max-w-[min(15vw,10rem)] truncate">{label}</span><span>({currentIndex + 1}/{questionCount})</span><ChevronDown className="size-3" /></Button>} />
+            <DropdownMenuContent align="end" className="max-h-[min(20rem,var(--available-height))] max-w-[min(24rem,var(--available-width))]">
               <DropdownMenuRadioGroup value={String(currentIndex)} onValueChange={value => goToQuestion(Number(value))}>
-                {attempt.questions.map((question, number) => <DropdownMenuRadioItem key={`${question.revisionId}:${number}`} value={String(number)} showIndicator={false} closeOnClick><span className="min-w-0 truncate">{describeQuestion(question.questionId, number)}</span></DropdownMenuRadioItem>)}
+                {attempt.questions.map((question, number) => <DropdownMenuRadioItem key={`${question.revisionId}:${number}`} value={String(number)} showIndicator={false} title={describeQuestion(number)} closeOnClick><span className="min-w-0 truncate">{describeQuestion(number)}</span></DropdownMenuRadioItem>)}
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>}
-        <IconTooltip label="Next question"><Button size="icon-xs" variant="ghost" aria-label="Next question" disabled={currentIndex + 1 >= questionCount} onClick={() => goToQuestion(currentIndex + 1)}><ChevronRight /></Button></IconTooltip>
+        {questionCount > 1 && <IconTooltip label="Next question"><Button size="icon-xs" variant="ghost" aria-label="Next question" disabled={currentIndex + 1 >= questionCount} onClick={() => goToQuestion(currentIndex + 1)}><ChevronRight /></Button></IconTooltip>}
       </nav>}
-      {!finished && <Button size="xs" className="ml-1 rounded-full px-3" disabled={finishing} onClick={() => setConfirmFinish(true)}>Finish</Button>}
+      {!finished && <Button size="xs" className="ml-1 rounded-full px-3" disabled={finishing} onClick={requestFinish}>Finish</Button>}
+      {score && <span className="ml-1 shrink-0 px-1 text-sm font-medium tabular-nums">{score}</span>}
     </div>, slots.actions)}
     <header className="space-y-2 empty:hidden">
-      {answers.error && <p role="alert" className="text-sm text-destructive">{answers.error} Your draft is retained.</p>}
-      {answers.backupError && <p role="alert" className="text-sm text-destructive">{answers.backupError}</p>}
+      {answers.error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{answers.error} Your draft is retained.</p>}
+      {answers.backupError && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{answers.backupError}</p>}
     </header>
-    {!pin ? <p role="alert">This worksheet has no questions.</p> : !outline || !revision || revision.questionId !== pin.questionId ? <p role="alert" className="text-sm text-destructive">The pinned question revision is unavailable. Return to questions and try reopening the worksheet.</p> : <article aria-label={`Question ${label}`}>
+    {!pin ? <p role="alert" className="text-sm text-destructive">This worksheet has no questions.</p> : !outline || !revision || revision.questionId !== pin.questionId ? <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">The pinned question revision is unavailable. Return to questions and try reopening the worksheet.</p> : <article aria-label={`Question ${label}`}>
       {outline.map((part, partIndex) => {
         const key = answerKey(attemptId, pin.revisionId, part.id);
         const foldKey = JSON.stringify([moduleId, key]);
@@ -285,23 +297,25 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
             <span className="bank-disclosure flex h-7 w-4 shrink-0 items-center justify-center"><button type="button" className="text-muted-foreground hover:text-foreground" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Fold"} ${part.label}`} onClick={toggle}><ChevronRight size={14} className={collapsed ? "" : "rotate-90"} /></button></span>
             <button type="button" className={cn(layout.labelClass, "worksheet-question-label")} aria-expanded={!collapsed} onClick={toggle}>{root ? label : ownPartLabel(revision.parts[part.id].label)}</button>
             {parts > 0 && collapsed && <button type="button" aria-label={`Show parts of ${part.label}`} aria-expanded={false} className={questionPartCountClass} onClick={toggle}>{parts} {parts === 1 ? "part" : "parts"}</button>}
-            {answered && <span className="relative ml-2 shrink-0 text-xs leading-7 font-normal text-muted-foreground">Answered</span>}
+            {answered && <span className="worksheet-answered relative ml-2 shrink-0 text-xs leading-7 font-normal text-muted-foreground">Answered</span>}
           </h3>
           <div hidden={collapsed} className={layout.contentClass}>
-            {cropIds.map(cropId => {
+            {cropIds.map((cropId, cropIndex) => {
               const crop = revision.crops[cropId];
               return crop
-                ? <WorksheetCropImage key={`${cropId}:${crop.assetId}`} assetId={crop.assetId} label={`Question ${part.label}`} seam={seams?.get(cropId)} />
+                ? <QuestionCropImage as="figure" key={`${cropId}:${crop.assetId}`} assetId={crop.assetId} pixelSize={crop.pixelSize} alt={`Question ${part.label}, crop ${cropIndex + 1}`} seam={seams?.get(cropId)} />
                 : <p key={cropId} role="alert" className="question-sheet-note">A pinned question crop is unavailable.</p>;
             })}
             {!cropIds.length && !root && <p className="question-sheet-note">No crops yet</p>}
           </div>
           {part.leaf && <div hidden={collapsed} className="question-sheet-answer">
             {answerEditor(part.id, part.label)}
-            {answers.errors[key] && <p role="alert" className="text-sm text-destructive">Couldn't save: {answers.errors[key]} <Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => void retryAnswer(pin.revisionId, part.id)}>Retry</Button><Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => answers.discardAnswer(pin.revisionId, part.id)}>Discard</Button></p>}
+            {finished && <WorksheetMark label={part.label} score={marks.scores[key]} maximum={marks.maximums[part.id]} error={marking.errors[key]}
+              onChange={(outOf, given) => void marking.set(pin.revisionId, part.id, outOf, given)} />}
+            {answers.errors[key] && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">Couldn't save: {answers.errors[key]} <Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => void retryAnswer(pin.revisionId, part.id)}>Retry</Button><Button size="sm" variant="ghost" disabled={answers.saving} onClick={() => answers.discardAnswer(pin.revisionId, part.id)}>Discard</Button></p>}
           </div>}
         </section>;
       })}
     </article>}
-  </section></WorksheetBeside>;
+  </QuestionSheet></WorksheetBeside>;
 }

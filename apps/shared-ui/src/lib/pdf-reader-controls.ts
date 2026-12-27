@@ -13,6 +13,7 @@ export interface PdfReaderViewState {
   canAnnotate: boolean;
   drawingTool: string;
   drawingColor: string;
+  drawingWidthHalfPoints: number;
   canDraw: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -26,6 +27,7 @@ export interface PdfReaderActions {
   toggleAnnotate(): void;
   setDrawingTool(tool: PdfCanvasTool): void;
   setDrawingColor(color: string): void;
+  setDrawingWidth(halfPoints: number): void;
   undo(): void;
   redo(): void;
   toggleQuestionCrop(): void;

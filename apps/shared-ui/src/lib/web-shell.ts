@@ -1,4 +1,5 @@
 import type { DocumentRecord } from "./documents";
+import type { CardExportOptions, CardExportReport } from "./card-export";
 import type { AnkiSession } from "./import-anki";
 import { readWebFile } from "./web-core/client";
 import { appFilePath, type BinaryCommand } from "./web-core/protocol";
@@ -33,7 +34,7 @@ const backupCommands = new Set([
 const shellCommands = new Set([
   "pick_pdfs", "pick_documents", "pick_import_folder", "pick_import_image_folder",
   "read_import_images", "close_import_folder", "pick_anki_package", "read_anki_media",
-  "import_anki_module", "close_anki_package", "pick_local_backup_folder", "local_backup_settings",
+  "close_anki_package", "pick_local_backup_folder", "local_backup_settings",
   "save_document_as", "print_document", "edit_drawing", "drawing_committed",
   "check_spelling", "add_to_dictionary", "spelling_languages", "set_spelling_language", "show_main_settings",
 ]);
@@ -93,13 +94,17 @@ function errorMessage(error: unknown) {
 }
 
 async function pickDocuments(moduleId: string | null, pdfsOnly: boolean) {
-  const allowOnlyPdf = pdfsOnly || moduleId === null;
-  const files = await pickFiles({ multiple: true, accept: allowOnlyPdf ? ".pdf" : ".zip,.pdf,.doc,.ppt,.docx,.pptx,.tex" });
+  // Other kinds belong to a module. Match the desktop picker.
+  const shared = pdfsOnly ? ["pdf"] : ["pdf", "md", "markdown"];
+  const accepted = pdfsOnly || moduleId === null ? shared : [...shared, "zip", "doc", "ppt", "docx", "pptx", "tex", "memink"];
+  const files = await pickFiles({ multiple: true, accept: accepted.map(ext => `.${ext}`).join(",") });
   const results: ({ Ok: unknown } | { Err: string })[] = [];
   for (const file of files) {
     try {
       const ext = extension(file.name);
-      if (allowOnlyPdf && ext !== "pdf") throw new Error("Select a PDF document.");
+      if (!accepted.includes(ext)) {
+        throw new Error(pdfsOnly ? "Select a PDF document." : moduleId === null ? "Select a PDF or Markdown document." : "Select a supported document.");
+      }
       if (ext === "doc" || ext === "ppt") {
         if (file.size > 50 * MiB) throw new Error("This document exceeds the 50 MB limit");
         const base64 = encodeBase64(new Uint8Array(await file.arrayBuffer()));
@@ -221,10 +226,19 @@ async function withImportFile<T>(bytes: Uint8Array<ArrayBuffer>, command: string
 }
 
 async function pickAnkiPackage() {
-  const [file] = await pickFiles({ accept: ".apkg" });
-  if (!file) return null;
+  const [file] = await pickFiles({ accept: ".apkg,.colpkg" });
+  return file ? openWebAnki(file) : null;
+}
+
+export async function openWebAnki(file: File): Promise<AnkiSession> {
   const opened = await withImportFile<AnkiSession>(new Uint8Array(await file.arrayBuffer()), "open_anki_package");
   return { ...opened, fileName: file.name };
+}
+
+export function sendWebAnki<T>(command: "stage_anki_media" | "import_anki_module", stagingId: string, body: Uint8Array) {
+  const { callBinary } = coreBridge();
+  if (!callBinary) throw new Error("Anki import needs the browser's file bridge.");
+  return callBinary<T>({ command, stagingId }, [body]);
 }
 
 async function readAnkiMedia(sourceId: string, names: string[]) {
@@ -259,6 +273,20 @@ export function downloadWebFile(name: string, file: Blob) {
   anchor.download = name;
   try { anchor.click(); }
   finally { setTimeout(() => URL.revokeObjectURL(url), 60000); }
+}
+
+export async function exportWebCards(options: CardExportOptions, signal: AbortSignal): Promise<CardExportReport | null> {
+  const { call } = coreBridge();
+  const path = `imports/web-export-${crypto.randomUUID()}`;
+  try {
+    const report = await call<CardExportReport | null>("export_cards", { path, options });
+    if (!report || signal.aborted) return null;
+    const bytes = await readWebFile(path);
+    downloadWebFile(`Memnoter cards.${options.format === "anki" ? "apkg" : "csv"}`, new Blob([bytes]));
+    return report;
+  } finally {
+    await call("remove_import_file", { path }).catch(error => console.error("Could not remove temporary export file", error));
+  }
 }
 
 async function saveDocument(id: string) {
@@ -302,9 +330,6 @@ async function dispatch(command: string, args: Args): Promise<unknown> {
       return null;
     case "pick_anki_package": return pickAnkiPackage();
     case "read_anki_media": return readAnkiMedia(stringArg(args, "sourceId"), args.names as string[]);
-    case "import_anki_module":
-      if (!(args instanceof Uint8Array)) throw new Error("Expected binary Anki import payload");
-      return withImportFile(args as Uint8Array<ArrayBuffer>, "import_anki_module_file");
     case "close_anki_package": return coreBridge().call(command, { sourceId: stringArg(args, "sourceId") });
     case "pick_local_backup_folder": return pickBackupFolder();
     case "local_backup_settings": return backupSettings();
@@ -325,10 +350,13 @@ async function dispatch(command: string, args: Args): Promise<unknown> {
         sourceId: typeof args.sourceId === "string" ? args.sourceId : null,
         displayLabel: typeof args.displayLabel === "string" ? args.displayLabel : undefined,
       };
-      const portable = await import("../components/portable-drawing");
-      if (command === "edit_drawing") return portable.openPortableDrawing(request);
-      portable.acknowledgePortableDrawing(request);
-      return null;
+      if (command === "drawing_committed") {
+        const { acknowledgeDraft } = await import("./portable-draft");
+        await acknowledgeDraft(request, typeof args.draftId === "string" ? args.draftId : null);
+        return null;
+      }
+      const { openPortableDrawing } = await import("../components/portable-drawing");
+      return openPortableDrawing(request);
     }
     // The page can enable browser spellcheck, but cannot query or change its dictionary.
     case "check_spelling": return null;

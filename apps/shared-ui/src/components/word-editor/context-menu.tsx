@@ -1,3 +1,4 @@
+import { selectedWordImage } from "./image-selection";
 import { wordKeys, wordStyleKeys } from "./shortcuts";
 import { insertWordNote } from "./toolbar/insert-layout";
 import { isTableOfContentsPosition, updateTableOfContents } from "./table-of-contents";
@@ -31,7 +32,8 @@ type ContextRow = { group: string; icon: ReactNode } & (
   { kind: "submenu"; label: string; children: { label: string; icon: ReactNode; action: () => void }[] }
 );
 
-export function WordContextMenu({ editor, selection, disabled, run, onImage, onLink, onComment, onCaption, onImageSize, onImageProperties, onReplaceImage }: Pick<WordControlsProps, "editor" | "selection" | "disabled" | "onComment"> & {
+export function WordContextMenu({ applyStyle, editor, selection, disabled, run, onImage, onLink, onComment, onCaption, onImageSize, onImageProperties, onReplaceImage }: Pick<WordControlsProps, "editor" | "selection" | "disabled" | "onComment"> & {
+  applyStyle: (level: number) => void;
   onCaption: (tablePos?: number) => void;
   run: (command: Command) => void; onImage: () => void; onLink: () => void; onImageSize: () => void; onImageProperties: () => void; onReplaceImage: () => void;
 }) {
@@ -65,7 +67,7 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   const perform = (action: () => void) => { close(); action(); };
   const rows: ContextRow[] = [];
   const add = (group: string, label: string, icon: ReactNode, action: () => void, hint?: string) => rows.push({ kind: "action", group, label, icon, action, hint });
-  const image = state.selection.$from.nodeAfter?.type.name === "image";
+  const image = selectedWordImage(state.selection);
   const followingHref: unknown = state.selection.$from.nodeAfter?.marks.find(mark => mark.type.name === "hyperlink")?.attrs.href;
   const link = commands.getHyperlinkAttrs(state) ?? (typeof followingHref === "string" ? { href: followingHref } : null);
   const textSelected = state.selection instanceof TextSelection && !state.selection.empty;
@@ -95,10 +97,10 @@ export function WordContextMenu({ editor, selection, disabled, run, onImage, onL
   if (!textSelected && !link) add("Insert", "Link", <Link />, onLink, wordKeys.link);
   if (!textSelected) add("Insert", "Comment", <MessageSquarePlus />, onComment, wordKeys.comment);
   add("Insert", "Footnote", <NotebookPen />, () => insertWordNote(editor, run, "footnote"), wordKeys.footnote);
-  add("Style", "Paragraph", <Pilcrow />, () => run(commands.applyStyle("Normal")), wordStyleKeys[0]);
+  add("Style", "Paragraph", <Pilcrow />, () => applyStyle(0), wordStyleKeys[0]);
   [Heading1, Heading2, Heading3, Heading4, Heading5, Heading6].forEach((Icon, index) => {
     const level = index + 1;
-    add("Style", `Heading ${level}`, <Icon />, () => run(commands.applyStyle(`Heading${level}`)), wordStyleKeys[level]);
+    add("Style", `Heading ${level}`, <Icon />, () => applyStyle(level), wordStyleKeys[level]);
   });
   const matches = (label: string) => label.toLowerCase().includes(query.toLowerCase());
   const filtered = rows.filter(row => matches(row.label) || row.kind === "submenu" && row.children.some(child => matches(child.label)));

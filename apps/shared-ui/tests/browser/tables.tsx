@@ -23,7 +23,7 @@ function TablesEditor() {
   const insertImages = (_editor: unknown, files: File[]) => { (window as unknown as { pickedImages: string[] }).pickedImages.push(...files.map(file => file.name)); };
   // Makes Drawing available in the menus; the drawing editor belongs to the app shell.
   const insertDrawing = () => {};
-  const editor = useEditor({ extensions: visibleNoteExtensions({ document }, { insertImages, insertDrawing, nativeDrawing: true }), onCreate: ({ editor }) => {
+  const editor = useEditor({ extensions: visibleNoteExtensions({ document }, { insertImages, insertDrawing, nativeDrawing: true, notesShortcuts: true }), onCreate: ({ editor }) => {
     Object.assign(window, {
       loadImported: async (saved: Parameters<typeof applySavedContent>[1]) => {
         const doc = new Y.Doc(); applySavedContent(doc, saved);

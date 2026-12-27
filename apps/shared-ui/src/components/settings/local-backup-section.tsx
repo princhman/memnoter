@@ -22,7 +22,7 @@ export default function LocalBackupSection() {
   const check = useMutation({
     mutationFn: openBackupEdits,
   });
-  const error = loadError?.message ?? save.error?.message ?? check.error?.message ?? backupError;
+  const error = loadError ?? save.error ?? check.error ?? backupError;
 
   return (
     <section aria-labelledby={settingsCopy.localBackup.id} className="flex flex-col gap-3">
@@ -32,8 +32,8 @@ export default function LocalBackupSection() {
           {settingsCopy.localBackup.description}
         </p>
       </div>
-      <div className="flex items-center justify-between gap-4 text-sm">
-        <span className="min-w-0 break-all">{data?.folder ?? "Backup folder"}</span>
+      <div className="flex flex-col items-start justify-between gap-3 text-sm @min-[22rem]:flex-row @min-[22rem]:items-center @min-[22rem]:gap-4">
+        <span className="min-w-0 wrap-anywhere">{data?.folder ?? "Backup folder"}</span>
         <Button variant="outline" size="sm" className="shrink-0" disabled={isPending || save.isPending || check.isPending}
           onClick={() => save.mutate({ kind: "pick" })}>
           {data?.folder ? "Change folder" : "Choose folder"}
@@ -49,9 +49,9 @@ export default function LocalBackupSection() {
         <Switch checked={data?.splitByHeading ?? false} disabled={isPending || !!loadError || save.isPending || check.isPending}
           onCheckedChange={splitByHeading => save.mutate({ kind: "layout", splitByHeading })} />
       </label>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="wrap-anywhere whitespace-pre-line text-sm text-destructive">{error instanceof Error ? error.message : String(error)}</p>}
       <div>
-        <Button id={settingsCopy.checkBackup.id} variant="outline" size="sm" disabled={!data?.folder || check.isPending || save.isPending}
+        <Button id={settingsCopy.checkBackup.id} variant="outline" size="sm" className="h-auto min-h-7 max-w-full whitespace-normal" disabled={!data?.folder || check.isPending || save.isPending}
           onClick={() => { if (data?.folder) check.mutate(data.folder); }}>
           {check.isPending ? "Checking backup…" : settingsCopy.checkBackup.label}
         </Button>

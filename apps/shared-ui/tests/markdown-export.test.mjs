@@ -1,6 +1,7 @@
+import { audioExtension, audioInline, audioMime, playbackAudioMime, storedAudioMime } from "../src/lib/card-audio.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { jsonToMarkdown } from "../src/lib/markdown-export.ts";
+import { backupDocument, documentBoundary, jsonToMarkdown } from "../src/lib/markdown-export.ts";
 import { markdownToJSON } from "../src/lib/markdown-paste.ts";
 
 const text = value => ({ type: "text", text: value });
@@ -99,4 +100,157 @@ test("backup diff separates adjacent changes and leaves rich blocks read-only", 
     [1, 2, "Second", "Second update", false],
     [2, 3, "![Graph](attachments/graph.png)", "![Other](attachments/graph.png)", true],
   ]);
+});
+
+test("edited document links do not block edits to the last paragraph", async () => {
+  const { diffBackupNote } = await import("../src/lib/backup-edit-diff.ts");
+  const pdfAppendix = "## Documents\n- [Slides](attachments/slides.pptx)";
+  for (const appendix of [
+    "## Documents\n- [New label](attachments/slides.pptx)",
+    "## PDFs\n- [New label](attachments/slides.pptx)",
+    "## Documents\n- [Slides](moved.pptx)\n\n- [Handout](notes.pdf)",
+  ]) {
+    const hunks = diffBackupNote({
+      current: { type: "doc", content: [paragraph(text("Original"))] },
+      edited: "Revised\n\n" + appendix, pdfAppendix, imagePath: () => "",
+    });
+    assert.deepEqual(hunks.map(h => [h.before, h.after, !!h.reason]), [
+      ["Original", "Revised", false], [pdfAppendix, appendix, true],
+    ]);
+  }
+});
+
+test("document backup filenames stay stable and point at the latest revision", () => {
+  for (const [kind, extension] of [["pdf", "pdf"], ["pptx", "pptx"], ["latex", "zip"], ["docx", "docx"]]) {
+    assert.deepEqual(backupDocument({ id: "document", name: "Lecture", contentId: "latest", kind }),
+      { name: "Lecture", filename: "document." + extension, asset_id: "latest" });
+  }
+});
+
+test("renaming a Documents heading cannot pull the generated links into a paragraph", async () => {
+  const { diffBackupNote } = await import("../src/lib/backup-edit-diff.ts");
+  const pdfAppendix = documentBoundary + "\n## Documents\n- [Slides](attachments/slides.pptx)";
+  const current = { type: "doc", content: [
+    { type: "heading", attrs: { level: 2 }, content: [text("Documents")] },
+    paragraph(text("Original")),
+  ] };
+  for (const appendix of [
+    "## Documents\n- [Revised](changed.pptx)",
+    documentBoundary + "\n## Course files\n- [Revised](changed.pptx)",
+  ]) {
+    const hunks = diffBackupNote({ current, edited: "## Reading\n\nRevised prose\n\n" + appendix, pdfAppendix, imagePath: () => "" });
+    assert.deepEqual(hunks.map(h => [h.after, !!h.reason]), [
+      ["## Reading", false], ["Revised prose", false], [appendix, true],
+    ]);
+  }
+});
+
+test("Markdown files round-trip editable prose, formatting, and objects", () => {
+  const file = { file: true };
+  const parse = source => markdownToJSON(source, undefined, file);
+  const render = doc => jsonToMarkdown(doc, () => "", file);
+  const compactText = node => {
+    const children = [];
+    for (const child of node.content ?? []) {
+      const last = children[children.length - 1];
+      if (last?.type === "text" && child.type === "text" && JSON.stringify(last.marks) === JSON.stringify(child.marks)) {
+        last.text += child.text;
+      } else {
+        children.push(compactText(child));
+      }
+    }
+    return node.content ? { ...node, content: children } : { ...node };
+  };
+  const fixtures = [
+    ["# First\n\n### Skipped level\n\n## Back", ["heading", "heading", "heading"], "### Skipped level"],
+    ["**Bold and _italic_** ~~strike~~ <u>underline</u> ==highlight== <mark data-color=\"green\">green</mark>", ["paragraph"], '<mark data-color="green">green</mark>'],
+    ["b*oo*k and **one***two*", ["paragraph"], "b*oo*k"],
+    ["Plain `inline code` and [a **link**](relative.md#title \"See title\")", ["paragraph"], "[a **link**](relative.md#title \"See title\")"],
+    ["First  \nsecond → third\n\n> Quote\n> with two lines\n\n---", ["paragraph", "blockquote", "horizontalRule"], "First  \nsecond → third"],
+    ["- List\n  - Nested\n\n3. Ordered\n4. Next", ["bulletList", "orderedList"], "3. Ordered"],
+    ["- [ ] Todo\n- [x] Done\n  - [ ] Nested task", ["bulletList"], "- [x] Done"],
+    ["| Formula | Value |\n| --- | --- |\n| $x^2$ | **bold** \\| text |", ["table"], "| $x^2$ | **bold** \\| text |"],
+    ["```js\nconst text = \"```\";\n```\n\n```mermaid\ngraph LR\nA --> B\n```", ["codeBlock", "codeBlock"], "```mermaid\ngraph LR\nA --> B\n```"],
+    ["The value is $x^2$.\n\n$$\nx^2 + y^2\n$$", ["paragraph", "mathBlock"], "$$\nx^2 + y^2\n$$"],
+    ["<details open>\n<summary>Worked **example**</summary>\n\nThe answer is $x$.\n\n</details>", ["details"], "<summary>Worked **example**</summary>"],
+    ["![Local](./figures/a%20b.png \"Caption\")\n\nBefore ![Remote](https://example.com/p.png) after.\n\n![Pasted](data:image/png;base64,AAAA)", ["image", "paragraph", "image"], "![Local](./figures/a%20b.png \"Caption\")"],
+    ["A :: B\nC ::: D\n{{cloze}}\n\nPrompt ::list\n\n::end", ["paragraph", "paragraph", "paragraph"], "A :: B\nC ::: D\n{{cloze}}"],
+  ];
+  for (const [source, types, expected] of fixtures) {
+    const doc = parse(source);
+    const markdown = render(doc);
+    assert.deepEqual(doc.content.map(node => node.type), types, source);
+    assert.ok(markdown.includes(expected), markdown);
+    assert.deepEqual(compactText(parse(markdown)), compactText(doc), markdown);
+  }
+});
+
+test("Markdown file edits retain front matter, raw HTML, references, and unresolved targets", () => {
+  const source = [
+    "---\ncustom: [x, y]\n---",
+    "<div data-unknown=\"yes\">\nSome custom markup\n</div>",
+    "An <kbd>inline</kbd> [[note#anchor|alias]] %%comment%% and ![image](<assets/Missing (one).png>).",
+    "[reference]: ./keep-this-path",
+  ].join("\n\n");
+  const options = { file: true };
+  const doc = markdownToJSON(source, undefined, options);
+  doc.content[2].content[0].text = "Edited ";
+  const written = jsonToMarkdown(doc, () => "", options);
+  assert.equal(written, source.replace("An <kbd>", "Edited <kbd>"));
+  assert.equal(backupDocument({ id: "test", kind: "markdown", name: "Long.markdown", contentId: "asset" }).filename, "test.md");
+});
+
+
+test("Markdown files keep link definitions inside lists and block math in a summary", () => {
+  const options = { file: true };
+  const list = "- First\n\n  [ref]: https://example.com\n- Second";
+  const doc = markdownToJSON(list, undefined, options);
+  assert.match(jsonToMarkdown(doc, () => "", options), /^ {2}\[ref\]: https:\/\/example\.com$/m);
+  const details = "<details>\n<summary>$$x$$</summary>\n\nBody\n\n</details>";
+  const parsed = markdownToJSON(details, undefined, options);
+  assert.equal(parsed.content[0].type, "markdownSource");
+  assert.equal(jsonToMarkdown(parsed, () => "", options), details);
+  const linked = markdownToJSON("<details>\n<summary>More</summary>\n\n[see][ref]\n\n</details>\n\n[ref]: /target", undefined, options);
+  assert.match(jsonToMarkdown(linked, () => "", options), /\[see\]\(\/target\)/);
+});
+
+test("Markdown table spans and image presentation survive editing without duplicating cell content", () => {
+  const options = { file: true };
+  const doc = { type: "doc", content: [
+    { type: "table", attrs: { alignment: "right" }, content: [
+      { type: "tableRow", attrs: { height: 66 }, content: [
+        { type: "tableHeader", attrs: { colspan: 2, rowspan: 1, colwidth: [135, 140] }, content: [paragraph(text("Title"))] },
+      ] },
+      { type: "tableRow", content: [
+        { type: "tableCell", attrs: { colspan: 1, rowspan: 1 }, content: [paragraph(text("Before")), paragraph(text("After"))] },
+        { type: "tableCell", attrs: { colspan: 1, rowspan: 1 }, content: [{ type: "image", attrs: {
+          src: "missing.png", alt: "Diagram", title: null, width: 90, height: 45, caption: "A small diagram",
+        } }] },
+      ] },
+    ] },
+  ] };
+  const markdown = jsonToMarkdown(doc, () => "", options);
+  assert.match(markdown, /\| Before<br><br>After \| !\[Diagram\]\(missing\.png\)/);
+  assert.deepEqual(markdownToJSON(markdown, undefined, options), doc);
+});
+
+test("audio uses a release-compatible storage type and Markdown links playable files", () => {
+  for (const [extension, type] of [
+    ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["ogg", "audio/ogg"],
+    ["wav", "audio/wav"], ["flac", "audio/flac"],
+  ]) {
+    assert.equal(audioMime(`CLIP.${extension.toUpperCase()}`), type);
+    const stored = storedAudioMime(type);
+    assert.match(stored, /^image\/x-memnoter-audio\+/);
+    assert.equal(playbackAudioMime(stored), type);
+    assert.equal(audioExtension(stored), extension);
+  }
+  assert.equal(audioMime("bad.constructor"), undefined);
+  assert.equal(playbackAudioMime("image/x-memnoter-audio+html"), undefined);
+  assert.equal(playbackAudioMime("image/png"), undefined);
+  const note = { type: "doc", content: [{ type: "paragraph", content: [
+    ...audioInline("sound-id", "Sound [one].mp3", "audio/mpeg"), text(" :: Listen"),
+  ] }] };
+  assert.equal(jsonToMarkdown(note, id => `attachments/${id}.mp3`),
+    "[Sound \\[one\\].mp3](attachments/sound-id.mp3) :: Listen");
 });

@@ -27,7 +27,7 @@ async function open(folder, viewport = { width: 900, height: 800 }) {
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   return page;
 }
-const order = page => page.getByRole('list', { name: 'Notes to import' }).getByRole('checkbox').evaluateAll(inputs => inputs.map(input => input.labels[0].textContent));
+const order = page => page.getByRole('list', { name: 'Notes to import' }).getByRole('checkbox').evaluateAll(inputs => inputs.map(input => input.labels[0].querySelector("[data-full]").dataset.full));
 async function aligned(page) {
   const errors = await page.getByRole('dialog').getByRole('checkbox').evaluateAll(inputs => inputs.map(input => {
     const box = input.getBoundingClientRect(), label = input.labels[0];
@@ -89,14 +89,15 @@ for (const { text, images, summary, issue } of [
       assert.equal(await page.getByRole('button', { name: 'Look in another folder…' }).count(), text ? 1 : 0);
       if (issue) await page.getByText(issue, { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Next', exact: true }).click();
-      await page.getByText('1 note will be imported. Missing images will show as placeholders.').waitFor();
+      const expected = summary.includes('missing') ? '1 note will be imported. Missing images will show as placeholders.' : '1 note will be imported.';
+      await page.getByText(expected, { exact: true }).waitFor();
     } finally { await page.close(); }
   });
 }
 
 // A short list cannot expose regressions in edge scrolling or its cleanup.
 test('drag auto-scrolls a long list, cancels without changing order, and honors reduced motion', async () => {
-  const names = Array.from({ length: 40 }, (_, i) => `Note ${String(i).padStart(2, '0')} with a long title that should truncate.md`);
+  const names = Array.from({ length: 40 }, (_, i) => `Note ${String(i).padStart(2, '0')} with a long title that should truncate in a narrow import dialog.md`);
   const page = await open({ name: 'Vault', entries: names.map(path => ({ path, text: '' })) }, { width: 420, height: 700 });
   try {
     await page.emulateMedia({ reducedMotion: 'reduce' });

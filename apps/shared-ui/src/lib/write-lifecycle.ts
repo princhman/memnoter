@@ -19,6 +19,16 @@ export function registerWriteParticipant(participant: WriteParticipant) {
 }
 
 let exclusive = false;
+let closing = false;
+const closeListeners = new Set<() => void>();
+export function watchWindowClose(listener: () => void) {
+  closeListeners.add(listener);
+  // A drawing may mount after the drain started. Wait until React has committed
+  // before asking a newly mounted canvas to unmount.
+  if (closing) queueMicrotask(() => { if (closing && closeListeners.has(listener)) listener(); });
+  return () => { closeListeners.delete(listener); };
+}
+
 const listeners = new Set<(blocked: boolean) => void>();
 type TrackedWriteWork = {
   run: () => Promise<unknown>;
@@ -146,11 +156,13 @@ export type ExclusiveWork =
 export async function exclusiveWrite<T>(action: () => Promise<T>, work?: ExclusiveWork): Promise<T> {
   if (!isWriteAdmitted()) throw new Error("Another database operation is in progress. Please retry.");
   exclusive = true;
+  closing = work?.kind === "close" || work?.kind === "exit";
   listeners.forEach(listener => listener(true));
   const discard = (work?.kind === "exit" || work?.kind === "close") && work.unsaved === "discard";
   let suspended = false;
   let completed = false;
   try {
+    if (closing) closeListeners.forEach(listener => listener());
     await settleWork(discard, (work?.kind === "exit" || work?.kind === "close") && work.unsaved === "retry");
     if (!discard) await flushAll({ permit: drainPermit });
     await Promise.all([saveQueue.suspend(), ...[...participants].map(owner => owner.suspend())]);
@@ -175,6 +187,7 @@ export async function exclusiveWrite<T>(action: () => Promise<T>, work?: Exclusi
   } finally {
     if (!completed || (work?.kind !== "restore" && work?.kind !== "exit")) {
       if (suspended) { saveQueue.resume(); participants.forEach(owner => owner.resume()); }
+      closing = false;
       exclusive = false;
       listeners.forEach(listener => listener(false));
     }

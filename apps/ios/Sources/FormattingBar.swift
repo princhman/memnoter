@@ -9,7 +9,7 @@ struct FormatButtonStyle: ButtonStyle {
             .font(.system(size: 16, weight: .semibold))
             .frame(minWidth: 30, minHeight: 30)
             .foregroundStyle(Color.primary)
-            .background(Color(uiColor: .tertiarySystemFill).opacity(active || configuration.isPressed ? 1 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .background(Color(uiColor: .tertiarySystemFill).opacity(active || configuration.isPressed ? 1 : 0), in: selectionShape(compactRadius: 8))
             .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.35)
             .padding(.horizontal, 3)
             .padding(.vertical, 7)
@@ -22,6 +22,7 @@ struct FormattingBar: View {
     let maximumWidth: CGFloat
     @Binding var image: PhotosPickerItem?
     let busy: Bool
+    let insertNoteDrawing: (() -> Void)?
     @State private var editingLink = false
     @State private var link = ""
     @State private var pickingImage = false
@@ -77,7 +78,7 @@ struct FormattingBar: View {
             }
             divider
             FormatListMenu(session: session)
-            FormatInsertMenu(session: session, busy: busy, pickingImage: $pickingImage)
+            FormatInsertMenu(session: session, busy: busy, pickingImage: $pickingImage, insertNoteDrawing: insertNoteDrawing)
                 .photosPicker(isPresented: $pickingImage, selection: $image, matching: .images)
             if !session.questionsOpen {
                 FormatSectionMenu(session: session)
@@ -91,7 +92,7 @@ struct FormattingBar: View {
     private var cardGroup: some View {
         Menu {
             if session.state.inCloze {
-                Button("Remove cloze", systemImage: "curlybraces") { session.exec(.removeCard) }
+                Button("Remove cloze", systemImage: "minus.circle") { session.exec(.removeCard) }
             } else {
                 Button("Make cloze", systemImage: "curlybraces") { session.exec(.makeCard) }
                     .disabled(!session.state.canMakeCard)
@@ -103,21 +104,21 @@ struct FormattingBar: View {
                 Button("Make one note", systemImage: "square.dashed") { session.exec(.makeClozeNote) }
             }
             Divider()
-            Button("List card", systemImage: "list.bullet") { session.exec(.insertListCard, focusAfter: true) }
+            Button("Insert list card", systemImage: "list.bullet") { session.exec(.insertListCard, focusAfter: true) }
                 .disabled(!session.state.canInsertListCard)
-            Button("Block card", systemImage: "text.alignleft") { session.exec(.insertBlockCard, focusAfter: true) }
+            Button("Insert block card", systemImage: "text.alignleft") { session.exec(.insertBlockCard, focusAfter: true) }
                 .disabled(!session.state.canInsertBlockCard)
             if session.state.canMakeListCard {
-                Button("Make list card", systemImage: "list.bullet") { session.exec(.makeListCard, focusAfter: true) }
+                Button("Make list card", systemImage: "list.bullet.rectangle") { session.exec(.makeListCard, focusAfter: true) }
             }
             if session.state.canMakeBlockCard {
-                Button("Make block card", systemImage: "text.alignleft") { session.exec(.makeBlockCard, focusAfter: true) }
+                Button("Make block card", systemImage: "text.rectangle") { session.exec(.makeBlockCard, focusAfter: true) }
             }
             if session.state.inListCard {
-                Button("Remove list card", systemImage: "list.bullet") { session.exec(.removeListCard, focusAfter: true) }
+                Button("Remove list card", systemImage: "minus.circle") { session.exec(.removeListCard, focusAfter: true) }
             }
             if session.state.inBlockCard {
-                Button("Remove block card", systemImage: "text.alignleft") { session.exec(.removeBlockCard, focusAfter: true) }
+                Button("Remove block card", systemImage: "minus.circle") { session.exec(.removeBlockCard, focusAfter: true) }
             }
         } label: {
             HStack(spacing: 4) {
@@ -137,7 +138,10 @@ struct FormattingBar: View {
     }
 
     private var linkButton: some View {
-        Button { editingLink = true } label: { Image(systemName: "link") }
+        Button {
+            link = session.state.linkHref ?? ""
+            editingLink = true
+        } label: { Image(systemName: "link") }
             .buttonStyle(FormatButtonStyle(active: mark("link")))
             .accessibilityLabel(mark("link") ? "Edit link" : "Link")
             .disabled(!session.state.editable)
@@ -164,13 +168,13 @@ struct FormattingBar: View {
                 .textFieldStyle(.roundedBorder).keyboardType(.URL)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .frame(width: 200, height: 44).accessibilityLabel("Link URL")
-            Button("Apply") {
+            Button(link.isEmpty && session.state.linkHref != nil ? "Remove" : "Apply") {
                 session.exec(.link, ["href": link], focusAfter: true)
                 editingLink = false
             }
             .buttonStyle(FormatButtonStyle())
-            .accessibilityLabel(link.isEmpty ? "Remove link" : "Apply link")
-            .disabled(!link.isEmpty && URL(string: link)?.scheme == nil)
+            .accessibilityLabel(link.isEmpty && session.state.linkHref != nil ? "Remove link" : "Apply link")
+            .disabled(link.isEmpty ? session.state.linkHref == nil : URL(string: link)?.scheme == nil)
         }
     }
 
@@ -322,6 +326,7 @@ private struct FormatInsertMenu: View {
     @Bindable var session: WebSession
     let busy: Bool
     @Binding var pickingImage: Bool
+    let insertNoteDrawing: (() -> Void)?
 
     var body: some View {
         Menu {
@@ -335,6 +340,9 @@ private struct FormatInsertMenu: View {
                 .disabled(busy)
             if session.worksheetAnswerFocused && UIDevice.current.userInterfaceIdiom != .pad {
                 Button("Drawing", systemImage: "pencil.tip.crop.circle") { session.insertWorksheetDrawing() }
+                    .disabled(busy)
+            } else if let insertNoteDrawing {
+                Button("Drawing", systemImage: "pencil.tip.crop.circle", action: insertNoteDrawing)
                     .disabled(busy)
             }
         } label: {
@@ -439,6 +447,15 @@ struct TableEditingActions: View {
 
     var body: some View {
         Group {
+            Picker("Table alignment", selection: Binding(
+                get: { session.state.tableAlignment },
+                set: { session.exec(.alignTable, ["alignment": $0]) }
+            )) {
+                Label("Align left", systemImage: "text.alignleft").tag("left")
+                Label("Align center", systemImage: "text.aligncenter").tag("center")
+                Label("Align right", systemImage: "text.alignright").tag("right")
+            }
+            .disabled(!session.state.canAlignTable)
             Button("Add row above") { session.exec(.addRowBefore) }
                 .disabled(!session.state.canAddRowBefore)
             Button("Add row below") { session.exec(.addRowAfter) }

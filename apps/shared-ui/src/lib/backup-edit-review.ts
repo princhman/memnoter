@@ -5,11 +5,11 @@ import type { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { call } from "./backend";
 import { backupChangeTransaction, diffBackupNote, protectBackupHunks, type BackupHunk } from "./backup-edit-diff";
-import { applySavedContent, type GetContentResponse } from "./content";
+import { applySavedContent, readNoteContent } from "./content";
 import { listDocuments } from "./documents";
 import { isNoteFromNewerVersion, noteSchema } from "./editor-schema";
 import { isSchemaReadOnly } from "./guarded-collaboration";
-import { backupImageExtension, backupNoteRevision, backupPdfAppendix, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
+import { backupImageExtension, backupNoteRevision, backupPdfAppendix, backupRecordingPath, backupSectionMarkdown, backupSections, noteFilename, type BackupSectionLayout } from "./local-backup";
 import { applyPendingSaves, saveQueue } from "./saves";
 import type { Module } from "./types";
 import { assertWritable } from "./write-lifecycle";
@@ -85,13 +85,13 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
     if (file.path.startsWith("attachments/")) return readOnly("Attachment edits can only be reset.");
     if (!module) return readOnly("The original note was deleted or could not be identified.");
     if (!ownsNote(file, module)) return readOnly("The original note was renamed.");
-    if (file.path.includes("/") && file.section == null) return readOnly("PDF links are managed in Memnoter.");
+    if (file.path.includes("/") && file.section == null) return readOnly("Document links are managed in Memnoter.");
     if (file.markdown === null) return readOnly("This file is unreadable as UTF-8 Markdown.");
 
     const pending = saveQueue.pending(module.id);
     const yDoc = new Y.Doc();
     try {
-      const content = await call<GetContentResponse>("get_content", { moduleId: module.id });
+      const content = await readNoteContent(module.id);
       applySavedContent(yDoc, content);
       applyPendingSaves(yDoc, pending);
       if (yDoc.store.pendingStructs || yDoc.store.pendingDs || isNoteFromNewerVersion(yDoc)) {
@@ -101,7 +101,8 @@ export async function buildBackupReview(edited: EditedFile[]): Promise<BackupRev
       const prefix = file.section == null ? "" : "../";
       const input: DiffInput = {
         edited: file.markdown,
-        imagePath: id => Object.prototype.hasOwnProperty.call(images, id) ? `${prefix}attachments/${id}.${backupImageExtension(images[id])}` : "",
+        imagePath: id => backupRecordingPath(pdfs, id, prefix)
+          ?? (Object.prototype.hasOwnProperty.call(images, id) ? `${prefix}attachments/${id}.${backupImageExtension(images[id])}` : ""),
         pdfAppendix: file.section == null ? backupPdfAppendix(pdfs, module.id) : "",
       };
       if (file.section != null) {

@@ -48,11 +48,18 @@ function unhide(editor: Editor, match: { from: number; to: number }) {
 // Terms from a find request still to try, the first being the one searched.
 type PendingFind = { terms: string[]; editor: Editor; request: NonNullable<typeof findRequestStore.state> };
 
-export function FindBar() {
+export function FindBar({ scoped }: { scoped?: { editor: Editor | null; root: { current: HTMLElement | null } } }) {
   const router = useRouter();
   const { activeEditor } = useActiveEditor();
-  const editor = activeEditor?.editor ?? null;
-  const isReady = activeEditor?.isReady ?? false;
+  const editor = scoped ? scoped.editor : activeEditor?.editor ?? null;
+  const isReady = scoped ? !!editor : activeEditor?.isReady ?? false;
+  const scope = scoped?.root;
+  const acceptsFind = () => {
+    const focused = document.activeElement;
+    return scope ? !!scope.current?.contains(focused) : !focused?.closest("[data-markdown-document]");
+  };
+  const acceptsFindRef = useRef(acceptsFind);
+  acceptsFindRef.current = acceptsFind;
   const findRequest = useSelector(findRequestStore, (request) => request);
   const pendingFind = useRef<PendingFind | null>(null);
   useEffect(() => router.subscribe("onBeforeNavigate", ({ toLocation }) => {
@@ -75,7 +82,7 @@ export function FindBar() {
   const [focusRequest, setFocusRequest] = useState<{ withReplace: boolean } | null>(null);
   useLayoutEffect(() => {
     if (!focusRequest || !isOpen) return;
-    const input = focusRequest.withReplace ? replaceInput.current : searchInput.current;
+    const input = focusRequest.withReplace && replaceInput.current ? replaceInput.current : searchInput.current;
     input?.focus();
     input?.select();
   }, [focusRequest, isOpen]);
@@ -98,13 +105,18 @@ export function FindBar() {
     },
   });
 
+  const wasOpen = useRef(false);
   // The bar's fields are the source of truth; a newly opened note picks them up.
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     if (!isOpen) {
-      editor.commands.clearSearch();
+      // Closing also cancels a debounced search whose term isn't applied yet.
+      // A fresh editor with a closed bar needs no transaction.
+      if (wasOpen.current || editor.storage.findAndReplace.searchTerm) editor.commands.clearSearch();
+      wasOpen.current = false;
       return;
     }
+    wasOpen.current = true;
     editor
       .chain()
       .setCaseSensitive(caseSensitive)
@@ -198,6 +210,7 @@ export function FindBar() {
 
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!acceptsFindRef.current()) return;
       const find = action("find.open");
       const replace = action("find.replace");
       if ((bindsInJS(find, usesNativeMenuShortcuts()) && matchesShortcut(event, find.keys)) || matchesShortcut(event, replace.keys)) {
@@ -210,7 +223,7 @@ export function FindBar() {
       }
     };
     const handleFind = () => {
-      if (document.activeElement?.closest('.pdf-viewer, #pdf-toolbar')) return;
+      if (!acceptsFindRef.current() || document.activeElement?.closest('.pdf-viewer, #pdf-toolbar')) return;
       handlers.current.open(false);
     };
 
@@ -224,7 +237,7 @@ export function FindBar() {
 
   // Requests run once their note is open and has restored its view.
   useEffect(() => {
-    if (!findRequest || !editor || editor.isDestroyed || !isReady) return;
+    if (scoped || !findRequest || !editor || editor.isDestroyed || !isReady) return;
     if (findRequest.moduleId && findRequest.moduleId !== activeEditor?.moduleId) {
       return;
     }
@@ -268,6 +281,7 @@ export function FindBar() {
   };
 
   const replaceMatches = (all: boolean) => {
+    if (!editor.isEditable) return;
     const command = all ? editor.commands.replaceAll : editor.commands.replace;
     const focused = getFocusedSectionRange(editor.state);
     if (!focused) {
@@ -294,5 +308,5 @@ export function FindBar() {
   };
   const replace = () => replaceMatches(false);
 
-  return <FindBarView searchInput={searchInput} replaceInput={replaceInput} searchTerm={searchTerm} setSearchTerm={setSearchTerm} replaceTerm={replaceTerm} setReplaceTerm={setReplaceTerm} showReplace={showReplace} setShowReplace={setShowReplace} caseSensitive={caseSensitive} setCaseSensitive={setCaseSensitive} option={{ kind: "regex", pressed: useRegex, onToggle: () => setUseRegex(value => !value) }} search={search ?? null} hasResults={hasResults} goToPrevious={goToPrevious} goToNext={goToNext} close={close} handleKeyDown={handleKeyDown} replace={replace} replaceMatches={replaceMatches} />;
+  return <FindBarView readOnly={!editor.isEditable} searchInput={searchInput} replaceInput={replaceInput} searchTerm={searchTerm} setSearchTerm={setSearchTerm} replaceTerm={replaceTerm} setReplaceTerm={setReplaceTerm} showReplace={showReplace} setShowReplace={setShowReplace} caseSensitive={caseSensitive} setCaseSensitive={setCaseSensitive} option={{ kind: "regex", pressed: useRegex, onToggle: () => setUseRegex(value => !value) }} search={search ?? null} hasResults={hasResults} goToPrevious={goToPrevious} goToNext={goToNext} close={close} handleKeyDown={handleKeyDown} replace={replace} replaceMatches={replaceMatches} />;
 }

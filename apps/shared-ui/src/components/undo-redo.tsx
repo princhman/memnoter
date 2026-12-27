@@ -1,16 +1,15 @@
 import { action, formatKeys } from "@/lib/shortcuts";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { ToolButton } from "./ui/tool-button";
-import { LocateFixed, Redo2, Undo2 } from "lucide-react";
-import { useEditorState } from "@tiptap/react";
+import { Redo2, Undo2 } from "lucide-react";
+import { useEditorState, type Editor } from "@tiptap/react";
 import { useSelector } from "@tanstack/react-store";
 import { reviewActionsStore } from "@/lib/review-actions";
 
-// Undo and redo for the open note, or for grades while reviewing, where a
-// go-to action also opens the shown card in its note.
-export function UndoRedo() {
+// Undo and redo for the open note, or for grades while reviewing.
+export function UndoRedo({ forEditor }: { forEditor?: Editor }) {
   const { activeEditor } = useActiveEditor();
-  const editor = activeEditor?.editor ?? null;
+  const editor = forEditor ?? activeEditor?.editor ?? null;
   const review = useSelector(reviewActionsStore, (state) => state);
   const history = useEditorState({
     editor,
@@ -48,14 +47,7 @@ export function UndoRedo() {
       canRedo={review.canRedo}
       onUndo={review.undo}
       onRedo={review.redo}
-    >
-      <ToolButton label="Go to card in note" side="bottom"
-          disabled={!review.edit}
-          onClick={() => review.edit?.()}
-        >
-          <LocateFixed />
-        </ToolButton>
-    </HistoryButtons>
+    />
   );
 }
 
@@ -64,13 +56,11 @@ export function HistoryButtons({
   canRedo,
   onUndo,
   onRedo,
-  children,
 }: {
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  children?: React.ReactNode;
 }) {
   return (
     <div>
@@ -89,7 +79,6 @@ export function HistoryButtons({
         >
           <Redo2 />
         </ToolButton>
-      {children}
     </div>
   );
 }

@@ -23,6 +23,9 @@ import { RESTART_REQUEST_EVENT } from "@/lib/updater";
 
 const restorePending = isRestoring;
 
+const saveErrorClass = "max-h-[min(10rem,25dvh)] overflow-y-auto overscroll-contain wrap-anywhere";
+const saveActionClass = "h-auto min-h-7 max-w-full whitespace-normal wrap-anywhere any-pointer-coarse:min-h-11";
+
 const IMAGE_ERRORS_TOAST = "image-errors";
 const SAVE_FAILING_TOAST = "save-failing";
 
@@ -83,26 +86,26 @@ const SaveStatus = () => {
   useEffect(() => {
     const id = "pdf-annotation-saves";
     if (!annotations.failing) { toast.dismiss(id); return; }
-    toast("PDF annotations not saved", { id, duration: Infinity, description: annotations.lastError ?? undefined,
-      action: { label: "Retry annotations", onClick: event => { event.preventDefault(); if (!blocked) retryPdfAnnotationSaves(); } } });
+    toast.error("PDF annotations not saved", { id, duration: Infinity, descriptionClassName: saveErrorClass, description: annotations.lastError ?? undefined,
+      action: <Button size="xs" className={saveActionClass} disabled={blocked} onClick={() => retryPdfAnnotationSaves()}>Retry annotations</Button> });
   }, [annotations, blocked]);
 
   useEffect(() => {
     const id = "word-document-saves";
     if (wordFailing) {
-      toast("Document not saved", {
-        id, duration: Infinity, description: wordLastError ?? undefined,
-        action: { label: "Retry", onClick: event => { event.preventDefault(); if (!blocked) void retryWordDocumentSaves(); } },
+      toast.error("Document not saved", {
+        id, duration: Infinity, descriptionClassName: saveErrorClass, description: wordLastError ?? undefined,
+        action: <Button size="xs" className={saveActionClass} disabled={blocked} onClick={() => void retryWordDocumentSaves()}>Retry</Button>,
       });
       return;
     }
     if (wordAttemptStartedAt == null) { toast.dismiss(id); return; }
-    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity }), Math.max(0, 15_000 - (Date.now() - wordAttemptStartedAt)));
+    const timer = setTimeout(() => toast("Saving document…", { id, duration: Infinity, description: null, action: null }), Math.max(0, 15_000 - (Date.now() - wordAttemptStartedAt)));
     return () => clearTimeout(timer);
   }, [wordFailing, wordLastError, wordAttemptStartedAt, blocked]);
 
-  // Both messages stay for as long as the problem does. Their actions keep
-  // the toast open (preventDefault): it goes away only when the cause does.
+  // Sonner dismisses its built-in cancel button even after preventDefault.
+  // Render both image actions ourselves so a failed retry stays visible.
   useEffect(() => {
     if (!imageErrors.length) {
       if (showingImageError.current) toast.dismiss(IMAGE_ERRORS_TOAST);
@@ -112,19 +115,23 @@ const SaveStatus = () => {
     showingImageError.current = true;
     toast.error("Image changes could not be saved", {
       id: IMAGE_ERRORS_TOAST,
+      descriptionClassName: saveErrorClass,
       description: <>{imageErrors.map((error, index) => <p key={index}>{error}</p>)}</>,
       duration: Infinity,
-      cancel: { label: "Retry images", onClick: event => { event.preventDefault(); if (!blocked) void retryFailedImages(); } },
-      action: { label: "Discard failed image operations", onClick: event => { event.preventDefault(); if (!blocked) discardFailedImages(); } },
+      action: <div className="flex w-full min-w-0 flex-wrap justify-end gap-2">
+        <Button size="xs" className={saveActionClass} disabled={blocked} onClick={() => void retryFailedImages()}>Retry images</Button>
+        <Button size="xs" variant="destructive" className={saveActionClass} disabled={blocked} onClick={() => discardFailedImages()}>Discard failed image operations</Button>
+      </div>,
     });
   }, [imageErrors, blocked]);
   useEffect(() => {
     if (!failing) { toast.dismiss(SAVE_FAILING_TOAST); return; }
     toast.error("Not saved", {
       id: SAVE_FAILING_TOAST,
+      descriptionClassName: saveErrorClass,
       description: lastError ?? undefined,
       duration: Infinity,
-      action: { label: "Retry", onClick: event => { event.preventDefault(); void saveQueue.flush(); } },
+      action: <Button size="xs" className={saveActionClass} onClick={() => void saveQueue.flush()}>Retry</Button>,
     });
   }, [failing, lastError]);
 
@@ -182,7 +189,7 @@ const SaveStatus = () => {
             <DialogTitle>{closingWindow ? "Close without saving?" : "Quit without saving?"}</DialogTitle>
             <DialogDescription>
               Some changes could not be saved. Unsaved changes in this window will be lost if you continue.
-              {exitError && <span role="alert" className="block">{exitError}</span>}
+              {exitError && <span role="alert" className="mt-2 block max-h-[25dvh] overflow-y-auto wrap-anywhere text-destructive">{exitError}</span>}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

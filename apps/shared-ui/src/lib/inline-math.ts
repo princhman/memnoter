@@ -4,6 +4,8 @@ import { Node as PMNode, type ResolvedPos } from "@tiptap/pm/model";
 import { Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { renderLatex } from "@/lib/latex-render";
+import { autoUpdate, computePosition, flip, hide, offset, shift, size } from "@floating-ui/dom";
+import { selectionContainsImage } from "./editor-input";
 import { createMathIndex } from "./math-index";
 
 declare module "@tiptap/core" {
@@ -40,6 +42,48 @@ export function renderKatex(el: HTMLElement, tex: string, displayMode = false) {
   } catch {
     el.textContent = tex;
   }
+}
+
+// The widget is mounted just before the formula. Position against the visible
+// source so a flipped panel clears the whole line, including wrapped formulas.
+function positionPreview(anchor: HTMLElement, box: HTMLElement) {
+  let stop: (() => void) | undefined;
+  let disposed = false;
+  queueMicrotask(() => {
+    if (disposed || !anchor.isConnected) return;
+    const source = anchor.nextElementSibling ?? anchor;
+    const pane = anchor.closest(".app-scroll-container");
+    const update = () => {
+      const style = getComputedStyle(anchor);
+      const padding = {
+        top: 8 + (parseFloat(style.getPropertyValue("--top-inset")) || 0),
+        bottom: 8 + (parseFloat(style.getPropertyValue("--bottom-inset")) || 0),
+        left: 8, right: 8,
+      };
+      void computePosition(source, box, {
+        placement: "top-start",
+        middleware: [
+          offset(6), flip({ padding, crossAxis: false }), shift({ padding }),
+          size({ padding, apply({ availableWidth }) {
+            box.style.maxWidth = `${Math.max(0, availableWidth)}px`;
+          } }),
+          hide({ padding }),
+        ],
+      }).then(({ x, y, middlewareData }) => {
+        if (disposed) return;
+        Object.assign(box.style, {
+          left: `${x}px`, top: `${y}px`,
+          visibility: middlewareData.hide?.referenceHidden ? "hidden" : "visible",
+        });
+      });
+    };
+    const stopPositioning = autoUpdate(source, box, update);
+    // Native keyboard and toolbar insets can change without a viewport resize.
+    const insets = new MutationObserver(update);
+    if (pane) insets.observe(pane, { attributes: true, attributeFilter: ["data-top-inset", "data-bottom-inset"] });
+    stop = () => { stopPositioning(); insets.disconnect(); };
+  });
+  return () => { disposed = true; stop?.(); };
 }
 
 /**
@@ -85,7 +129,7 @@ export const InlineMath = Node.create<InlineMathOptions>({
         (tex) =>
         ({ state, tr, dispatch }) => {
           const { from, to, $from } = state.selection;
-          if ($from.parent.type.spec.code) return false;
+          if ($from.parent.type.spec.code || selectionContainsImage(state.selection)) return false;
           const text = tex ?? state.doc.textBetween(from, to, " ");
           const node = this.type.create(null, text ? state.schema.text(text) : null);
 
@@ -101,6 +145,7 @@ export const InlineMath = Node.create<InlineMathOptions>({
         () =>
         ({ state, tr, dispatch, commands }) => {
           const { from, to } = state.selection;
+          if (selectionContainsImage(state.selection)) return false;
           const found: { pos: number; node: PMNode }[] = [];
           state.doc.nodesBetween(from, to, (node, pos) => {
             if (node.type === this.type) found.push({ pos, node });
@@ -315,6 +360,16 @@ export const InlineMath = Node.create<InlineMathOptions>({
     const name = this.name;
     const type = this.type;
     const collect = createMathIndex(name);
+    // A zero-width replaced element gives Chromium a caret stop without
+    // inserting characters into the source. WebKit needs side 1 to draw
+    // the caret before a formula, including an empty one.
+    const anchor = () => {
+      const image = document.createElement("img");
+      image.style.cssText = "width: 0; height: 1em; display: inline;";
+      image.alt = "";
+      image.setAttribute("aria-hidden", "true");
+      return image;
+    };
     const pluginKey = new PluginKey<{ nodes: ReturnType<typeof collect> }>("inlineMath");
     const editor = this.editor;
     const renderActions = this.options.renderPreviewActions;
@@ -334,7 +389,8 @@ export const InlineMath = Node.create<InlineMathOptions>({
       anchor.appendChild(box);
 
       const dispose = renderActions?.(actions, editor);
-      if (dispose) previewRoots.set(anchor, dispose);
+      const stop = positionPreview(anchor, box);
+      previewRoots.set(anchor, () => { stop(); dispose?.(); });
       return anchor;
     };
     const previewSpec = {
@@ -421,8 +477,21 @@ export const InlineMath = Node.create<InlineMathOptions>({
             if (!pluginState || !pluginState.nodes.length)
               return DecorationSet.empty;
 
-            const { from, to, empty } = state.selection;
+            const { from, to, empty, $from, $to } = state.selection;
             const decos: Decoration[] = [];
+            // Only a selection endpoint can display a caret. Text already
+            // provides a native stop; keep inert widgets out of other rows.
+            for (const edge of empty ? [$from] : [$from, $to]) {
+              if (edge.textOffset || edge.parent.type === type) continue;
+              if (edge.nodeAfter?.type === type && !edge.nodeBefore?.isText) {
+                decos.push(Decoration.widget(edge.pos, anchor, { side: 1, key: "math-before", raw: true }));
+              } else if (edge.nodeBefore?.type === type && !edge.nodeAfter) {
+                decos.push(Decoration.widget(edge.pos, anchor, { side: 1, key: "math-after", raw: true }));
+              }
+            }
+            if (empty && $from.parent.type !== type) {
+              return decos.length ? DecorationSet.create(state.doc, decos) : DecorationSet.empty;
+            }
 
             for (const { pos, size, tex } of pluginState.nodes) {
               const end = pos + size;
@@ -446,30 +515,11 @@ export const InlineMath = Node.create<InlineMathOptions>({
                   );
                 }
               } else {
-                // Give a formula-only paragraph real line-height caret stops on
-                // both sides without adding characters to the saved document.
-                const anchor = () => {
-                  const image = document.createElement("img");
-                  // An editable replaced element gives Chromium a caret stop
-                  // without text that could swallow input in an ignored widget.
-                  image.style.cssText = "width: 0; height: 1em; display: inline;";
-                  image.alt = "";
-                  image.setAttribute("aria-hidden", "true");
-                  return image;
-                };
-                decos.push(
-                  // side 1 keeps a caret before the formula in front of this
-                  // anchor. Between them, WebKit draws it after an empty one.
-                  Decoration.widget(pos, anchor, { side: 1, key: "math-before", raw: true }),
-                  ...(state.doc.resolve(end).nodeAfter ? [] : [
-                    Decoration.widget(end, anchor, { side: 1, key: "math-after", raw: true }),
-                  ]),
-                );
                 const selected = !empty && from <= pos && to >= end;
                 if (selected) {
                   decos.push(
                     Decoration.node(
-                      pos, end, { class: "is-selected" }, { mathSelected: true },
+                      pos, end, { class: "is-selected" },
                     ),
                   );
                 }

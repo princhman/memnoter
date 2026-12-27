@@ -107,6 +107,10 @@ The orchestrator decides how work splits; the user doesn't have to.
 - Before moving a batch forward, re-read its issues' states and new replies.
   An issue the user moved back to **In Progress** goes back to work, whatever
   was approved before.
+- When the user mentions a future idea or wish, ask "Sounds like a new issue,
+  create one?" and say what you would put in it (title and Decisions in their
+  words). Create it once they agree.
+  <!-- 2026-12-19: "for future just say - sounds like a new issue, create one? and say what you are going to put in it" -->
 - Create Linear issues only when the user explicitly asks. During live pair
   sessions, track feedback by the user's item numbers in briefs and replies;
   do not create issues or upload their screenshots to Linear automatically.
@@ -235,8 +239,9 @@ compare before recording; preserve local edits when updating the checkout.
   in `apps/ios/README.md`. The recorder only writes frames when the screen
   changes, so drive the scenario while recording.
 - **minipc** can make Chromium/WebKit proof only (no iOS, no macOS).
-- **Uploads:** share proof in the user's Workbench session as described in
-  `AGENTS.md`. Delete local recordings and screenshots after successful upload.
+- **Uploads:** share proof in the user's Workbench session and add it to
+  the issue's **Evidence** section, both as described in `AGENTS.md`.
+  Delete local recordings and screenshots after successful upload.
 
 **Profiling** (verified on the Mac 2026-11-11 unless marked):
 

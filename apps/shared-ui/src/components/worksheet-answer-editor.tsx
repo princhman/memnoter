@@ -5,7 +5,7 @@ import { MODULE_CONTENT_SYNCED_EVENT } from "@/lib/sync/apply-remote";
 import { Pencil } from "lucide-react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import * as Y from "yjs";
-import { ySyncPluginKey } from "@tiptap/y-tiptap";
+import { absolutePositionToRelativePosition, ProsemirrorBinding, relativePositionToAbsolutePosition, ySyncPluginKey } from "@tiptap/y-tiptap";
 import { noteExtensions, isNoteFromNewerVersion } from "@/lib/editor-schema";
 import { isSchemaReadOnly } from "@/lib/guarded-collaboration";
 import { watchWriteAdmission } from "@/lib/write-lifecycle";
@@ -29,7 +29,7 @@ import { Button } from "./ui/button";
 
 // Same persisted schema and commands as notes, with a private document and no
 // note module registration, view persistence, indexing or flashcard side effects.
-type DrawingResult = { status: string; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId?: string | null; asCopy: boolean; hasChanges: boolean };
+type DrawingResult = { draftId?: string | null; status: string; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId?: string | null; asCopy: boolean; hasChanges: boolean };
 type PendingDrawing = { imageId: string; sourceId: string | null; result?: DrawingResult; copyId?: string; anchorId?: string };
 type AnswerOwner = { readOnly?: boolean; moduleId: string; attemptId: string; revisionId: string; leafPartId: string; answer?: Bank["answers"][string]; flushDurable: () => Promise<void> };
 const ANSWER_ACTIONS = ["Text", "Table", "Bullet list", "Numbered list", "Code block", "Mermaid diagram", "Quote", "Drawing", "Foldable block", "Image", "Inline math", "Math block", "Add row above", "Add row below", "Add column left", "Add column right", "Delete row", "Delete column", "Toggle header row", "Delete table"];
@@ -54,7 +54,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
   const acknowledgeDrawing = (draft: PendingDrawing, discarded = false) => isNativeHost()
     ? call("worksheet_drawing_committed", { ...drawingArgs(draft), discarded,
       publishedSourceId: draft.result?.source?.id, publishedPreviewId: draft.result?.preview?.id })
-    : call("drawing_committed", { moduleId: owner.moduleId, imageId: draft.imageId });
+    : call("drawing_committed", { moduleId: owner.moduleId, imageId: draft.imageId, draftId: draft.result?.draftId });
   const hasDrawing = (current: import("@tiptap/core").Editor, draft: PendingDrawing) => {
     let found = false;
     current.state.doc.descendants(node => {
@@ -78,10 +78,15 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
   };
   const insertImages = (current: import("@tiptap/core").Editor, images: File[], position: number) => {
     void writeOperation(async permit => {
+      const binding: unknown = ySyncPluginKey.getState(current.state)?.binding;
+      if (!(binding instanceof ProsemirrorBinding) || binding.doc !== doc) throw new Error("The answer is not ready for images.");
+      const destination = absolutePositionToRelativePosition(position, binding.type, binding.mapping);
       const saved = await Promise.all(images.map(file => saveImage(file, permit)));
       assertWritable(permit);
       if (current.isDestroyed || !current.isEditable) throw new Error("The answer was closed before images could be inserted.");
-      current.commands.insertContentAt(position, saved.map(file => ({ type: "image", attrs: { fileId: file.id, imageId: crypto.randomUUID() } })));
+      const target = relativePositionToAbsolutePosition(doc, binding.type, destination, binding.mapping);
+      if (target === null) throw new Error("The image destination was removed. Choose another position.");
+      current.commands.insertContentAt(target, saved.map(file => ({ type: "image", attrs: { fileId: file.id, imageId: crypto.randomUUID() } })));
     }).catch(cause => setDrawingError(String(cause)));
   };
   const publishDrawing = async (current: import("@tiptap/core").Editor, draft: PendingDrawing) => {
@@ -180,7 +185,9 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
       class: "tiptap worksheet-answer-input",
       "aria-label": `Your answer for question ${label}`,
       "data-answer-empty": String(state.doc.childCount === 1 && state.doc.firstChild?.type.name === "paragraph" && state.doc.firstChild.content.size === 0),
-      "data-placeholder": placeholder ?? "Type your answer here, or type /drawing to insert a drawing.",
+      "data-placeholder": owner.readOnly ? "No written answer" : placeholder ?? (capabilities.worksheetDrawing
+        ? "Type your answer here, or type /drawing to insert a drawing."
+        : "Type your answer here."),
       autocapitalize: "off", autocorrect: "off",
     }) },
     onFocus: ({ editor }) => { lastFocusedEditor.current = editor; },
@@ -247,7 +254,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
     return () => { cancelled = true; };
   }, [pending, drawingBusy, editor]);
   return <div data-worksheet-answer={JSON.stringify([owner.moduleId, owner.attemptId, owner.revisionId, owner.leafPartId])}>
-    {blocked && <p role="alert">This answer contains content from a newer app version. Update the app to edit it; the original is retained.</p>}
+    {blocked && <p role="alert" className="text-sm text-destructive">This answer contains content from a newer app version. Update the app to edit it. The original is retained.</p>}
     <div hidden={blocked}>
       <FilesContext.Provider value={{ moduleId: owner.moduleId, files, flashcards: false, worksheet: true, saveImage,
         readImage: async fileId => { const read = await call<{ bytes: number[]; file_type: string }>("read_file", { moduleId: owner.moduleId, fileId }); return new Blob([new Uint8Array(read.bytes)], { type: read.file_type }); },
@@ -282,7 +289,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
       {/* Open the drawing itself to resume. A failed publication keeps its retry action. */}
       {!owner.readOnly && pending?.result && (!isNativeHost() || recoverable) && !drawingBusy && capabilities.worksheetDrawing &&
         <Button size="sm" variant="ghost" onClick={() => { if (editor) void runDrawing(editor, pending, true); }}>Retry drawing save</Button>}
-      {drawingError && <p role="alert" className="text-sm text-destructive">{drawingError}</p>}
+      {drawingError && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{drawingError}</p>}
       <WorksheetDrawings {...owner} inlineSources={inlineSources} />
     </div>
   </div>;
@@ -372,7 +379,7 @@ export function WorksheetAnswerEditor({ label, load, refresh, save, flush, autoF
   useEffect(() => {
     if (!hasDraft) resumeRefresh.current?.();
   }, [hasDraft]);
-  if (error) return <div role="alert" className="text-sm text-destructive">{error} <Button size="sm" variant="ghost" onClick={() => setRetry(value => value + 1)}>Retry opening answer</Button></div>;
+  if (error) return <div role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{error} <Button size="sm" variant="ghost" onClick={() => setRetry(value => value + 1)}>Retry opening answer</Button></div>;
   return answer ? <AnswerEditor doc={answer.doc} label={label} owner={owner} autoFocus={autoFocus} placeholder={placeholder}
-    save={doc => { if (doc === answer.doc) saveAnswer(doc, answer.expected); }} flush={() => callbacks.current.flush()} /> : <p role="status">Loading answer…</p>;
+    save={doc => { if (doc === answer.doc) saveAnswer(doc, answer.expected); }} flush={() => callbacks.current.flush()} /> : <p role="status" className="text-sm text-muted-foreground">Loading answer…</p>;
 }

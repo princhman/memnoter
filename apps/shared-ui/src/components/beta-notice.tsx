@@ -17,7 +17,7 @@ export function BetaNotice() {
       Memnoter is in beta, so bugs are expected. Please send a report or message to{" "}
       <a
         href={`mailto:${feedbackEmail}`}
-        className="underline underline-offset-3 hover:text-foreground"
+        className="text-link underline underline-offset-3 hover:text-foreground"
         onClick={(event) => {
           event.preventDefault();
           openLink(event.currentTarget.href);
@@ -28,7 +28,7 @@ export function BetaNotice() {
       or{" "}
       <a
         href="https://github.com/princhman/memnoter/issues"
-        className="underline underline-offset-3 hover:text-foreground"
+        className="text-link underline underline-offset-3 hover:text-foreground"
         onClick={(event) => {
           event.preventDefault();
           openLink(event.currentTarget.href);
@@ -55,7 +55,7 @@ export function BetaBadge() {
         Beta
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Memnoter Beta</DialogTitle>
             <DialogDescription><BetaNotice /></DialogDescription>

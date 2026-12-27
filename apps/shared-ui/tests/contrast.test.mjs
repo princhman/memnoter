@@ -26,6 +26,18 @@ test('light and dark rendered UI contrast', async () => {
       }, dark);
       await page.evaluate(() => window.renderContrastControls());
       await page.evaluate(() => document.fonts.ready);
+      const primaryColors = await page.evaluate(() => {
+        const sample = document.createElement('span');
+        sample.style.backgroundColor = 'var(--primary)';
+        document.body.append(sample);
+        const expected = getComputedStyle(sample).backgroundColor;
+        sample.remove();
+        return [...document.querySelectorAll('[data-primary-action]')].map(button => ({
+          expected, actual: getComputedStyle(button).backgroundColor,
+        }));
+      });
+      assert.equal(primaryColors.length, 3);
+      for (const colors of primaryColors) assert.equal(colors.actual, colors.expected, 'primary actions use the canonical accent in either theme');
       const pairs = await page.evaluate(measureContrast);
       assert.ok(pairs.length > 10, 'real controls must be measured');
       report.push(...pairs.map(pair => ({ theme: dark ? 'dark' : 'light', ...pair })));

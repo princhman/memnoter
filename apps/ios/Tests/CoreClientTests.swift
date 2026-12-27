@@ -2,6 +2,38 @@ import XCTest
 import Security
 @testable import Memnoter
 final class CoreClientTests: XCTestCase {
+    @MainActor func testBackupStopsOnFailedEditorFlushAndIncludesSuccessfulFlush() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = try await CoreClient.open(directory)
+        let before: [Backup] = try await client.call("list_backups", Empty())
+        do {
+            try await Backup.create(client: client) { throw CocoaError(.fileWriteOutOfSpace) }
+            XCTFail("A failed flush must prevent a snapshot")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
+        let failed: [Backup] = try await client.call("list_backups", Empty())
+        XCTAssertEqual(before.map(\.id), failed.map(\.id))
+
+        try await Backup.create(client: client) {
+            let _: String = try await client.call("create_module", NameArgs(name: "Pending"))
+        }
+        let backups: [Backup] = try await client.call("list_backups", Empty())
+        let snapshot = try XCTUnwrap(backups.first)
+        let _: String = try await client.call("create_module", NameArgs(name: "Later"))
+        try await client.write("restore_backup", BackupArgs(id: snapshot.id))
+        let modules: [NoteModule] = try await client.call("modules", Empty())
+        XCTAssertTrue(modules.contains { $0.name == "Pending" })
+        XCTAssertFalse(modules.contains { $0.name == "Later" })
+    }
+
+    func testBackupTimestampsDistinguishSameDaySnapshots() {
+        let first = Backup(id: "first", created_at: 1_700_000_000_000)
+        let second = Backup(id: "second", created_at: first.created_at + 1_000)
+        XCTAssertNotEqual(first.timestamp, second.timestamp)
+    }
+
     func testSwiftJSONAcrossRealFFI() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -87,6 +119,10 @@ final class SyncTransportTests: XCTestCase {
         let sync = SyncClient(core: core, session: session)
         let (token, user, isNew) = try await sync.signIn(server: "https://mock.local", email: "a@example.com", code: "123456")
         XCTAssertEqual(token, "test-token"); XCTAssertEqual(user, "user"); XCTAssertTrue(isNew)
+        try await sync.deleteVerifiedAccount(server: "https://mock.local", token: token)
+        XCTAssertNil(sync.account)
+        do { try await sync.deleteVerifiedAccount(server: "https://mock.local", token: "expired"); XCTFail("Expired verification must fail") }
+        catch { XCTAssertEqual(error.localizedDescription, "Sign in again") }
         do { _ = try await sync.api("https://mock.local", "/v1/key", token: "expired"); XCTFail("401 must reject") }
         catch { XCTAssertEqual(error.localizedDescription, "Sign in again") }
     }
@@ -117,14 +153,13 @@ final class SyncTransportTests: XCTestCase {
 }
 
 final class NativeSyncEndToEndTests: XCTestCase {
-    /// Run with scripts/sync-dev.sh's Worker on localhost:8787. No real account/data is used.
+    /// scripts/check-ios.sh owns the Worker. No real account/data is used.
     @MainActor func testTwoNativeDatabasesMergeConcurrentYjsEdits() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 3
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        do { _ = try await session.data(from: URL(string: "http://localhost:8787")!) }
-        catch { throw XCTSkip("Start the local sync Worker on port 8787 for native E2E") }
+        _ = try await session.data(from: URL(string: "http://localhost:8787")!)
         try requireKeychainAccess()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -362,6 +397,30 @@ private final class UpdateGateServer: URLProtocol, @unchecked Sendable {
 }
 
 final class UpdateNoticeTests: XCTestCase {
+    func testRequiredNoticeOverridesOptionalDismissalAndNeverReopens() {
+        var state = UpdateNoticePresentation()
+        XCTAssertEqual(state.next(required: false, availableVersion: "2.0", dismissedVersion: nil,
+                                  lastOptionalShown: 0, now: 90_000), .optionalUpdate)
+        XCTAssertEqual(state.next(required: true, availableVersion: "2.0", dismissedVersion: "2.0",
+                                  lastOptionalShown: 90_000, now: 90_001), .requiredUpdate)
+        for required in [true, false, true] {
+            XCTAssertNil(state.next(required: required, availableVersion: "3.0", dismissedVersion: nil,
+                                    lastOptionalShown: 0, now: 200_000))
+        }
+    }
+
+    func testOptionalNoticeRespectsDismissedVersionAndDailyThrottle() {
+        var state = UpdateNoticePresentation()
+        XCTAssertNil(state.next(required: false, availableVersion: "2.0", dismissedVersion: "2.0",
+                                lastOptionalShown: 0, now: 90_000))
+        XCTAssertNil(state.next(required: false, availableVersion: "3.0", dismissedVersion: "2.0",
+                                lastOptionalShown: 90_000, now: 90_001))
+        XCTAssertEqual(state.next(required: false, availableVersion: "3.0", dismissedVersion: "2.0",
+                                  lastOptionalShown: 90_000, now: 176_400), .optionalUpdate)
+        XCTAssertNil(state.next(required: false, availableVersion: "4.0", dismissedVersion: nil,
+                                lastOptionalShown: 0, now: 300_000))
+    }
+
     @MainActor func testFileAndBlobRefusalsRequireUpdate() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -437,4 +496,28 @@ private final class AppStoreLookupServer: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+final class FileFolderLayoutTests: XCTestCase {
+    func testDeletedFolderReleasesFilesAndSubfoldersToLiveParent() {
+        let root = FileFolderRecord.folder(name: "Course", parent: nil, module: "m")
+        var old = FileFolderRecord.folder(name: "Old", parent: root.id, module: "m")
+        old.deleted = true
+        let child = FileFolderRecord.folder(name: "Notes", parent: old.id, module: "m")
+        let layout = FileFolderLayout(items: [child, old, root, .placement("doc", in: old.id, sortOrder: 0)], documentIds: ["doc"])
+        XCTAssertEqual(layout.locations["doc"], root.id)
+        XCTAssertEqual(layout.path(of: child.id), ["Course", "Notes"])
+        XCTAssertNil(layout.folder(old.id))
+    }
+
+    func testConflictingMovesBreakCycleAtLowestIdRegardlessOfOrder() {
+        var a = FileFolderRecord.folder(name: "A", parent: nil, module: "m")
+        let b = FileFolderRecord.folder(name: "B", parent: a.id, module: "m")
+        a.parent_id = b.id
+        for items in [[a, b], [b, a]] {
+            let layout = FileFolderLayout(items: items, documentIds: [])
+            XCTAssertEqual(layout.children(of: nil).map(\.id), [min(a.id, b.id)])
+            XCTAssertEqual(layout.path(of: max(a.id, b.id)).count, 2)
+        }
+    }
 }

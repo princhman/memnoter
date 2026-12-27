@@ -2,6 +2,10 @@ import type { NativeViewState } from "../editor-host/protocol";
 import { capabilities, postNativeEvent, isSecondaryWindow, isTauri, listen, windowViewStorage } from "./backend.ts";
 import { createStore, useSelector } from "@tanstack/react-store";
 
+export type SidebarHeadingDepth = 1 | 2 | 3 | "all";
+export const paragraphSpacings = { compact: 0.6, normal: 1, relaxed: 1.5, spacious: 2 } as const;
+export type ParagraphSpacing = keyof typeof paragraphSpacings;
+
 export type ModulePage = "notes" | "questions";
 
 // Where the reader was in a module, restored when it is opened again.
@@ -18,7 +22,7 @@ export type ModuleView = {
   foldedSections?: string[];
 };
 
-type ModuleNavigationPreference = "sidebarSections" | "foldableBlocksInOutline";
+type ModuleNavigationPreference = "sidebarSections" | "foldableBlocksInOutline" | "openNotesAsOutline";
 type ModuleNavigationOverrides = Record<string, Partial<Record<ModuleNavigationPreference, boolean>>>;
 
 type appState = {
@@ -31,12 +35,18 @@ type appState = {
   // Review shows a card due soon when none is due yet, as Anki does.
   learnAhead: boolean;
   skipCardsCreatedToday: boolean;
+  autoplayAudio: boolean;
+  // Review asks for basic and cloze answers to be typed, as Anki can.
+  typeAnswer: boolean;
   // List foldable block titles under their heading in the outline popup.
   foldableBlocksInOutline: boolean;
   sidebarSections: boolean;
   moduleNavigation: ModuleNavigationOverrides;
   autoCorrectPastedImages: boolean;
   swipeToNavigate: boolean;
+  openNotesAsOutline: boolean;
+  sidebarHeadingDepth: SidebarHeadingDepth;
+  paragraphSpacing: ParagraphSpacing;
 };
 
 declare global {
@@ -46,9 +56,11 @@ declare global {
 const RECENT_LIMIT = 20;
 
 const STORAGE_KEY = "app-state";
+const SIDEBAR_HEADING_DEPTH_KEY = "app-preference:sidebarHeadingDepth";
+const PARAGRAPH_SPACING_KEY = "app-preference:paragraphSpacing";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -60,16 +72,34 @@ const defaultState: appState = {
   recentModuleIds: [],
   learnAhead: false,
   skipCardsCreatedToday: false,
+  autoplayAudio: true,
+  typeAnswer: false,
   foldableBlocksInOutline: false,
   sidebarSections: false,
   moduleNavigation: {},
   autoCorrectPastedImages: false,
   swipeToNavigate: true,
+  openNotesAsOutline: false,
+  sidebarHeadingDepth: 1,
+  paragraphSpacing: "normal",
 };
+
+function parseParagraphSpacing(value: unknown): ParagraphSpacing {
+  return typeof value === "string" && value in paragraphSpacings ? value as ParagraphSpacing : "normal";
+}
+
+function parseSidebarHeadingDepth(value: unknown): SidebarHeadingDepth {
+  if (value === "all") return value;
+  if (value === 2 || value === "2") return 2;
+  if (value === 3 || value === "3") return 3;
+  return 1;
+}
 
 function normalizeState(value: Partial<appState> | null): appState {
   const state = { ...defaultState, ...value };
   state.autoCorrectPastedImages = state.autoCorrectPastedImages === true;
+  state.sidebarHeadingDepth = parseSidebarHeadingDepth(state.sidebarHeadingDepth);
+  state.paragraphSpacing = parseParagraphSpacing(state.paragraphSpacing);
   const pages = state.modulePageByModule;
   state.modulePageByModule = pages && typeof pages === "object" && !Array.isArray(pages)
     ? Object.fromEntries(Object.entries(pages).filter(([, page]) => page === "notes" || page === "questions"))
@@ -96,6 +126,8 @@ function loadState(): appState {
       const stored = localStorage.getItem(preferenceKey(name));
       view[name] = stored === null ? mainState[name] : stored === "true";
     }
+    view.sidebarHeadingDepth = parseSidebarHeadingDepth(localStorage.getItem(SIDEBAR_HEADING_DEPTH_KEY) ?? mainState.sidebarHeadingDepth);
+    view.paragraphSpacing = parseParagraphSpacing(localStorage.getItem(PARAGRAPH_SPACING_KEY) ?? mainState.paragraphSpacing);
     const navigation = localStorage.getItem(MODULE_NAVIGATION_KEY);
     view.moduleNavigation = navigation ? JSON.parse(navigation) ?? {} : mainState.moduleNavigation;
     return view;
@@ -114,7 +146,7 @@ export function saveState() {
   window.clearTimeout(saveTimeout);
   saveTimeout = undefined;
   if (capabilities.nativeViewState) {
-    const { skipCardsCreatedToday: _, ...viewState } = appStore.state;
+    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, ...viewState } = appStore.state;
     postNativeEvent("viewState", viewState);
     return;
   }
@@ -209,6 +241,16 @@ if (isTauri()) {
       appStore.setState(state => ({ ...state, moduleNavigation }));
       return;
     }
+    if (event.key === PARAGRAPH_SPACING_KEY) {
+      const paragraphSpacing = parseParagraphSpacing(event.newValue);
+      appStore.setState(state => ({ ...state, paragraphSpacing }));
+      return;
+    }
+    if (event.key === SIDEBAR_HEADING_DEPTH_KEY) {
+      const sidebarHeadingDepth = parseSidebarHeadingDepth(event.newValue);
+      appStore.setState(state => ({ ...state, sidebarHeadingDepth }));
+      return;
+    }
     const name = preferenceNames.find(name => preferenceKey(name) === event.key);
     if (name && event.newValue !== null) {
       const value = event.newValue === "true";
@@ -237,12 +279,45 @@ export function setModuleNavigationPreference(moduleId: string, name: ModuleNavi
   saveState();
 }
 
+/** Labs: whether this module's notes open as a table of contents. The Labs switch turns it on for every module. */
+export function opensAsContents(state: appState, moduleId: string) {
+  return state.openNotesAsOutline && moduleNavigationPreference(state, moduleId, "openNotesAsOutline");
+}
+
+export function setOpenNotesAsOutline(enabled: boolean) {
+  setPreference("openNotesAsOutline", enabled);
+}
+
+export function setSidebarHeadingDepth(value: string) {
+  const sidebarHeadingDepth = parseSidebarHeadingDepth(value);
+  if (isTauri()) {
+    try { localStorage.setItem(SIDEBAR_HEADING_DEPTH_KEY, String(sidebarHeadingDepth)); } catch { /* Storage may be unavailable. */ }
+  }
+  appStore.setState(state => ({ ...state, sidebarHeadingDepth }));
+}
+
+export function setParagraphSpacing(value: string) {
+  const paragraphSpacing = parseParagraphSpacing(value);
+  if (isTauri()) {
+    try { localStorage.setItem(PARAGRAPH_SPACING_KEY, paragraphSpacing); } catch { /* Storage may be unavailable. */ }
+  }
+  appStore.setState(state => ({ ...state, paragraphSpacing }));
+}
+
 export function setSwipeToNavigate(enabled: boolean) {
   setPreference("swipeToNavigate", enabled);
 }
 
 export function setAutoCorrectPastedImages(autoCorrectPastedImages: boolean) {
   appStore.setState(state => ({ ...state, autoCorrectPastedImages }));
+}
+
+export function setAutoplayAudio(autoplayAudio: boolean) {
+  setPreference("autoplayAudio", autoplayAudio);
+}
+
+export function setTypeAnswer(typeAnswer: boolean) {
+  setPreference("typeAnswer", typeAnswer);
 }
 
 export function setLearnAhead(learnAhead: boolean) {
@@ -254,7 +329,25 @@ export function setSkipCardsCreatedToday(skipCardsCreatedToday: boolean) {
 }
 
 if (capabilities.nativeViewState) {
+  void listen<Pick<appState, "learnAhead" | "autoCorrectPastedImages">>("editorPreferences", ({ payload }) => {
+    const { learnAhead, autoCorrectPastedImages } = payload;
+    if (appStore.state.learnAhead !== learnAhead || appStore.state.autoCorrectPastedImages !== autoCorrectPastedImages) {
+      appStore.setState(state => ({ ...state, learnAhead, autoCorrectPastedImages }));
+    }
+  });
   void listen<boolean>("skip-cards-created-today", ({ payload }) => {
     if (appStore.state.skipCardsCreatedToday !== payload) setSkipCardsCreatedToday(payload);
+  });
+}
+
+// The Editor setting reaches notes and agent replies through one CSS variable.
+if (typeof document !== "undefined" && isTauri()) {
+  const apply = (spacing: ParagraphSpacing) => document.documentElement.style.setProperty("--paragraph-spacing", String(paragraphSpacings[spacing]));
+  apply(appStore.state.paragraphSpacing);
+  let applied = appStore.state.paragraphSpacing;
+  appStore.subscribe(() => {
+    if (appStore.state.paragraphSpacing === applied) return;
+    applied = appStore.state.paragraphSpacing;
+    apply(applied);
   });
 }

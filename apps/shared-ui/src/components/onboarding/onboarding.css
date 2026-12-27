@@ -1,0 +1,250 @@
+.tour-overlay {
+  --tour-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  position: fixed;
+  z-index: 2000;
+  inset: 0;
+  color: var(--foreground);
+  isolation: isolate;
+}
+
+/* During the tour the panel and subtitles float over the app, which stays usable. */
+.tour-overlay[data-phase="tour"] { pointer-events: none; }
+body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
+/* The PDF quote bars sit at the bottom of the viewer: keep them clear of the
+   tour panel in the bottom-right corner. */
+body:has(.tour-panel) :is([data-pdf-quote-controls], :has(> .pdf-hint)) { padding-right: 212px; }
+
+.tour-welcome {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  background: color-mix(in oklch, var(--background) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(1.1);
+  animation: tour-fade 400ms ease-out both;
+}
+
+.tour-welcome-skip { position: absolute; top: 12px; right: 12px; animation: tour-fade 300ms ease-out 1200ms both; }
+
+.tour-welcome h1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 0.3em;
+  margin: 0;
+  font-size: clamp(30px, 5vw, 52px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.tour-welcome-to { animation: tour-rise 700ms var(--tour-ease) 250ms both; }
+.tour-welcome-name { display: inline-flex; align-items: center; gap: 0.22em; animation: tour-rise 700ms var(--tour-ease) 420ms both; }
+
+.tour-welcome img {
+  width: 1.15em;
+  height: 1.15em;
+  border-radius: 0.26em;
+  box-shadow: 0 6px 24px color-mix(in oklch, #5b4ce6 35%, transparent);
+  animation: tour-icon 900ms var(--tour-ease) 380ms both;
+}
+
+.tour-welcome p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: clamp(16px, 2vw, 20px);
+  animation: tour-rise 700ms var(--tour-ease) 900ms both;
+}
+
+.tour-welcome[data-leaving] {
+  animation: tour-leave 420ms ease-in forwards;
+}
+
+@keyframes tour-fade { from { opacity: 0; } }
+@keyframes tour-rise { from { opacity: 0; transform: translateY(10px); filter: blur(6px); } }
+@keyframes tour-icon { from { opacity: 0; transform: scale(0.55) rotate(-10deg); filter: blur(6px); } }
+@keyframes tour-leave { to { opacity: 0; transform: scale(1.02); filter: blur(4px); } }
+
+
+.tour-panel {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  /* Lifted above toasts, which share the bottom-right corner. */
+  translate: var(--tour-drag-x, 0px) calc(var(--tour-drag-y, 0px) - var(--tour-toasts, 0px));
+  transition: translate 300ms var(--tour-ease);
+  cursor: grab;
+  touch-action: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 196px;
+  /* Tall enough for an open section; only a short window scrolls the list. */
+  max-height: calc(100% - 32px - var(--tour-toasts, 0px));
+  padding: 4px;
+  pointer-events: auto;
+}
+
+.tour-panel[data-dragging] { cursor: grabbing; transition: none; user-select: none; }
+.tour-panel button { cursor: default; }
+/* A small bar on top says the panel can be dragged. */
+.tour-grip {
+  align-self: center;
+  width: 28px;
+  height: 4px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--foreground) 18%, transparent);
+}
+
+.tour-sections {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  /* No scrollbar over the rows; a faded edge shows there is more that way. */
+  scrollbar-width: none;
+  --fade-top: #000;
+  --fade-bottom: #000;
+  mask-image: linear-gradient(var(--fade-top), #000 12px, #000 calc(100% - 14px), var(--fade-bottom));
+}
+.tour-sections[data-more-above] { --fade-top: transparent; }
+.tour-sections[data-more-below] { --fade-bottom: transparent; }
+.tour-sections::-webkit-scrollbar { display: none; }
+
+.tour-pointer-layer {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  overflow: clip;
+  background: transparent;
+  pointer-events: none;
+}
+
+.tour-subtitle {
+  position: absolute;
+  bottom: 14px;
+  left: 0;
+  right: 0;
+  /* Centered by margins, so the fade-in translate never moves it sideways.
+     A fixed box, so lines of different length never resize it; it stays clear of the panel. */
+  margin-inline: auto;
+  width: min(760px, calc(100% - 2 * (196px + 32px)));
+  min-height: calc(2 * 1.35em + 16px);
+  display: grid;
+  place-items: center;
+  padding: 8px 18px;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.tour-subtitle:empty { visibility: hidden; }
+.tour-subtitle { transition: bottom 260ms var(--tour-ease); }
+
+/* Sits where toasts do, and leaves the app usable. */
+.tour-overlay[data-phase="end"] { pointer-events: none; }
+.tour-end {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  display: grid;
+  gap: 12px;
+  width: min(340px, calc(100% - 32px));
+  padding: 14px 14px 12px;
+  font-size: 0.875rem;
+  pointer-events: auto;
+  animation: tour-enter 240ms var(--tour-ease) both;
+}
+.tour-end h2 { margin: 0; font-size: 0.875rem; font-weight: 600; }
+.tour-end p { margin: 2px 0 0; color: var(--muted-foreground); }
+
+.tour-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+.tour-cursor {
+  z-index: 2;
+  display: none;
+  width: 22px;
+  height: 22px;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 30%));
+}
+
+.tour-cursor[data-visible] { display: block; }
+.tour-cursor svg { position: absolute; inset: 0; transform-origin: 4px 3px; transition: scale 120ms var(--tour-ease); }
+.tour-cursor[data-pressed] svg { scale: 0.84; }
+.tour-beam, .tour-cursor[data-beam="true"] .tour-arrow { display: none; }
+.tour-cursor[data-beam="true"] .tour-beam { display: block; }
+
+@keyframes tour-enter { from { opacity: 0; transform: translateY(6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-overlay *, .tour-overlay *::before, .tour-overlay *::after {
+    animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}
+
+/* Hides the app while a jump replays earlier steps. */
+.tour-veil {
+  position: absolute;
+  inset: 0;
+  background: var(--background);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease-out;
+}
+.tour-veil[data-on] { opacity: 1; transition-duration: 120ms; }
+
+.tour-cursor { transition: opacity 180ms ease-out; }
+.tour-cursor[data-typing] { opacity: 0; transition-duration: 260ms; }
+
+/* Keycaps for the shortcut the tour is pressing. */
+.tour-keys {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  scale: 0.92;
+  transform-origin: top left;
+  pointer-events: none;
+  transition: opacity 160ms ease-out, scale 160ms var(--tour-ease);
+}
+.tour-keys[data-on] { opacity: 1; scale: 1; transition-duration: 120ms; }
+.tour-keys kbd {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--popover);
+  box-shadow: 0 2px 0 var(--border), 0 6px 16px rgb(0 0 0 / 25%);
+  color: var(--popover-foreground);
+  font: 600 14px/1 var(--font-sans);
+}

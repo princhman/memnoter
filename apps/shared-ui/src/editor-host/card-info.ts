@@ -8,6 +8,7 @@ export function observeCardInfo(container: HTMLElement) {
   let outside = false;
   let touch: { target: Element; x: number; y: number } | null = null;
   const close = () => {
+    sizeChanges.disconnect();
     if (popup?.isConnected && popup.matches(':popover-open')) popup.hidePopover();
     dot?.removeAttribute('data-info-open');
     dot?.setAttribute('aria-expanded', 'false');
@@ -29,6 +30,7 @@ export function observeCardInfo(container: HTMLElement) {
     const below = anchor.bottom + 4;
     popup.style.top = `${Math.max(top, Math.min(below + size.height <= bottom ? below : anchor.top - size.height - 4, bottom - size.height))}px`;
   };
+  const sizeChanges = new ResizeObserver(position);
   const cardDot = (target: Element) => target.closest<HTMLElement>('.card-info');
   const handled = (target: Element) => !!dot || !!(container.contains(target) && cardDot(target));
   const cancel = (event: Event) => { event.preventDefault(); event.stopImmediatePropagation(); };
@@ -48,6 +50,7 @@ export function observeCardInfo(container: HTMLElement) {
     popup.setAttribute('popover', 'manual');
     popup.showPopover(); // Top layer escapes editor overflow without moving DOM/selection.
     position();
+    sizeChanges.observe(popup);
   };
   document.addEventListener('pointerdown', event => {
     const target = event.target;

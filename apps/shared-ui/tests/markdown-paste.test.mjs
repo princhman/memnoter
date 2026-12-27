@@ -125,3 +125,24 @@ test('group card boundaries survive Markdown soft breaks and list continuation',
   assert.equal(literal.content[0].type,'codeBlock');
   assert.equal(literal.content[0].content[0].text,'Q ::list\n::end');
 });
+
+test("clipboard prose survives metadata detection and blank fences fit the note schema", async () => {
+  const { schema } = await import("./support/editor.mjs");
+  const { MarkdownPaste } = await import("../src/lib/markdown-paste-plugin.ts");
+  const { EditorState } = await import("@tiptap/pm/state");
+  const [plugin] = MarkdownPaste.config.addProseMirrorPlugins();
+  const paste = source => {
+    const view = { state: EditorState.create({ schema }), dispatch(tr) { this.state = this.state.apply(tr); } };
+    const clipboardData = { files: [], getData(type) { return type === "text/plain" ? source : ""; } };
+    assert.equal(plugin.props.handleDOMEvents.paste(view, { clipboardData, preventDefault() {} }), true);
+    view.state.doc.check();
+    return view.state.doc;
+  };
+  assert.equal(paste("x ^2").textContent, "x ^2");
+  assert.equal(paste("---\nImportant\n---\nMore text").textContent, "ImportantMore text");
+  assert.equal(paste("**study** %%visible%% ^2").textContent, "study %%visible%% ^2");
+  const code = paste("```js\n\n```").firstChild;
+  assert.equal(code.type.name, "codeBlock");
+  assert.equal(code.attrs.language, "js");
+  assert.equal(code.childCount, 0);
+});

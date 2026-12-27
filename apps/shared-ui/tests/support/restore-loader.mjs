@@ -16,7 +16,7 @@ export function resolve(specifier, context, next) {
       '@/lib/modules': 'export const modulesCache = { invalidate() {}, remove() {} };',
       '@/lib/card-sync': 'export const dueCountsKey = []; export const isModuleOpen = () => false;',
       '@/lib/card-backfill': 'export const reindexStoredCards = async () => {};',
-      '@/lib/query-client': 'export const queryClient = {};',
+      '@/lib/query-client': 'export const queryClient = { invalidateQueries() {} };',
       '@/lib/use-documents': 'export const documentOwnershipMovesKey = ["document-ownership-moves"];',
       '@/lib/search-index': 'export const indexStoredNote = async () => {};',
       '@/lib/store': 'export const forgetModule = () => {};',

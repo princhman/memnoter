@@ -10,7 +10,9 @@ import { queryClient } from "@/lib/query-client";
 import { SavedImage } from "@/lib/editor-schema/images";
 import { PdfViewer } from "@/components/pdf-viewer";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
-import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
+
+const pendingPdfQuote = pdfQuoteStore("links-module");
 const moved = new URLSearchParams(location.search).has("moved");
 const source = { documentId: "links-pdf", page: 1, name: "Links.pdf", region: { x: .1, y: .2, width: .8, height: .3 } };
 const heading = (text: string) => ({ type: "heading", attrs: { level: 1 }, content: [{ type: "text", text }] });

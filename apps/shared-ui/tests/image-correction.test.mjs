@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { correctImagePixels } from "../src/lib/image-correction.ts";
+import { correctImagePixels, isStaticRaster } from "../src/lib/image-correction.ts";
 
 test("dim, warm paper gets brighter and more neutral while its writing gains contrast", () => {
   const shade = Array.from({ length: 40 }, (_, i) => [100 + i, 80 + i, 64 + i, 255]);
@@ -24,4 +24,12 @@ test("a clean full-range image and a muted flat-colour graphic retain their pixe
     assert.equal(correctImagePixels(pixels), false);
     assert.deepEqual(pixels, original);
   }
+});
+
+test("crops require animation confirmation for GIF, APNG and animated WebP", async () => {
+  const format = (type, bytes) => new Blob([Uint8Array.from(bytes)], { type: "image/" + type });
+  assert.equal(await isStaticRaster(format("gif", [71, 73, 70, 56, 57, 97])), false);
+  assert.equal(await isStaticRaster(format("png", [...Array(12).fill(0), 97, 99, 84, 76])), false);
+  assert.equal(await isStaticRaster(format("webp", [...Array(15).fill(0), 88, 0, 0, 0, 0, 2])), false);
+  assert.equal(await isStaticRaster(format("jpeg", [255, 216, 255])), true);
 });

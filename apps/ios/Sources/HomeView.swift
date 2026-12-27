@@ -6,6 +6,7 @@ struct HomeView: View {
     let newModule: () -> Void
     let openModule: (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let shortcuts = BridgeProtocol.homeShortcuts
 
     var body: some View {
@@ -41,8 +42,9 @@ struct HomeView: View {
                                 HStack(spacing: 10) {
                                     Image(systemName: "doc.text")
                                         .foregroundStyle(.secondary)
-                                    Text(module.name)
-                                        .lineLimit(UIDevice.current.userInterfaceIdiom == .pad ? 2 : 1)
+                                    Text(module.name.isEmpty ? "Untitled module" : module.name)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize || UIDevice.current.userInterfaceIdiom == .pad ? 2 : 1)
+                                        .truncationMode(.middle)
                                     Spacer(minLength: 0)
                                 }
                                 .font(.subheadline)
@@ -60,12 +62,21 @@ struct HomeView: View {
                     sectionTitle("Shortcuts")
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                         ForEach(shortcuts, id: \.action) { shortcut in
-                            GridRow(alignment: .firstTextBaseline) {
-                                Text(shortcut.keys).font(.caption).fixedSize()
-                                Text(shortcut.action).font(.subheadline)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(shortcut.keys).font(.caption)
+                                    Text(shortcut.action).font(.subheadline)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityElement(children: .combine)
+                            } else {
+                                GridRow(alignment: .firstTextBaseline) {
+                                    Text(shortcut.keys).font(.caption).fixedSize()
+                                    Text(shortcut.action).font(.subheadline)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .accessibilityElement(children: .combine)
                             }
-                            .accessibilityElement(children: .combine)
                         }
                     }
                     .foregroundStyle(.secondary)

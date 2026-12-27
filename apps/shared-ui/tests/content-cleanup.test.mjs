@@ -2,10 +2,28 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import * as Y from "yjs";
-import { loadContent } from "../src/lib/content.ts";
+import { applySavedContent, cleanupOpenedNote, noteContentQuery, patchContent } from "../src/lib/content.ts";
+import { queryClient } from "../src/lib/query-client.ts";
 
 globalThis.window = {};
-afterEach(() => clearMocks());
+afterEach(() => {
+  clearMocks();
+  queryClient.clear();
+});
+
+async function loadContent(moduleId, document) {
+  const options = noteContentQuery(moduleId);
+  const content = await options.queryFn();
+  queryClient.setQueryData(options.queryKey, content);
+  const doc = document ?? new Y.Doc();
+  try {
+    applySavedContent(doc, content);
+    await cleanupOpenedNote(moduleId, content, doc);
+    return queryClient.getQueryData(options.queryKey);
+  } finally {
+    if (!document) doc.destroy();
+  }
+}
 
 function image(id) {
   const node = new Y.XmlElement("image");
@@ -124,7 +142,7 @@ test("incomplete Yjs update chains cannot authorize deletion", async () => {
   doc.destroy();
 });
 
-test("invalid content and cleanup errors still allow loading without losing file metadata", async (t) => {
+test("invalid content blocks opening and cleanup errors preserve the original file metadata", async (t) => {
   t.mock.method(console, "error", () => {});
   for (const invalid of [true, false]) {
     const content = { state: invalid ? [255] : [], updates: [], files: files("unused") };
@@ -134,6 +152,73 @@ test("invalid content and cleanup errors still allow loading without losing file
       assert.equal(invalid, false, "invalid content must not authorize cleanup");
       throw new Error("storage unavailable");
     });
-    assert.equal(await loadContent(`failure-${invalid}`), content);
+    if (invalid) await assert.rejects(loadContent("failure-true"));
+    else assert.equal(await loadContent("failure-false"), content);
   }
+});
+
+test("reading ahead is read-only and cleanup keeps concurrent saves and files", async () => {
+  const id = "read-ahead";
+  const options = noteContentQuery(id);
+  const cleanup = Promise.withResolvers();
+  const commands = [];
+  mockIPC((command, args) => {
+    if (command === "core") command = args.command;
+    commands.push(command);
+    if (command === "get_content") return { state: [], updates: [], files: files("abandoned") };
+    if (command === "cleanup_files") return cleanup.promise;
+    throw new Error(command);
+  });
+  await queryClient.prefetchQuery(options);
+  const content = await queryClient.fetchQuery(options);
+  assert.deepEqual(commands, ["get_content"]);
+  const doc = new Y.Doc();
+  try {
+    const pending = cleanupOpenedNote(id, content, doc);
+    const update = { id: 1, bytes: [0, 0] };
+    patchContent(id, old => ({ ...old, updates: [update], files: [...old.files, ...files("new")] }));
+    cleanup.resolve(["abandoned"]);
+    await pending;
+    assert.deepEqual(commands, ["get_content", "cleanup_files"]);
+    assert.deepEqual(queryClient.getQueryData(options.queryKey), { state: [], updates: [update], files: files("new") });
+  } finally {
+    doc.destroy();
+  }
+});
+
+test("compact reads decode binary snapshots and preserve ordered updates and files", async () => {
+  mockIPC((command, payload) => {
+    assert.equal(command, "core");
+    assert.equal(payload.command, "get_content");
+    assert.equal(payload.args.base64, true);
+    return {
+      state: "AID/",
+      updates: [{ id: 7, bytes: "AQI=" }, { id: 9, bytes: "/w==" }],
+      files: files("example"),
+    };
+  });
+  assert.deepEqual(await noteContentQuery("compact").queryFn(), {
+    state: Uint8Array.of(0, 128, 255),
+    updates: [{ id: 7, bytes: Uint8Array.of(1, 2) }, { id: 9, bytes: Uint8Array.of(255) }],
+    files: files("example"),
+  });
+});
+
+test("compact snapshots remain binary in the cache but cleanup sends a JSON byte array", async () => {
+  const source = new Y.Doc();
+  source.getXmlFragment("default").insert(0, [image("keep")]);
+  const bytes = Y.encodeStateAsUpdate(source);
+  source.destroy();
+  let cleanup;
+  mockIPC((command, payload) => {
+    if (payload.command === "get_content") return {
+      state: Buffer.from(bytes).toString("base64"), updates: [], files: files("keep", "unused"),
+    };
+    cleanup = payload.args;
+    return [];
+  });
+  const cached = await loadContent("compact-cleanup");
+  assert.deepEqual(cached.state, bytes);
+  assert.deepEqual(cleanup.expectedState, Array.from(bytes));
+  assert.deepEqual(cleanup.fileIds, ["unused"]);
 });

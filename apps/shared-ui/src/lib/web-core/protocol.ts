@@ -14,7 +14,8 @@ export const STORAGE_IN_USE = "WebStorageInUseError";
 export type BinaryCommand =
   | { command: "add_document_bytes"; moduleId: string | null; name: string }
   | { command: "sync_apply"; generation: string; cursor: number; entries: { seq: number; doc: string; length: number }[] }
-  | { command: "sync_store_file"; generation: string; fileId: string; moduleId: string; fileType: string };
+  | { command: "sync_store_file"; generation: string; fileId: string; moduleId: string; fileType: string }
+  | { command: "stage_anki_media" | "import_anki_module"; stagingId: string };
 
 export type Operation =
   | { kind: "init" }

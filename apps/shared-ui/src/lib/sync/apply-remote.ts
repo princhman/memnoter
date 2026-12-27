@@ -9,6 +9,8 @@ import { forgetModule } from "@/lib/store";
 import { saveQueue } from "@/lib/saves";
 import { syncedFileArrived } from "./file-requests";
 import { documentsKey } from "@/lib/use-documents";
+import { refreshTodos } from "@/lib/todos";
+import { refreshMarks } from "@/lib/worksheet-marks";
 import { bankKey, refreshBankIndex } from "@/lib/question-bank";
 // Dispatched on window with the module id when another device deleted it.
 export const MODULE_DELETED_REMOTELY_EVENT = "memnoter:module-deleted-remotely";
@@ -103,13 +105,16 @@ export async function invalidateRemoteCollections(modulesChanged: boolean, revie
     // Card schedules are under the due counts' key too.
     void queryClient.invalidateQueries({ queryKey: dueCountsKey });
   }
-  // PDF names and deletions arrive in the vault; the list is a cheap local query.
+  // Todo changes, worksheet marks and PDF metadata all arrive in the vault.
+  void refreshTodos();
+  void refreshMarks();
   void queryClient.invalidateQueries({ queryKey: documentsKey });
   await modules;
 }
 
 export function onFileStored(moduleId: string, file: FileType, reindex = true) {
   syncedFileArrived();
+  void queryClient.invalidateQueries({ queryKey: documentsKey });
   if (!moduleId) return;
   patchContent(moduleId, content => !content.files.some(known => known.id === file.id)
     ? { ...content, files: [...content.files, file] } : content);

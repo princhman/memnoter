@@ -6,12 +6,14 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { NoteWithPdfs } from "@/components/note-with-pdfs";
-import { FilesPanelButton } from "@/components/pdf-header-actions";
+import { SidePanelButton } from "@/components/side-panel-tabs";
 import { PdfViewer } from "@/components/pdf-viewer";
 import { queryClient } from "@/lib/query-client";
 import { useCommands } from "@/lib/commands";
-import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
 import { useSelector } from "@tanstack/react-store";
+
+const pendingPdfQuote = pdfQuoteStore("module");
 const doc = { id: "shortcut-pdf", moduleId: "module", moduleName: "Module", name: "Shortcuts.pdf", size: 1000, pageCount: 6, createdAt: 0, available: true };
 function Shell() {
   const navigate = useNavigate();
@@ -22,7 +24,7 @@ function Shell() {
     <button onClick={() => void navigate({ to: "/away" })}>Away</button>
     <button onClick={() => void navigate({ to: "/$moduleId", params: { moduleId: "module" } })}>Note</button>
     <input aria-label="Unrelated input" /><div role="dialog"><button>Dialog action</button></div><div role="menu"><button>Menu action</button></div>
-    <header><FilesPanelButton /><div id="pdf-toolbar" /></header>
+    <header><SidePanelButton /><div id="pdf-toolbar" /></header>
     <output id="commands" hidden>{JSON.stringify(commands.map(({ id, shortcut }) => ({ id, shortcut })))}</output>
     <output id="pending" hidden>{pending ? JSON.stringify({ kind: pending.kind, status: pending.status }) : "none"}</output>
     <button onClick={() => pendingPdfQuote.setState(() => null)}>Clear quote</button><Outlet />

@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { EditorCommand } from "@pptx-editor.dev/core/contracts";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
@@ -25,8 +26,25 @@ export function presentationCommandRowClass(command: EditorCommand) {
 }
 
 export function CommandItems({ editor, actions }: { editor: PptxEditorInstance; actions: readonly PresentationAction[] }) {
-  return actions.map(([label, icon, command]) => <DropdownMenuItem key={label} variant={isDestructive(command) ? "destructive" : "default"} disabled={!editor.can(command).ok} onClick={() => { editor.exec(command); editor.focus(); }}><MenuIcon icon={icon} />{label}<ShortcutHint command={command} /></DropdownMenuItem>);
+  return actions.map(([label, icon, command]) => <DropdownMenuItem key={label} variant={isDestructive(command) ? "destructive" : "default"} disabled={!editor.can(command).ok} onClick={() => { editor.exec(command); editor.focus(); }}><MenuIcon icon={icon} /><span className="min-w-0 truncate" title={label}>{label}</span><ShortcutHint command={command} /></DropdownMenuItem>);
 }
 export function CommandSubmenu({ editor, label, icon, actions }: { editor: PptxEditorInstance; label: string; icon: LucideIcon; actions: readonly PresentationAction[] }) {
-  return <DropdownMenuSub><DropdownMenuSubTrigger><MenuIcon icon={icon} />{label}</DropdownMenuSubTrigger><DropdownMenuSubContent><CommandItems editor={editor} actions={actions} /></DropdownMenuSubContent></DropdownMenuSub>;
+  return <DropdownMenuSub><DropdownMenuSubTrigger><MenuIcon icon={icon} /><span className="min-w-0 truncate" title={label}>{label}</span></DropdownMenuSubTrigger><DropdownMenuSubContent><CommandItems editor={editor} actions={actions} /></DropdownMenuSubContent></DropdownMenuSub>;
+}
+
+export function contextCommandKey(event: KeyboardEvent<HTMLDivElement>, close: () => void) {
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+  event.stopPropagation();
+  if (event.key === "Escape") { event.preventDefault(); close(); return; }
+  const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-context-action]:not(:disabled)"));
+  if (!buttons.length) return;
+  if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+    event.preventDefault();
+    event.currentTarget.querySelector<HTMLButtonElement>("[data-context-action]")?.click();
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const current = buttons.findIndex(button => button === event.target);
+    const next = event.key === "ArrowDown" ? (current + 1) % buttons.length : (current <= 0 ? buttons.length : current) - 1;
+    buttons[next].focus();
+  }
 }

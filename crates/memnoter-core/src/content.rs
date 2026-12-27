@@ -107,7 +107,7 @@ pub fn delete_module_data(
     files_dir: &Path,
     module_id: &str,
 ) -> CommandResult<()> {
-    delete_module_data_inner(conn, files_dir, module_id, true)
+    delete_module_data_inner(conn, files_dir, module_id, true, false)
 }
 
 pub(crate) fn delete_remote_module_data(
@@ -115,7 +115,7 @@ pub(crate) fn delete_remote_module_data(
     files_dir: &Path,
     module_id: &str,
 ) -> CommandResult<()> {
-    delete_module_data_inner(conn, files_dir, module_id, false)
+    delete_module_data_inner(conn, files_dir, module_id, false, false)
 }
 
 fn delete_module_data_inner(
@@ -123,6 +123,7 @@ fn delete_module_data_inner(
     files_dir: &Path,
     module_id: &str,
     local: bool,
+    onboarding: bool,
 ) -> CommandResult<()> {
     let tx = conn.transaction().map_err(db_err)?;
     let ownership = sync::ownership_mode(&tx)?;
@@ -139,6 +140,18 @@ fn delete_module_data_inner(
          and not exists(select 1 from document_assets where content_id=files.id)
          and exists(select 1 from shared_image_refs
          where file_id = files.id and module_id <> ?1)",
+        [module_id],
+    )
+    .map_err(db_err)?;
+    // Earlier builds moved only the document row. Repair any revisions still
+    // attributed to the old owner before collecting files for deletion. A
+    // conflict copy may also keep a revision alive in a different module.
+    tx.execute(
+        "update files set module_id=survivor.owner from (
+            select a.content_id, min(coalesce(d.module_id,'')) as owner
+            from document_assets a join documents d on d.id=a.document_id
+            where d.kind<>'pdf' and d.module_id is not ?1 group by a.content_id
+         ) survivor where files.id=survivor.content_id and files.module_id=?1",
         [module_id],
     )
     .map_err(db_err)?;
@@ -166,7 +179,7 @@ fn delete_module_data_inner(
     let moved_documents = tx
         .prepare(
             "select documents.id from documents join files on files.id=documents.id
-        where documents.module_id=?1 and files.module_id<>?1",
+        where documents.kind='pdf' and documents.module_id=?1 and files.module_id<>?1",
         )
         .map_err(db_err)?
         .query_map([module_id], |r| r.get::<_, String>(0))
@@ -174,7 +187,7 @@ fn delete_module_data_inner(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
     tx.execute("update documents set module_id=(select files.module_id from files where files.id=documents.id)
-        where module_id=?1 and exists(select 1 from files where files.id=documents.id and files.module_id<>?1)", [module_id]).map_err(db_err)?;
+        where kind='pdf' and module_id=?1 and exists(select 1 from files where files.id=documents.id and files.module_id<>?1)", [module_id]).map_err(db_err)?;
     for id in moved_documents {
         let owner: String = tx
             .query_row(
@@ -188,6 +201,17 @@ fn delete_module_data_inner(
     // Other devices learn the new owner, or a new device would look for the
     // image under the deleted note and never download it.
     sync::publish_file_owners(&tx)?;
+    // Their audio goes below. With ownership moves another computer can still
+    // bring a recording back, so it keeps its words as it keeps its bytes.
+    if !ownership {
+        for table in ["recording_transcripts", "recording_views", "recording_cuts", "recording_audio"] {
+            tx.execute(
+                &format!("delete from {table} where document_id in (select id from documents where module_id=?1 and kind='recording')"),
+                [module_id],
+            )
+            .map_err(db_err)?;
+        }
+    }
     let files = {
         let mut stmt = tx
             .prepare("select id from files where module_id = ?1 union select id from documents where module_id = ?1")
@@ -214,7 +238,14 @@ fn delete_module_data_inner(
             if local {
                 crate::documents::queue_deletion(&tx, id)?;
             }
-        } else if !tx.query_row("select exists(select 1 from document_assets where content_id=?1)",[id],|r|r.get::<_,bool>(0)).map_err(db_err)? {
+        } else if !tx
+            .query_row(
+                "select exists(select 1 from document_assets where content_id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+        {
             sync::record_file_deleted(&tx, id)?;
         }
         remove.push(id);
@@ -230,6 +261,15 @@ fn delete_module_data_inner(
     .map_err(db_err)?;
     tx.execute("delete from search_index where module_id = ?1", [module_id])
         .map_err(db_err)?;
+    // Ordinary module deletion preserves todos. The offline tour owns every
+    // todo captured into its temporary module, including across reloads.
+    if onboarding {
+        tx.execute(
+            "delete from todos where json_extract(data, '$.module_id') = ?1",
+            [module_id],
+        )
+        .map_err(db_err)?;
+    }
     // Foreign keys cascade to the document snapshot and all pending updates.
     tx.execute("delete from modules where id = ?1", [module_id])
         .map_err(db_err)?;
@@ -262,6 +302,18 @@ pub fn delete_module(data_dir: &Path, db: &Db, module_id: String) -> CommandResu
     delete_module_data(&mut conn, &files_dir, &module_id)?;
     drop(conn);
     Ok(())
+}
+
+pub(crate) fn delete_onboarding_module(
+    data_dir: &Path,
+    db: &Db,
+    module_id: String,
+) -> CommandResult<()> {
+    let mut conn = db.lock()?;
+    if !sync::offline_preview(&conn)? {
+        return Err("The onboarding walkthrough requires an offline preview vault".into());
+    }
+    delete_module_data_inner(&mut conn, &data_dir.join("files"), &module_id, true, true)
 }
 
 pub fn get_content(db: &Db, module_id: String) -> CommandResult<GetContentResponse> {
@@ -374,11 +426,15 @@ pub fn save_compaction(
             .apply_update(Update::decode_v1(&new_state).map_err(db_err)?)
             .map_err(db_err)?;
     }
-    let new_state = after.transact().encode_state_as_update_v1(&StateVector::default());
+    let new_state = after
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
     // Validate against the full current document, including rows above the watermark.
     {
         use yrs::{updates::decoder::Decode, Update};
-        before.transact_mut().apply_update(Update::decode_v1(&new_state).map_err(db_err)?)
+        before
+            .transact_mut()
+            .apply_update(Update::decode_v1(&new_state).map_err(db_err)?)
             .map_err(db_err)?;
     }
     crate::worksheets::admit(&tx, &module_id, old_bank, &admitted, &before)?;
@@ -425,10 +481,21 @@ fn storage_key(conn: &rusqlite::Connection, module_id: &str) -> CommandResult<St
     .map_err(db_err)
 }
 
-pub(crate) fn remember_snapshot(db: &Db, conn: &rusqlite::Connection, module_id: &str, doc: &yrs::Doc) -> CommandResult<()> {
+pub(crate) fn remember_snapshot(
+    db: &Db,
+    conn: &rusqlite::Connection,
+    module_id: &str,
+    doc: &yrs::Doc,
+) -> CommandResult<()> {
     use yrs::{ReadTxn, Transact};
-    let stored = StoredSnapshot { key: storage_key(conn, module_id)?, snapshot: doc.transact().snapshot() };
-    db.note_snapshots.lock().map_err(db_err)?.insert(module_id.to_owned(), stored);
+    let stored = StoredSnapshot {
+        key: storage_key(conn, module_id)?,
+        snapshot: doc.transact().snapshot(),
+    };
+    db.note_snapshots
+        .lock()
+        .map_err(db_err)?
+        .insert(module_id.to_owned(), stored);
     Ok(())
 }
 
@@ -443,7 +510,13 @@ pub(crate) fn check_note_snapshot(
     use yrs::{updates::decoder::Decode, Snapshot};
     let expected = Snapshot::decode_v1(snapshot).map_err(db_err)?;
     let key = storage_key(conn, module_id)?;
-    let cached = db.note_snapshots.lock().map_err(db_err)?.get(module_id).filter(|s| s.key == key).cloned();
+    let cached = db
+        .note_snapshots
+        .lock()
+        .map_err(db_err)?
+        .get(module_id)
+        .filter(|s| s.key == key)
+        .cloned();
     let actual = match cached {
         Some(stored) => stored.snapshot,
         None => {
@@ -454,5 +527,9 @@ pub(crate) fn check_note_snapshot(
             snapshot
         }
     };
-    if expected == actual { Ok(()) } else { Err(STALE_NOTE.into()) }
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(STALE_NOTE.into())
+    }
 }

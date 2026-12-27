@@ -1,10 +1,10 @@
+import { MiddleTruncate } from "./middle-truncate";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { GripVertical } from "lucide-react";
 
 const noteName = (path: string) => path.split("/").pop()!.replace(/\.md$/i, "");
 const folderName = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "Root folder";
 // Match the center of the 20px first line, including wrapping formatting labels.
-export const importCheckboxClass = "mt-0.5 size-4 shrink-0";
+export const importCheckboxClass = "mt-0.5 size-4 shrink-0 accent-primary";
 type Drag = { path: string; from: number; to: number; y: number; startY: number; scrollTop: number; tops: number[]; heights: number[]; pointerId: number; active: boolean };
 
 export function ImportNoteList({ order, excluded, disabled, onReorder, onInclude }: {
@@ -69,7 +69,7 @@ export function ImportNoteList({ order, excluded, disabled, onReorder, onInclude
     if (!scrollAfterReorder.current) return;
     const index = order.indexOf(scrollAfterReorder.current);
     scrollAfterReorder.current = null;
-    list.current?.querySelector<HTMLButtonElement>(`[data-handle-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
+    list.current?.children[index]?.scrollIntoView({ block: "nearest" });
   }, [order]);
   function keyboard(event: KeyboardEvent<HTMLButtonElement>, path: string, index: number) {
     if (event.key === "Escape" && (picked || drag.current)) {
@@ -91,7 +91,7 @@ export function ImportNoteList({ order, excluded, disabled, onReorder, onInclude
   }
   return <>
     <p id="import-sort-help" className="shrink-0 text-muted-foreground">Drag to reorder, including between folders. Uncheck notes to leave them out.</p>
-    <p id="import-sort-keys" className="sr-only">Focus a drag handle and press Space to pick up. Use arrow keys to move, Space or Enter to drop, or Escape to cancel.</p>
+    <p id="import-sort-keys" className="sr-only">Focus a note and press Space to pick it up. Use arrow keys to move, Space or Enter to drop, or Escape to cancel.</p>
     <ol ref={list} aria-label="Notes to import" aria-describedby="import-sort-help import-sort-keys" className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {order.map((path, index) => {
         const active = preview?.active && preview.path === path;
@@ -102,18 +102,18 @@ export function ImportNoteList({ order, excluded, disabled, onReorder, onInclude
           else if (index < preview.from && index >= preview.to) offset = preview.heights[preview.from];
         }
         return <li key={path} className={`relative ${active ? "z-10" : "motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-in-out"}`} style={{ transform: `translateY(${offset}px)` }}>
-          {(index === 0 || folderName(path) !== folderName(order[index - 1])) && <p className="h-7 truncate pt-2 text-xs font-medium text-muted-foreground" title={folderName(path)}>{folderName(path)}</p>}
-          <div className={`relative flex h-9 touch-none select-none items-center gap-2 rounded-md border-b px-1 ${active || picked?.path === path ? "bg-muted shadow-sm" : "bg-popover"} ${excluded.includes(path) ? "text-muted-foreground bg-muted/40" : ""} ${disabled ? "" : "cursor-grab active:cursor-grabbing"}`}
+          {(index === 0 || folderName(path) !== folderName(order[index - 1])) && <p className="h-7 pt-2 text-xs font-medium text-muted-foreground"><MiddleTruncate text={folderName(path)} /></p>}
+          <div className={`relative flex h-8 touch-none select-none items-center gap-2 rounded-md px-2 has-[button:focus-visible]:inset-ring-2 has-[button:focus-visible]:inset-ring-ring ${active || picked?.path === path ? "floating-surface shadow-md" : "hover:bg-accent"} ${excluded.includes(path) ? "text-muted-foreground" : ""} ${disabled ? "" : "cursor-grab active:cursor-grabbing"}`}
             onPointerDown={event => start(event, path, index)}
             onPointerMove={event => { const current = drag.current; if (current?.pointerId === event.pointerId) { current.y = event.clientY; if (Math.abs(current.y - current.startY) > 4) current.active = true; } }}
             onPointerUp={() => finish(false)} onPointerCancel={() => finish(true)} onLostPointerCapture={() => finish(true)}
             onKeyDown={event => { if (event.key === "Escape" && drag.current) { event.preventDefault(); event.stopPropagation(); finish(true); } }}>
-            <button type="button" disabled={disabled} aria-label={`Reorder ${noteName(path)}`} aria-describedby="import-sort-keys" aria-pressed={picked?.path === path} data-handle-index={index} className="flex h-8 w-6 shrink-0 items-center justify-center rounded text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring" onKeyDown={event => keyboard(event, path, index)}><GripVertical className="size-4" /></button>
-            <label className="grid min-w-0 flex-1 grid-cols-[1rem_minmax(0,1fr)] gap-2 leading-5" onClick={event => { if (preview?.active) event.preventDefault(); }}>
+            <button type="button" disabled={disabled} aria-label={`Reorder ${noteName(path)}`} aria-describedby="import-sort-keys" aria-pressed={picked?.path === path} data-handle-index={index} className="sr-only" onKeyDown={event => keyboard(event, path, index)} />
+            <label className="grid min-w-0 flex-1 cursor-inherit grid-cols-[1rem_minmax(0,1fr)] gap-2 leading-5" onClick={event => { if (preview?.active) event.preventDefault(); }}>
               <input type="checkbox" className={importCheckboxClass} disabled={disabled} checked={!excluded.includes(path)} onChange={event => onInclude(path, event.target.checked)} />
-              <span className="truncate" title={path}>{noteName(path)}</span>
+              <MiddleTruncate text={noteName(path)} title={path} />
             </label>
-            {preview?.active && preview.to === index && !active && <span aria-hidden="true" className={`pointer-events-none absolute inset-x-0 h-0.5 bg-ring ${preview.to > preview.from ? "bottom-0" : "top-0"}`} />}
+            {preview?.active && preview.to === index && !active && <span aria-hidden="true" className={`pointer-events-none absolute inset-x-0 h-0.5 rounded-full bg-primary ${preview.to > preview.from ? "bottom-0" : "top-0"}`} />}
           </div>
         </li>;
       })}

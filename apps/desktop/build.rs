@@ -6,6 +6,7 @@ fn main() {
             "native/DrawingCanvas.swift",
             "native/EmbeddedDrawingHost.swift",
             "native/DrawingPresentation.swift",
+            "native/InkConversion.swift",
             "../apple-shared/DrawingDocument.swift",
         ] {
             println!("cargo:rerun-if-changed={source}");
@@ -37,6 +38,7 @@ fn main() {
                 "native/DrawingCanvas.swift",
                 "native/EmbeddedDrawingHost.swift",
                 "native/DrawingPresentation.swift",
+                "native/InkConversion.swift",
                 "-o",
                 "native/libMemnoterDrawing.dylib",
             ])
@@ -65,6 +67,7 @@ fn main() {
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.vladyslavnalyvaiko.memnoter.dev</string>
 <key>CFBundleName</key><string>Memnoter Dev</string>
+<key>NSMicrophoneUsageDescription</key><string>Memnoter records lectures and audio clips when you ask it to.</string>
 </dict></plist>
 "#,
             )

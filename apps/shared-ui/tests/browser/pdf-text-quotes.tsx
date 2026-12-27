@@ -13,7 +13,9 @@ import { useNoteDocument } from "@/lib/note-document";
 import { queryClient } from "@/lib/query-client";
 import { flushAll, imageStatusStore } from "@/lib/write-lifecycle";
 
-import { pendingPdfQuote } from "@/lib/pending-pdf-quote";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
+
+const pendingPdfQuote = pdfQuoteStore("quote-module");
 
 function Fixture() {
   const [readerOpen, setReaderOpen] = useState(!location.search.includes("late-reader"));

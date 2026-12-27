@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import * as Y from "yjs";
 import { reorderSections } from "../src/lib/section-order.ts";
-import { browserHarness, installTestBridge } from "./support/browser.mjs";
+import { browserHarness, installTestBridge, waitForEditorSelection } from "./support/browser.mjs";
 
 const { createServer } = browserHarness(import.meta.url);
 const workspace = fileURLToPath(new URL("../../..", import.meta.url));
@@ -122,7 +122,7 @@ test("the New section shortcut still focuses the new sibling with sidebar sectio
   try {
     const contents = page.getByRole("navigation", { name: "Table of contents" });
     await contents.getByRole("button", { name: "1 First", exact: true }).hover();
-    await contents.getByRole("button", { name: "Focus on First", exact: true }).press("Enter");
+    await contents.getByRole("button", { name: "Focus on 1 First", exact: true }).press("Enter");
     const headings = page.locator(".tiptap > h1");
     await headings.first().click();
     await page.keyboard.press("Meta+Alt+s");
@@ -399,7 +399,7 @@ test("a closed reordered note labels backlinks by the visible owning section", a
     await page.getByRole("button", { name: "1 incoming reference to Target", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await dialog.waitFor();
-    assert.equal(await dialog.getByText("› Alpha", { exact: true }).count(), 1, await dialog.innerText());
+    assert.equal(await dialog.getByRole("button", { name: /Backlink source.*Alpha/ }).count(), 1, await dialog.innerText());
   } finally {
     await page.close();
   }
@@ -515,7 +515,7 @@ test("expanding a newer-format note reports an error only in its sidebar row", a
 async function focusMiddleSection(page) {
   const contents = page.getByRole("navigation", { name: "Table of contents" });
   await contents.getByRole("button", { name: "2 Middle", exact: true }).hover();
-  await contents.getByRole("button", { name: "Focus on Middle", exact: true }).press("Enter");
+  await contents.getByRole("button", { name: "Focus on 2 Middle", exact: true }).press("Enter");
   await page.locator(".tiptap > p").filter({ hasText: "Notes for Middle." }).click();
 }
 
@@ -1264,9 +1264,9 @@ for (const moveFocus of [false, true]) {
       if (moveFocus) {
         const toc = page.getByRole("navigation", { name: "Table of contents" });
         await toc.getByRole("button", { name: "2 Middle", exact: true }).hover();
-        await toc.getByRole("button", { name: "Unfocus Middle", exact: true }).press("Enter");
+        await toc.getByRole("button", { name: "Unfocus 2 Middle", exact: true }).press("Enter");
         await toc.getByRole("button", { name: "1 Before", exact: true }).hover();
-        await toc.getByRole("button", { name: "Focus on Before", exact: true }).press("Enter");
+        await toc.getByRole("button", { name: "Focus on 1 Before", exact: true }).press("Enter");
         await page.locator(".section-focus-start").filter({ hasText: "Before" }).waitFor();
       } else {
         await syncPeerEdit(page, moduleId, fragment => fragment.get(1).get(0).insert(0, "Peer edit. "), { persist: true });
@@ -1319,17 +1319,17 @@ for (const sections of [true, false]) {
       } else {
         const contents = page.getByRole("navigation", { name: "Table of contents" });
         await contents.getByRole("button", { name: "2 Middle", exact: true }).hover();
-        await contents.getByRole("button", { name: "Focus on Middle", exact: true }).press("Enter");
+        await contents.getByRole("button", { name: "Focus on 2 Middle", exact: true }).press("Enter");
       }
       const focused = page.locator(".tiptap > h1.section-focus-start").filter({ hasText: "Middle" });
       await focused.click();
-      // macOS Chromium scrolls on Home; Cmd+Left moves to the start of the line.
-      await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
-      await page.waitForFunction(() => {
-        const node = document.querySelector(".tiptap > h1.section-focus-start");
-        const selection = node?.parentElement.editor.state.selection;
-        return selection?.empty && selection.$from.parentOffset === 0 && selection.$from.parent.textContent === "Middle";
+      // The paste needs the first position in the heading, independent
+      // of line wrapping and the platform's Home shortcut.
+      await focused.evaluate(node => {
+        const editor = node.parentElement.editor;
+        editor.commands.setTextSelection(editor.view.posAtDOM(node, 0));
       });
+      await waitForEditorSelection(page);
       assert.equal(await focused.evaluate(node => {
         const { selection } = node.parentElement.editor.state;
         return selection.empty && selection.$from.parentOffset === 0;
@@ -1595,6 +1595,28 @@ test("WebKit: Enter confirms a focused Select All composition without adding a p
   }
 });
 
+test("a narrow note keeps the header actions and both Find rows on screen", async () => {
+  const page = await openNote(course);
+  try {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.keyboard.press("Meta+Alt+f");
+    const find = page.getByRole("textbox", { name: "Find", exact: true });
+    await find.fill("Notes");
+    await page.getByRole("textbox", { name: "Replace with" }).waitFor();
+    await page.waitForFunction(() => {
+      const controls = document.querySelectorAll(".app-header button, .app-header a, .floating-surface:has(input[aria-label=Find]) :is(button,input)");
+      return Array.from(controls).every(control => {
+        const rect = control.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth;
+      });
+    });
+    await page.getByRole("button", { name: "Toggle replace" }).click();
+    await page.getByRole("textbox", { name: "Replace with" }).waitFor({ state: "hidden" });
+  } finally {
+    await page.close();
+  }
+});
+
 for (const all of [false, true]) {
   test(all ? "Replace All reveals the whole note before editing hidden matches" : "Replace reveals a hidden current match before changing it", async () => {
     const name = all ? "Replace all sections" : "Replace in sections";
@@ -1605,6 +1627,14 @@ for (const all of [false, true]) {
       await page.getByRole("textbox", { name: "Find", exact: true }).fill("Notes for");
       await page.getByRole("textbox", { name: "Replace with" }).fill("Summary of");
       await page.getByText("Match 1 of 3", { exact: true }).waitFor();
+      const input = page.getByRole("textbox", { name: "Replace with" });
+      for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+        const accepted = await input.evaluate((node, ime) => node.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...ime }),
+        ), ime);
+        assert.ok(accepted, "confirming an IME candidate leaves Enter to the browser");
+        assert.ok(!(await page.locator(".tiptap").textContent()).includes("Summary of"));
+      }
       await page.getByRole("list", { name: `Sections of ${name}` })
         .getByRole("button", { name: "2 Middle", exact: true }).click();
       const editor = page.locator(".tiptap");

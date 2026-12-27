@@ -11,10 +11,11 @@ export const MathBlockView = MathBlock.extend({
       dom.className = "math-block";
       dom.dataset.type = "math-block";
       const contentDOM = document.createElement("div");
-      contentDOM.className = "math-block-source";
+      contentDOM.className = "math-block-source [overflow-wrap:anywhere]";
       contentDOM.spellcheck = false;
       const rendered = document.createElement("div");
-      rendered.className = "math-block-widget";
+      // Keep the start of a wide centered equation reachable at scrollLeft 0.
+      rendered.className = "math-block-widget [&>.katex-display]:min-w-max";
       rendered.contentEditable = "false";
       // Real elements rather than CSS generated content: WebKit draws the
       // caret on the wrong line next to block pseudo-elements in the source.

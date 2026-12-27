@@ -31,6 +31,8 @@ const RING_CLASS = /(?<![\w-])(?:[\w-]+:)*ring-(?:1|px|foreground\/\d+|border|si
 // are controls, not cards.
 const BORDER_CLASS = /(?<![\w-])(?:[\w-]+:)*border(?:-(?:current|border|foreground|input|sidebar-border)(?:\/\d+)?)?(?![\w/-])/;
 const ROUNDED_CLASS = /(?<![\w-])(?:[\w-]+:)*rounded(?:-[\w]+)?(?![\w/-])/;
+const CHROME_COLOR = /(?<![\w-])(?:[\w-]+:)*(?:bg|text|border|ring|fill|stroke)-(?:blue|violet|purple)-\d{2,3}(?![\w-])/;
+const PASSIVE_COPY = /(["'`])(?:Saved(?:[.!…]?| (?:in|to|locally)\b[^"'`]*)|Draft saved\b[^"'`]*)\1|>\s*(?:Saved(?:[.!…]?| (?:in|to|locally)\b[^<]*)|Draft saved\b[^<]*)\s*</g;
 
 const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], {
   encoding: "utf8",
@@ -60,6 +62,9 @@ for (const file of files) {
       report(file, index + 1, "manual-deploy", "Cloudflare apps deploy from main; never by hand or from a workflow");
     }
     if (!STYLE_CHECKED.test(file)) return;
+    if (file.startsWith("apps/shared-ui/src/") && CHROME_COLOR.test(text)) {
+      report(file, index + 1, "chrome-palette", "use the primary/accent tokens for app controls; drawing and highlight colors belong to document content");
+    }
     if (text.includes("\u2014")) report(file, index + 1, "em-dash", "use a comma, colon or full stop");
     if (/[·•⋅]/.test(text)) {
       report(file, index + 1, "middle-dot", "write the parts as words, or split them");
@@ -76,6 +81,12 @@ for (const file of files) {
       report(file, index + 1, "surface-outline", `"${text.match(BORDER_CLASS)[0]}" outlines a card`);
     }
   });
+
+  if (/^(?:apps\/shared-ui\/src\/.*\.tsx|apps\/(?:ios\/Sources|apple-shared|desktop\/native)\/.*\.swift)$/.test(file)) {
+    for (const match of source.matchAll(PASSIVE_COPY)) {
+      report(file, source.slice(0, match.index).split("\n").length, "passive-success", "show pending, unsaved or failed states; omit passive save confirmations");
+    }
+  }
 
   if (file.endsWith(".css")) {
     postcss.parse(source, { from: file }).walkRules((rule) => {

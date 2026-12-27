@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { readPptx, binaryPartOf } from '@pptx-editor.dev/core/store';
+import { readPptx, binaryPartOf, PPTX_ZIP_LIMITS } from '@pptx-editor.dev/core/store';
 import { resolveSlide } from '@pptx-editor.dev/core/cascade';
 import { layoutSlide, createFixedMeasurer } from '@pptx-editor.dev/core/layout';
 import { installPresentationEngine } from '../src/lib/presentation/index.ts';
+import { readPresentationZip } from '../src/lib/presentation/open-worker.ts';
+import { backgroundPresentationSave } from '../src/lib/presentation/background-save.ts';
 
 const a = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const p = 'http://schemas.openxmlformats.org/presentationml/2006/main';
@@ -44,6 +47,30 @@ async function deck(type = 'barChart', fallbackPicture = false, themeBackground 
   assert.equal(opened.ok,true);
   return { pkg: opened.pkg, chart, bytes };
 }
+
+test('the bundled WebKit origin opens and saves presentations without a module worker', async t => {
+  let workers = 0;
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.defineProperties(globalThis, {
+    Worker: { configurable: true, value: class { constructor() { workers++; } } },
+    location: { configurable: true, value: new URL('memnoter-app://bundle/host.html') },
+  });
+  t.after(() => {
+    for (const name of ['Worker', 'location']) {
+      if (previous[name]) Object.defineProperty(globalThis, name, previous[name]);
+      else delete globalThis[name];
+    }
+  });
+  const source = new Uint8Array(await readFile(new URL('./fixtures/presentation/sample.pptx', import.meta.url)));
+  const opened = await readPresentationZip(source, PPTX_ZIP_LIMITS);
+  assert.equal(opened.ok, true);
+  const saver = backgroundPresentationSave({
+    prepareSave: () => assert.fail('Worker serialization should be bypassed'),
+    save: () => source,
+  });
+  assert.deepEqual(new Uint8Array(await saver.save()), source);
+  assert.equal(workers, 0);
+});
 
 test('master text style replaces presentation defaults; explicit run italics survive',async()=>{
   const {pkg}=await deck();

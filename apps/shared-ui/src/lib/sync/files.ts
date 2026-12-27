@@ -9,8 +9,8 @@ import type { FileType } from "@/lib/content";
 import { readWebFile, webCoreBinaryCall } from "@/lib/web-core/client";
 import { appFilePath } from "@/lib/web-core/protocol";
 import { deleteObject, getObject, putObject, SyncApiError } from "./account";
-import { SYNC_CONTRACT } from "./protocol";
-import { decryptBlob, encryptBlob } from "./crypto";
+import { MAX_FILE_BYTES, SYNC_CONTRACT } from "./protocol";
+import { decryptBlob, encryptBlob, ENCRYPTED_BLOB_OVERHEAD } from "./crypto";
 
 type MissingFile = { fileId: string; moduleId: string; fileType: string };
 
@@ -29,11 +29,12 @@ export type FileSyncOptions = {
   onStored: (moduleId: string, file: FileType) => void;
   onUnauthorized: () => void;
   onDownloading?: (downloading: boolean) => void;
+  onUploadResult?: (error: string | null) => void;
   ownershipFence?: string;
   canTransfer?: () => boolean;
 };
 
-export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized, onDownloading, ownershipFence, canTransfer = () => true }: FileSyncOptions) {
+export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized, onDownloading, onUploadResult, ownershipFence, canTransfer = () => true }: FileSyncOptions) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
@@ -54,9 +55,16 @@ export function createFileSync({ generation, signal, server, token, key, onStore
   const notYet = new Set<string>();
   const notYetAttempts = new Map<string, number>();
 
+  // Files are immutable. Keep the local copy and the pending upload, but
+  // don't repeatedly load or encrypt a file that cannot fit on the server.
+  const oversized = new Set<string>();
   async function upload(fileId: string) {
     const bytes = isWebHost() ? await readWebFile(appFilePath(await invoke<string>("resolve_card_image", { fileId })))
       : new Uint8Array((await invoke<{ bytes: number[] }>("read_file", { moduleId: "", fileId })).bytes);
+    if (bytes.length + ENCRYPTED_BLOB_OVERHEAD > MAX_FILE_BYTES) {
+      oversized.add(fileId);
+      return;
+    }
     const blob = await encryptBlob(key, fileDoc(fileId), bytes);
     await putObject(server, token, "files", fileId, blob, controller.signal, ownershipFence);
     if (!running) return;
@@ -112,16 +120,23 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     let uploadError: string | null = null;
     for (const fileId of await invoke<string[]>("sync_pending_uploads", { generation })) {
       if (!running) break;
-      const error = await attempt(fileId, () => upload(fileId));
+      const error = oversized.has(fileId) ? null : await attempt(fileId, () => upload(fileId));
+      if (oversized.has(fileId)) {
+        uploadError ??= `A file is saved only on this device. Its encrypted size exceeds the ${MAX_FILE_BYTES / 1024 / 1024} MiB sync limit.`;
+      }
       if (error !== null) uploadError ??= `Image upload failed: ${error}`;
     }
     return uploadError ?? (running ? null : stoppedError);
   }
 
   function queueUploads(): Promise<string | null> {
-    const next = uploads.then(uploadPending);
-    uploads = next.catch(() => null);
-    return next.catch(error => `Image upload failed: ${error instanceof Error ? error.message : String(error)}`);
+    const next = uploads.then(uploadPending).catch(error =>
+      `Image upload failed: ${error instanceof Error ? error.message : String(error)}`);
+    uploads = next;
+    return next.then(error => {
+      if (uploads === next && !controller.signal.aborted) onUploadResult?.(error);
+      return error;
+    });
   }
 
   async function pass(): Promise<string | null> {
@@ -193,6 +208,10 @@ export function createFileSync({ generation, signal, server, token, key, onStore
       window.clearTimeout(kickTimer);
       void run();
     },
+    checkUploads() {
+      if (!running) onUploadResult?.(stoppedError);
+      else void queueUploads();
+    },
     flushUploads() {
       window.clearTimeout(kickTimer);
       if (stoppedError || !running) return Promise.resolve(stoppedError);
@@ -212,7 +231,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
       signal?.removeEventListener("abort", abort);
       window.clearTimeout(kickTimer);
       window.clearTimeout(retryTimer);
-      return draining;
+      return Promise.all([draining, uploads]);
     },
   };
 }

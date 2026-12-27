@@ -1,5 +1,50 @@
 use super::*;
 
+#[test]
+fn core_rejects_relative_directories_before_creating_database_files() {
+    let relative = PathBuf::from(format!("memnoter-relative-{}", Uuid::new_v4()));
+    let result = Core::open(&relative);
+    let created = relative.exists();
+    let failure = result.err();
+    if created {
+        std::fs::remove_dir_all(&relative).unwrap();
+    }
+    let failure = failure.expect("relative directories must be rejected");
+    assert!(failure.contains("absolute"), "{failure}");
+    assert!(!created);
+}
+
+#[test]
+fn onboarding_sandbox_starts_empty_and_cannot_enable_sync_or_emit_outbox_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let existing = temp.path().join("existing");
+    let real = Core::open(&existing).unwrap();
+    create_module(&real.db, "Existing notes".into()).unwrap();
+    assert!(Core::create_onboarding_sandbox(existing).is_err());
+    assert!(!sync::sync_status(&real.db).unwrap().offline_preview);
+
+    let dir = temp.path().join("sandbox");
+    let sandbox = Core::create_onboarding_sandbox(dir.clone()).unwrap();
+    assert!(modules(&sandbox.db).unwrap().is_empty());
+    let status = sync::sync_status(&sandbox.db).unwrap();
+    assert!(status.offline_preview);
+    assert!(status.account.is_none());
+    assert!(sync::sync_enable(&sandbox.db, "example account".into()).is_err());
+    let module = create_module(&sandbox.db, "Biology".into()).unwrap();
+    add_update(&sandbox.db, module.clone(), vec![0, 0]).unwrap();
+    let pending: i64 = sandbox.db.lock().unwrap()
+        .query_row("select count(*) from sync_outbox", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(pending, 0);
+    content::delete_onboarding_module(sandbox.data_dir(), &sandbox.db, module).unwrap();
+    drop(sandbox);
+
+    let reopened = Core::open(&dir).unwrap();
+    assert!(sync::sync_status(&reopened.db).unwrap().offline_preview);
+    assert!(modules(&reopened.db).unwrap().is_empty());
+    assert_eq!(modules(&real.db).unwrap()[0].name, "Existing notes");
+}
+
 struct Fixture {
     dir: std::path::PathBuf,
     core: Core,
@@ -377,13 +422,35 @@ fn owner_cleanup_cannot_delete_referenced_drawing_source_or_preview() {
     let mut txn = doc.transact_mut();
     let image = root.insert(&mut txn, 0, XmlElementPrelim::empty("image"));
     image.insert_attribute(&mut txn, "fileId", preview.clone());
-    image.insert_attribute(&mut txn, "drawing", yrs::Any::from_json(&serde_json::json!({
-        "version": 1, "sourceId": source, "previewId": preview
-    }).to_string()).unwrap());
+    image.insert_attribute(
+        &mut txn,
+        "drawing",
+        yrs::Any::from_json(
+            &serde_json::json!({
+                "version": 1, "sourceId": source, "previewId": preview
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
     let state = txn.encode_state_as_update_v1(&yrs::StateVector::default());
     drop(txn);
-    f.db.lock().unwrap().execute("update contents set state=?1 where module_id='note'", [&state]).unwrap();
-    let removed = cleanup_files(&f.dir, &f.db, "note".into(), vec![preview.clone(), source.clone(), unused.clone()], state, 7).unwrap();
+    f.db.lock()
+        .unwrap()
+        .execute(
+            "update contents set state=?1 where module_id='note'",
+            [&state],
+        )
+        .unwrap();
+    let removed = cleanup_files(
+        &f.dir,
+        &f.db,
+        "note".into(),
+        vec![preview.clone(), source.clone(), unused.clone()],
+        state,
+        7,
+    )
+    .unwrap();
     assert_eq!(removed, vec![unused]);
     for id in [source, preview] {
         assert!(f.row_exists(&id));
@@ -495,9 +562,17 @@ fn same_payload_insert_and_delete_keeps_foreign_drawing_assets_for_undo() {
     let mut txn = doc.transact_mut();
     let image = root.insert(&mut txn, 0, XmlElementPrelim::empty("image"));
     image.insert_attribute(&mut txn, "fileId", preview.clone());
-    image.insert_attribute(&mut txn, "drawing", yrs::Any::from_json(&serde_json::json!({
-        "version":1,"sourceId":source,"previewId":preview
-    }).to_string()).unwrap());
+    image.insert_attribute(
+        &mut txn,
+        "drawing",
+        yrs::Any::from_json(
+            &serde_json::json!({
+                "version":1,"sourceId":source,"previewId":preview
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
     drop(txn);
     let mut txn = doc.transact_mut();
     root.remove_range(&mut txn, 0, 1);
@@ -505,12 +580,21 @@ fn same_payload_insert_and_delete_keeps_foreign_drawing_assets_for_undo() {
     // a valid complete payload whose final visible tree has no image.
     let complete = txn.encode_state_as_update_v1(&yrs::StateVector::default());
     drop(txn);
-    f.db.lock().unwrap().execute("insert into contents_updates values (8, 'other', ?1, 0)", [&complete]).unwrap();
+    f.db.lock()
+        .unwrap()
+        .execute(
+            "insert into contents_updates values (8, 'other', ?1, 0)",
+            [&complete],
+        )
+        .unwrap();
     let assets = vec![source.clone(), preview.clone()];
     assert!(f.cleanup(&assets, &[0, 0], 7).is_empty());
     save_compaction(&f.db, "other".into(), complete, 8).unwrap();
     delete_module_data(&mut f.db.lock().unwrap(), &f.dir.join("files"), "note").unwrap();
-    for id in assets { assert!(f.row_exists(&id)); assert!(f.dir.join("files").join(id).is_file()); }
+    for id in assets {
+        assert!(f.row_exists(&id));
+        assert!(f.dir.join("files").join(id).is_file());
+    }
 }
 
 #[test]
@@ -531,9 +615,13 @@ fn self_contained_image_history_updates_do_not_block_owner_deletion() {
     // A reconnect/snapshot update contains both its structs and their deletes.
     let update = txn.encode_state_as_update_v1(&yrs::StateVector::default());
     drop(txn);
-    f.db.lock().unwrap().execute(
-        "insert into contents_updates values (8, 'other', ?1, 0)", [&update],
-    ).unwrap();
+    f.db.lock()
+        .unwrap()
+        .execute(
+            "insert into contents_updates values (8, 'other', ?1, 0)",
+            [&update],
+        )
+        .unwrap();
     assert!(f.cleanup(std::slice::from_ref(&id), &[0, 0], 7).is_empty());
     delete_module_data(&mut f.db.lock().unwrap(), &f.dir.join("files"), "note").unwrap();
     assert!(f.row_exists(&id));
@@ -795,7 +883,7 @@ fn search_index_follows_module_lifecycle() {
 }
 
 fn compacted_test_state() -> Vec<u8> {
-    use yrs::{ReadTxn, XmlFragment, Transact};
+    use yrs::{ReadTxn, Transact, XmlFragment};
     let doc = yrs::Doc::new();
     let root = doc.get_or_insert_xml_fragment("default");
     let mut txn = doc.transact_mut();
@@ -1196,7 +1284,7 @@ fn pdf_commands_validate_scope_rename_and_delete() {
     };
     assert_eq!(
         add("note", "bad.pdf", b"not pdf".to_vec()).unwrap_err(),
-        "This file is not a PDF, Word (.docx) or PowerPoint (.pptx) document"
+        "This file is not a supported PDF, DOCX, PPTX, LaTeX, Markdown or handwriting file"
     );
     let mut oversized = vec![0; 50 * 1024 * 1024 - 28];
     oversized[..5].copy_from_slice(b"%PDF-");
@@ -1252,6 +1340,87 @@ fn pdf_commands_validate_scope_rename_and_delete() {
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn markdown_imports_case_insensitive_extensions_and_checks_utf8() {
+    let f = Fixture::new();
+    let source = "# Café\r\n\r\n**Markdown** 📖\r\n".as_bytes();
+    for (name, bytes) in [("Empty.MD", &[][..]), ("Notes.MarkDown", source)] {
+        let path = f.dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let doc = add_document(&f.dir, &f.db, None, path.to_str().unwrap().into()).unwrap();
+        assert_eq!(doc.kind, "markdown");
+        assert_eq!(doc.name, name);
+        let stored = document_path(&f.dir, &f.db, doc.id).unwrap();
+        assert_eq!(std::fs::read(stored).unwrap(), bytes);
+    }
+    assert_eq!(
+        add_document_bytes(&f.dir, &f.db, None, "Invalid.md".into(), vec![0xff]).unwrap_err(),
+        "Markdown files must be valid UTF-8"
+    );
+    let pdf = add_document_bytes(
+        &f.dir,
+        &f.db,
+        None,
+        "Actually.md".into(),
+        b"%PDF-1.7".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(pdf.kind, "pdf");
+    let zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+        .finish()
+        .unwrap()
+        .into_inner();
+    assert!(add_document_bytes(&f.dir, &f.db, None, "Archive.md".into(), zip)
+        .unwrap_err()
+        .contains("not a supported"));
+}
+
+#[test]
+fn markdown_save_round_trips_after_rename_and_rejects_invalid_utf8() {
+    let f = Fixture::new();
+    let doc = add_document_bytes(&f.dir, &f.db, None, "Untitled.md".into(), Vec::new()).unwrap();
+    rename_document(&f.db, doc.id.clone(), "Renamed notes".into()).unwrap();
+    let bytes = encode_document_content("# Café\r\n\r\nWhat? :: A flashcard 📖\r\n".as_bytes());
+    let saved = save_document_content(
+        &f.dir,
+        &f.db,
+        doc.id.clone(),
+        bytes.clone(),
+        doc.content_id,
+    )
+    .unwrap();
+    assert_eq!(saved.kind, "markdown");
+    assert_eq!(saved.name, "Renamed notes");
+    assert_eq!(
+        save_document_content(
+            &f.dir,
+            &f.db,
+            doc.id.clone(),
+            encode_document_content(&[0xff]),
+            saved.content_id.clone(),
+        )
+        .unwrap_err(),
+        "Markdown files must be valid UTF-8"
+    );
+    let stored = read_document_content(&f.dir, &f.db, doc.id.clone()).unwrap();
+    assert_eq!(stored.content_id, saved.content_id);
+    assert_eq!(stored.base64, bytes);
+    // Prose may begin with another format's signature.
+    let mut current = saved.content_id;
+    for text in ["%PDF- is how a PDF starts", "MNINK001 notes"] {
+        let next = save_document_content(
+            &f.dir,
+            &f.db,
+            doc.id.clone(),
+            encode_document_content(text.as_bytes()),
+            current,
+        )
+        .unwrap();
+        assert_eq!(next.kind, "markdown");
+        current = next.content_id;
+    }
 }
 
 #[test]
@@ -1325,4 +1494,20 @@ fn metadata_without_a_file_row_retains_bytes_until_its_module_is_deleted() {
     assert!(f.dir.join("files").join(&doc.id).exists());
     delete_module(&f.dir, &f.db, "note".into()).unwrap();
     assert!(!f.dir.join("files").join(&doc.id).exists());
+}
+
+#[test]
+fn compact_note_reads_preserve_update_ids_and_default_wire_format() {
+    let f = Fixture::new();
+    let read = |args| -> serde_json::Value {
+        serde_json::from_str(&dispatch(&f.core, "get_content", args).unwrap()).unwrap()
+    };
+    let original = read(r#"{"moduleId":"note"}"#);
+    let compact = read(r#"{"moduleId":"note","base64":true}"#);
+    assert_eq!(original["state"], serde_json::json!([0, 0]));
+    assert_eq!(original["updates"][0]["bytes"], serde_json::json!([0, 0]));
+    assert_eq!(compact["state"], "AAA=");
+    assert_eq!(compact["updates"][0]["bytes"], "AAA=");
+    assert_eq!(compact["updates"][0]["id"], 7);
+    assert_eq!(compact["files"], original["files"]);
 }

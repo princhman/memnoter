@@ -6,15 +6,19 @@ enum NativeEventName: String, Codable {
     case cardsChanged = "cardsChanged"
     case reviewState = "reviewState"
     case skipCardsCreatedToday = "skip-cards-created-today"
+    case editorPreferences = "editorPreferences"
     case outline = "outline"
     case sidebarSections = "sidebarSections"
     case outlineCurrent = "outlineCurrent"
     case state = "state"
     case ready = "ready"
     case imagePreview = "imagePreview"
+    case slideshow = "slideshow"
     case editDrawing = "editDrawing"
     case pickPdfs = "pickPdfs"
+    case captureTodo = "captureTodo"
     case openModule = "openModule"
+    case editCard = "editCard"
     case pdfViewState = "pdfViewState"
     case pdfState = "pdfState"
     case worksheetEditorState = "worksheetEditorState"
@@ -36,6 +40,7 @@ enum ExecCommand: String, Codable {
     case deleteRow = "deleteRow"
     case deleteColumn = "deleteColumn"
     case toggleHeaderRow = "toggleHeaderRow"
+    case alignTable = "alignTable"
     case mergeCells = "mergeCells"
     case splitCell = "splitCell"
     case deleteTable = "deleteTable"
@@ -84,6 +89,7 @@ enum ExecCommand: String, Codable {
     case unfold = "unfold"
     case focusSection = "focusSection"
     case scrollToHeading = "scrollToHeading"
+    case scrollToOutlineBlock = "scrollToOutlineBlock"
     case find = "find"
 }
 enum PdfCommand: String, Codable {
@@ -95,6 +101,7 @@ enum PdfCommand: String, Codable {
     case toggleAnnotate = "toggleAnnotate"
     case setDrawingTool = "setDrawingTool"
     case setDrawingColor = "setDrawingColor"
+    case setDrawingWidth = "setDrawingWidth"
     case undo = "undo"
     case redo = "redo"
     case toggleQuestionCrop = "toggleQuestionCrop"
@@ -110,6 +117,7 @@ enum PdfSelectionAction: String, Codable {
     case comment = "comment"
 }
 enum EditorApiMethod: String, Codable {
+    case adaptExistingImages = "adaptExistingImages"
     case applyRemote = "applyRemote"
     case fileStored = "fileStored"
     case setBottomInset = "setBottomInset"
@@ -122,22 +130,37 @@ enum EditorApiMethod: String, Codable {
     case refreshModules = "refreshModules"
     case toggleFiles = "toggleFiles"
     case refreshDocuments = "refreshDocuments"
+    case exportPdfDraft = "exportPdfDraft"
+    case importPdfDraft = "importPdfDraft"
+    case openDocument = "openDocument"
+    case convertLegacyDocument = "convertLegacyDocument"
     case pdfSelectionAction = "pdfSelectionAction"
     case pdfCommand = "pdfCommand"
     case exec = "exec"
     case readSidebarSections = "readSidebarSections"
+    case reorderSidebarSection = "reorderSidebarSection"
     case setSidebarSectionsTracking = "setSidebarSectionsTracking"
     case navigateSidebar = "navigateSidebar"
+    case readTodoCapture = "readTodoCapture"
+    case navigateMention = "navigateMention"
     case setOutlineTracking = "setOutlineTracking"
     case focus = "focus"
 }
 enum ReviewApiMethod: String, Codable {
+    case fileArrived = "fileArrived"
     case load = "load"
+    case showHome = "showHome"
+    case setStatisticsPeriod = "setStatisticsPeriod"
+    case openCards = "openCards"
     case reveal = "reveal"
     case showNow = "showNow"
     case rate = "rate"
     case undo = "undo"
     case redo = "redo"
+}
+struct OutlineBlock: Codable {
+    var pos: Int = 0
+    var text: String = ""
 }
 struct Heading: Codable, Identifiable {
     var id: String = ""
@@ -146,6 +169,7 @@ struct Heading: Codable, Identifiable {
     var pos: Int = 0
     var folded: Bool = false
     var number: String? = nil
+    var blocks: [OutlineBlock]? = nil
 }
 struct SectionCrumb: Codable, Identifiable {
     var id: String = ""
@@ -164,12 +188,15 @@ struct EditorState: Codable {
     var focusedSectionId: String? = nil
     var headingId: String? = nil
     var highlightColor: String? = nil
+    var linkHref: String? = nil
     var marks: [String] = []
     var blockType: String = "paragraph"
     var headingLevel: Int? = nil
     var bulletList: Bool = false
     var orderedList: Bool = false
     var blockquote: Bool = false
+    var tableAlignment: String = ""
+    var canAlignTable: Bool = false
     var inTable: Bool = false
     var canMergeCells: Bool = false
     var canSplitCell: Bool = false
@@ -198,6 +225,7 @@ struct EditorState: Codable {
     var canUndo: Bool = false
     var canRedo: Bool = false
     var hasSelection: Bool = false
+    var hasFocus: Bool = false
     var editable: Bool = false
     var suppressKeyboard: Bool = false
 }
@@ -206,7 +234,16 @@ struct ReviewCountsState: Codable {
     var learning: Int = 0
     var review: Int = 0
 }
+struct ReviewPeriod: Codable {
+    var id: String = ""
+    var name: String = ""
+}
 struct ReviewState: Codable {
+    var home: Bool = false
+    var statistics: Bool = false
+    var cards: Bool = false
+    var period: String = ""
+    var periods: [ReviewPeriod] = []
     var counts: ReviewCountsState = ReviewCountsState()
     var laterToday: ReviewCountsState = ReviewCountsState()
     var countsLabel: String = ""
@@ -217,6 +254,7 @@ struct ReviewState: Codable {
     var revealed: Bool = false
     var busy: Bool = false
     var hasCard: Bool = false
+    var cardReady: Bool = false
     var canShowNow: Bool = false
     var loading: Bool = false
     var reviewed: Int = 0
@@ -234,6 +272,7 @@ struct PdfReaderState: Codable, Equatable {
     var title: String = ""
     var fullscreen: Bool = false
     var files: [PdfReaderFile] = []
+    var supportsReaderTools: Bool = false
     var page: Int = 0
     var pageCount: Int = 0
     var zoom: Int = 0
@@ -245,6 +284,7 @@ struct PdfReaderState: Codable, Equatable {
     var canAnnotate: Bool = false
     var drawingTool: String = ""
     var drawingColor: String = ""
+    var drawingWidthHalfPoints: Int = 0
     var canDraw: Bool = false
     var canUndo: Bool = false
     var canRedo: Bool = false

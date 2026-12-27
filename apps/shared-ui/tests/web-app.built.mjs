@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { zstdDecompressSync } from "node:zlib";
+import JSZip from "jszip";
 import { chromium } from "playwright";
 import { preview } from "vite";
 import * as Y from "yjs";
@@ -33,8 +36,11 @@ async function openBuiltApp(page, url) {
   assert.ok((await wasm).ok(), "the app loaded the real WASM core");
 }
 
+// The welcome page offers this while there are no modules.
+const newModule = page => page.getByRole("button", { name: /^New module/ });
+
 async function createModule(page, title) {
-  await button(page, "New module").click();
+  await newModule(page).click();
   const input = page.getByRole("textbox", { name: "Name", exact: true });
   assert.equal(await input.evaluate(element => element.spellcheck), true);
   await input.fill(title);
@@ -81,7 +87,7 @@ test("the built web app can edit its first note and open app routes offline", { 
   withBuiltApp(async (browser, url) => {
     const page = await browser.newPage();
     await openBuiltApp(page, url);
-    await button(page, "New module").waitFor();
+    await newModule(page).waitFor();
     await page.waitForFunction(() => navigator.serviceWorker.controller);
     await page.context().setOffline(true);
     await createModule(page, "Offline note");
@@ -89,7 +95,7 @@ test("the built web app can edit its first note and open app routes offline", { 
     await editor.fill("Written offline");
     await editor.getByText("Written offline", { exact: true }).waitFor();
     await page.goto(new URL("#/review", url).href);
-    await page.getByRole("heading", { name: "All caught up", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "No cards yet", exact: true }).waitFor();
     await page.goto(new URL("#/files", url).href);
     await page.locator("[data-files-view]").waitFor();
     await page.goto(new URL("#/settings", url).href);
@@ -130,8 +136,8 @@ test("the built web app can open an imported PDF from browser storage", { timeou
 
 for (const [kind, file, label, ready] of [
   ["PDF", pdf, "main PDF", ".pdf-viewport canvas"],
-  ["Word", fileURLToPath(new URL("../src/assets/blank.docx", import.meta.url)), "blank Word", ".word-editor .layout-page"],
-  ["PowerPoint", fileURLToPath(new URL("./fixtures/presentation/sample.pptx", import.meta.url)), "sample PowerPoint", ".presentation-canvas .pptx-surface__slide"],
+  ["Word", fileURLToPath(new URL("../src/assets/blank.docx", import.meta.url)), "blank Document", ".word-editor .layout-page"],
+  ["PowerPoint", fileURLToPath(new URL("./fixtures/presentation/sample.pptx", import.meta.url)), "sample Presentation", ".presentation-canvas .pptx-surface__slide"],
   ["LaTeX", fileURLToPath(new URL("./fixtures/latex/main.tex", import.meta.url)), "main LaTeX", ".cm-content"],
 ]) {
   test(`the built web app can open a stored ${kind} file for the first time offline`, { timeout: 60_000 }, () =>
@@ -161,7 +167,7 @@ test("the built web app can create its first PowerPoint presentation offline", {
     await page.context().setOffline(true);
     await page.reload();
     await button(page, "Create or add files").click();
-    await page.getByRole("menuitem", { name: "New PowerPoint presentation", exact: true }).click();
+    await page.getByRole("menuitem", { name: "New presentation", exact: true }).click();
     await page.waitForURL(/#\/files\/[0-9a-f-]+$/);
     await page.locator(".presentation-canvas .pptx-surface__slide").waitFor();
   }));
@@ -336,9 +342,14 @@ test("a fresh browser waits for synced documents and drawings within a 256 MiB J
     const drawing = second.locator(".tiptap .note-image-block[data-drawing]");
     await drawing.getByText("Downloading from your other devices", { exact: true }).waitFor();
     await second.goto(new URL("#/files", url).href);
-    for (const name of ["blank", "sample", "Article", "Large"]) {
+    for (const [name, message] of [
+      ["blank", "Waiting for this document to download…"],
+      ["sample", "Waiting for this presentation to download…"],
+      ["Article", "Downloading from your other devices"],
+      ["Large", "Downloading from your other devices"],
+    ]) {
       await button(second, `${name} Downloading`).click();
-      await second.getByText("Downloading from your other devices", { exact: true }).waitFor();
+      await second.getByText(message, { exact: true }).waitFor();
     }
     const filesUrl = second.url();
     await second.getByRole("link", { name: "Settings", exact: true }).click();
@@ -421,14 +432,14 @@ test("a downloaded backup restores notes and attached files into a fresh browser
       // Browser.newPage gives the restore its own storage, cookies and OPFS.
       const target = await browser.newPage({ colorScheme: "light" });
       await openBuiltApp(target, url);
-      await button(target, "New module").waitFor();
+      await newModule(target).waitFor();
       assert.equal(await target.getByText(title, { exact: true }).count(), 0);
       await target.getByRole("link", { name: "Settings", exact: true }).click();
       const dialog = await pickBackup(target, archive);
       await dialog.waitFor();
       await capture(target, "restore-confirmation");
       await button(target, "Restore").click();
-      await button(target, "Restore…").waitFor(); // The pre-restore snapshot survived the reload.
+      await target.getByRole("button", { name: /^Restore backup from/ }).waitFor(); // The pre-restore snapshot survived the reload.
       await target.getByRole("link", { name: title, exact: true }).click();
       await target.locator(".tiptap").getByText(text, { exact: true }).waitFor();
       await capture(target, "restored-note");
@@ -452,12 +463,90 @@ test("a downloaded backup restores notes and attached files into a fresh browser
     }
   }));
 
+async function ankiPackage(dir, image) {
+  const path = join(dir, "collection.anki2");
+  const db = new DatabaseSync(path);
+  db.exec(`create table col (decks text, models text, crt integer default 1000);
+    create table notes (id integer primary key, mid integer, flds text, tags text, guid text);
+    create table cards (id integer primary key, nid integer, did integer, ord integer, odid integer default 0, odue integer default 0, type integer default 0, queue integer default 0, due integer default 0, ivl integer default 0, factor integer default 2500, reps integer default 0, lapses integer default 0, flags integer default 0);
+    create table revlog (id integer, cid integer, usn integer, ease integer, ivl integer, lastIvl integer, factor integer, time integer, type integer);`);
+  db.prepare("insert into col (decks, models) values (?, ?)").run(
+    JSON.stringify({ 10: { id: 10, name: "Logos", dyn: 0 } }),
+    JSON.stringify({ 100: { id: 100, name: "Basic", type: 0, flds: [{ name: "Front", ord: 0 }, { name: "Back", ord: 1 }], tmpls: [{}] } }),
+  );
+  db.prepare("insert into notes values (1, 100, ?, '', 'guid-1')").run('Whose logo is this? <img src="logo.png">\x1fMemnoter');
+  db.exec("insert into cards (id, nid, did, ord) values (1001, 1, 10, 0)");
+  db.close();
+  return new JSZip().file("collection.anki2", await readFile(path)).file("media", '{"0":"logo.png"}').file("0", image)
+    .generateAsync({ type: "nodebuffer" });
+}
+
+test("an Anki deck with an image imports, counts the local study day and exports again", { timeout: 60_000 }, () =>
+  withBuiltApp(async (browser, url) => {
+    // Midnight in Kolkata is never midnight in UTC, whatever the date.
+    const context = await browser.newContext({ timezoneId: "Asia/Kolkata", viewport: { width: 1200, height: 800 } });
+    await context.addInitScript(() => {
+      window.studyDays = [];
+      const asked = new Set();
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        if (message?.command === "study_day") {
+          if (!asked.size) this.addEventListener("message", ({ data }) => { if (asked.has(data.id)) window.studyDays.push(data.value); });
+          asked.add(message.id);
+        }
+        return post.call(this, message, ...rest);
+      };
+    });
+    const page = await context.newPage();
+    await openBuiltApp(page, url);
+    const image = await readFile(new URL("../../../brand/icon-purple-256.png", import.meta.url));
+    const dir = await mkdtemp(join(tmpdir(), "memnoter-web-anki-"));
+    try {
+      await page.getByRole("button", { name: /^Import cards/ }).click();
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"), page.getByRole("button", { name: /^Anki package/ }).click(),
+      ]);
+      await chooser.setFiles({ name: "Logos.apkg", mimeType: "application/zip", buffer: await ankiPackage(dir, image) });
+      await button(page, "Next").click();
+      await button(page, "Next").click();
+      await page.getByText("1 module, 1 card and 1 attachment", { exact: true }).waitFor();
+      await capture(page, "anki-review");
+      await button(page, "Import 1 card").click();
+      await page.getByText("Imported 1 module and 1 card.", { exact: true }).waitFor();
+      await button(page, "Open imported cards").click();
+      await page.getByRole("link", { name: "Logos", exact: true }).click();
+      const picture = page.locator(".tiptap img").first();
+      await picture.waitFor();
+      await page.waitForFunction(() => document.querySelector(".tiptap img")?.naturalWidth === 256);
+      await capture(page, "anki-imported-note");
+
+      await page.goto(new URL("#/review", url).href);
+      await page.waitForFunction(() => window.studyDays.length > 0);
+      const { day, midnight } = await page.evaluate(() => ({ day: window.studyDays[0], midnight: new Date().setHours(0, 0, 0, 0) }));
+      assert.equal((typeof day === "string" ? JSON.parse(day) : day).start, midnight);
+
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("memnoter:export-cards", { detail: {} })));
+      await page.getByRole("dialog", { name: "Export cards" }).waitFor();
+      await capture(page, "card-export");
+      const [download] = await Promise.all([page.waitForEvent("download"), button(page, "Export").click()]);
+      assert.match(download.suggestedFilename(), /\.apkg$/);
+      const saved = join(dir, "export.apkg");
+      await download.saveAs(saved);
+      const zip = await JSZip.loadAsync(await readFile(saved));
+      const exported = await zip.file("0").async("nodebuffer");
+      const zstd = exported.readUInt32LE(0) === 0xfd2fb528;
+      assert.deepEqual(zstd ? zstdDecompressSync(exported) : exported, image);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }));
+
 test("a second tab can retry after the first releases browser storage", { timeout: 30_000 }, () =>
   withBuiltApp(async (browser, url) => {
     const context = await browser.newContext({ colorScheme: "light", viewport: { width: 1200, height: 800 } });
     const first = await context.newPage();
     await openBuiltApp(first, url);
-    await button(first, "New module").waitFor();
+    await newModule(first).waitFor();
     const second = await context.newPage();
     second.setDefaultTimeout(10_000);
     await second.goto(url);
@@ -566,10 +655,9 @@ test("first web sync shows downloads before publishing the vault", { timeout: 30
       await button(page, "Files").click();
       await page.waitForURL(/#\/files$/);
       await sidebarStatus.waitFor();
-      await page.getByRole("link", { name: "Home", exact: true }).click();
+      await page.goto(new URL("#/", url).href);
       await sidebarStatus.waitFor();
       assert.equal(await page.getByRole("link", { name: title, exact: true }).count(), 0);
-      assert.equal(await page.getByText("Create your first module to start taking notes.").count(), 0);
       await page.getByRole("link", { name: "Settings", exact: true }).click();
       await button(page, "Sync & backups").click();
       releaseBlob.resolve();

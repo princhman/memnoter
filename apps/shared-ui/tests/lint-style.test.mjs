@@ -2,9 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../../../scripts/lint-style.mjs", import.meta.url));
@@ -13,7 +13,10 @@ function lint(files) {
   const dir = mkdtempSync(join(tmpdir(), "lint-style-"));
   try {
     execFileSync("git", ["init", "-q"], { cwd: dir });
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
     const { status, stderr } = spawnSync("node", [script], { cwd: dir, encoding: "utf8" });
     return { status, stderr };
   } finally {
@@ -58,4 +61,37 @@ test("surface outline shadows are rejected", () => {
     assert.equal(rejected.status, 1);
     assert.match(rejected.stderr, /surface-outline/);
   }
+});
+
+test("app chrome uses accent tokens while document ink keeps its palette", () => {
+  for (const color of ["blue", "violet", "purple"]) {
+    const rejected = lint({ "apps/shared-ui/src/components/action.tsx": `<button className="hover:bg-${color}-600/40">Create</button>` });
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /chrome-palette/);
+  }
+  const accepted = lint({
+    "apps/shared-ui/src/components/action.tsx": '<button className="bg-primary text-primary-foreground">Create</button>',
+    "apps/shared-ui/src/components/portable-drawing.tsx": 'const ink = [{ label: "Blue", value: "#2455DA" }, { label: "Purple", value: "#713AC7" }];',
+    "apps/shared-ui/src/App.css": ':root { --primary: #432fc8; --highlight-blue: #2455da; }',
+  });
+  assert.equal(accepted.status, 0, accepted.stderr);
+});
+
+test("passive save confirmations are rejected without blocking pending, failed or recovery copy", () => {
+  for (const [name, text] of [
+    ["apps/shared-ui/src/components/status.tsx", '<p>Saved</p>'],
+    ["apps/shared-ui/src/components/status.tsx", '<p>\n  Saved\n</p>'],
+    ["apps/shared-ui/src/components/status.tsx", 'const message = "Saved to note";'],
+    ["apps/ios/Sources/Status.swift", 'Text("Saved in answer")'],
+    ["apps/apple-shared/Status.swift", 'status = "Draft saved on this iPad"'],
+  ]) {
+    const rejected = lint({ [name]: text });
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /passive-success/);
+  }
+  const accepted = lint({
+    "apps/shared-ui/src/components/status.tsx": 'const SavedImage = "Saved images"; const status = "Saving…"; const error = "Save failed"; const recovery = "Your saved quote is still available";',
+    "apps/ios/Sources/Status.swift": 'Text("Unsaved changes")',
+  });
+  assert.equal(accepted.status, 0, accepted.stderr);
 });

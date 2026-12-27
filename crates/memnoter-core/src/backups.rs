@@ -11,8 +11,10 @@ pub mod portable;
 
 const KEEP_BACKUPS: usize = 7;
 const BACKUP_INTERVAL: TimeDelta = TimeDelta::hours(24);
-// Sorts chronologically and is safe as a directory name.
+// IDs sort in creation order and are safe as directory names.
 const ID_FORMAT: &str = "%Y-%m-%dT%H-%M-%S%.3fZ";
+// Record the actual time separately when a clock change forces a later ID.
+const WALL_CLOCK: &str = "created-at";
 
 // A restore moves the live data here until the restored database is in place.
 const RESTORE_OLD: &str = "restore-old";
@@ -88,9 +90,13 @@ pub fn list(app_dir: &Path) -> CommandResult<Vec<Backup>> {
         };
         let Some(time) = parse_id(&id) else { continue };
         if entry.path().join("main.db").is_file() {
+            let created_at = std::fs::read_to_string(entry.path().join(WALL_CLOCK))
+                .ok()
+                .and_then(|stamp| parse_id(&stamp))
+                .unwrap_or(time);
             backups.push(Backup {
                 id,
-                created_at: time.timestamp_millis(),
+                created_at: created_at.timestamp_millis(),
             });
         }
     }
@@ -119,6 +125,10 @@ pub fn create(conn: &Connection, app_dir: &Path, now: DateTime<Utc>) -> CommandR
     let partial = dir.join(format!(".partial-{}", Uuid::new_v4()));
     let result = (|| {
         std::fs::create_dir(&partial).map_err(db_err)?;
+        if time.timestamp_millis() != now.timestamp_millis() {
+            std::fs::write(partial.join(WALL_CLOCK), now.format(ID_FORMAT).to_string())
+                .map_err(db_err)?;
+        }
         snapshot_database(conn, &partial.join("main.db"))?;
         link_or_copy_dir(&app_dir.join("files"), &partial.join("files"))?;
         std::fs::rename(&partial, dir.join(&id)).map_err(db_err)
@@ -129,7 +139,7 @@ pub fn create(conn: &Connection, app_dir: &Path, now: DateTime<Utc>) -> CommandR
     result?;
 
     Ok(Backup {
-        created_at: parse_id(&id).unwrap_or(time).timestamp_millis(),
+        created_at: now.timestamp_millis(),
         id,
     })
 }
@@ -288,13 +298,7 @@ fn restore_snapshot(
     let sync_state = super::sync::restore_sync(conn)?;
     let gone = super::sync::deleted_file_ids(conn)?;
     let annotation_deleted = crate::pdf_annotations::tombstones(conn)?;
-    let staging = match stage_restore(
-        source,
-        app_dir,
-        &sync_state,
-        &gone,
-        &annotation_deleted,
-    ) {
+    let staging = match stage_restore(source, app_dir, &sync_state, &gone, &annotation_deleted) {
         Ok(staging) => staging,
         Err(error) => {
             maintenance(remove_if_exists(&app_dir.join(RESTORE_STAGING)));
@@ -364,6 +368,7 @@ fn restore_and_refresh(
     // Restored notes can reuse ids and lengths the remembered snapshots had.
     db.note_snapshots.lock().map_err(db_err)?.clear();
     if result.is_ok() {
+        db.card_browser_receipts.lock().map_err(db_err)?.clear();
         *db.annotation_generation.lock().map_err(db_err)? = Uuid::new_v4().to_string();
     }
     if result
@@ -448,6 +453,27 @@ mod tests {
             |row| row.get(0),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn clock_rollback_does_not_rotate_history_on_every_launch() {
+        let dir = TempDir::new();
+        let conn = open_db(&dir.0).unwrap().conn.into_inner().unwrap();
+        for day in 1..=7 {
+            create(&conn, &dir.0, at(day * 24)).unwrap();
+        }
+        let fresh = backup_if_due(&conn, &dir.0, at(0)).unwrap().unwrap();
+        let retained = ids(&dir.0);
+        assert_eq!(retained[0], fresh.id);
+        assert_eq!(
+            list(&dir.0).unwrap()[0].created_at,
+            at(0).timestamp_millis()
+        );
+        for hour in 1..24 {
+            assert!(backup_if_due(&conn, &dir.0, at(hour)).unwrap().is_none());
+        }
+        assert_eq!(ids(&dir.0), retained);
+        assert!(backup_if_due(&conn, &dir.0, at(24)).unwrap().is_some());
     }
 
     #[test]
@@ -734,6 +760,15 @@ mod tests {
         let mut back: serde_json::Value = serde_json::from_str(&front).unwrap();
         back["revealed"] = true.into();
         conn.execute("insert into cards (id,module_id,kind,front,back,due_at,created_at,updated_at,reps) values ('image:o:mask','copy','occlusion',?1,?2,123,0,0,4)", params![front,back.to_string()]).unwrap();
+        crate::card_state::edit_in(
+            &conn,
+            &["image:o:mask".into()],
+            &[
+                crate::card_state::Edit::Flag(Some(3)),
+                crate::card_state::Edit::Tags(crate::card_state::TagEdit::add("Anatomy::Eye")),
+            ],
+        )
+        .unwrap();
         let backup = create(&conn, &dir.0, at(0)).unwrap();
         conn.execute_batch("delete from cards; delete from shared_image_refs;")
             .unwrap();
@@ -747,6 +782,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(restored, (front, back.to_string(), 123, 4));
+        drop(conn);
+        let restored =
+            serde_json::to_value(crate::cards::history(&db, "image:o:mask".into()).unwrap())
+                .unwrap();
+        assert_eq!(restored["schedule"]["metadata"]["flag"], 3);
+        assert_eq!(
+            restored["schedule"]["metadata"]["tags"],
+            serde_json::json!(["Anatomy::Eye"])
+        );
+        let mut conn = db.lock().unwrap();
         // Remove cards so they cannot accidentally mask a lost lease.
         conn.execute("delete from cards", []).unwrap();
         delete_module_data(&mut conn, &dir.0.join("files"), "source").unwrap();

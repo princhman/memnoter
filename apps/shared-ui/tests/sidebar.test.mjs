@@ -23,6 +23,10 @@ async function launchDesktop(version, existing = false) {
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command === 'plugin:app|version') return localStorage.getItem('test-installed-version') ?? version;
       if (command === 'plugin:updater|check') return null;
+      if (command === 'launch_onboarding_sandbox') {
+        window.sandboxLaunches = (window.sandboxLaunches ?? 0) + 1;
+        return;
+      }
       if (command === 'plugin:opener|open_url') {
         window.openedHelpLink = args.url;
         return;
@@ -70,7 +74,7 @@ test('Help shows an update dot until the menu is opened once per version', async
   } finally { await page.close(); }
 });
 
-test('desktop Help opens shortcuts and sends links to the external opener', async () => {
+test('desktop Help opens shortcuts and sends links to the external opener, and Help and About launch the tour sandbox', async () => {
   const page = await launchDesktop('0.2.0', true);
   const menu = page.getByRole('menu');
   const item = name => menu.getByRole('menuitem', { name, exact: true });
@@ -82,14 +86,13 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
   try {
     await page.goto(appOrigin());
     await updateDot(page).waitFor();
-    const expectedShortcuts = await page.getByRole('region', { name: 'Shortcuts' }).locator('dl').innerText();
-    assert.match(expectedShortcuts, /Search modules and commands/);
+    assert.equal(await page.getByRole('region', { name: 'Shortcuts' }).count(), 0);
     await help(page).hover();
     await page.getByRole('tooltip', { name: 'Help', exact: true }).waitFor();
     await help(page).click();
     await menu.waitFor();
     assert.deepEqual((await menu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
-      ['Keyboard shortcuts ?', "What's new", 'Send feedback', 'Download apps']);
+      ['Keyboard shortcuts ?', 'Take the tour', 'Help and support', "What's new", 'Report a bug', 'Send feedback', 'Get Memnoter for iPhone and iPad']);
     const [buttonBox, menuBox] = await Promise.all([help(page).boundingBox(), menu.boundingBox()]);
     assert.ok(menuBox.y + menuBox.height < buttonBox.y, 'Help opens above its button');
     await screenshot('help-menu-light');
@@ -103,7 +106,7 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
 
     await item('Keyboard shortcuts').click();
     await shortcuts(page).waitFor();
-    assert.equal(await shortcuts(page).locator('dl').innerText(), expectedShortcuts);
+    assert.match(await shortcuts(page).locator('dl').innerText(), /Search modules and commands/);
     await screenshot('keyboard-shortcuts');
     await page.keyboard.press('Escape');
     await shortcuts(page).waitFor({ state: 'hidden' });
@@ -115,7 +118,7 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
     for (const [name, url] of [
       ["What's new", 'https://memnoter.com/changelog#v0.2.0'],
       ['Send feedback', 'mailto:hello@memnoter.com'],
-      ['Download apps', 'https://memnoter.com/#download'],
+      ['Get Memnoter for iPhone and iPad', 'https://memnoter.com/#download'],
     ]) {
       await help(page).click();
       await item(name).click();
@@ -123,7 +126,13 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
       await menu.waitFor({ state: 'hidden' });
     }
 
-    await page.getByRole('button', { name: 'New module', exact: true }).click();
+    await help(page).click();
+    await item('Take the tour').click();
+    await page.waitForFunction(() => window.sandboxLaunches === 1);
+    assert.equal(await page.getByRole('dialog', { name: 'Memnoter onboarding tour' }).count(), 0);
+
+    await page.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('menuitem', { name: 'New module' }).click();
     const name = page.getByRole('textbox', { name: 'Name', exact: true });
     await name.press('?');
     assert.equal(await name.inputValue(), '?');
@@ -134,6 +143,12 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
     await editor.press('?');
     assert.equal(await editor.innerText(), '?');
     assert.equal(await shortcuts(page).isVisible(), false);
+
+    await page.goto(`${appOrigin()}/settings`);
+    await page.getByRole('button', { name: 'About', exact: true }).click();
+    await page.getByRole('button', { name: 'Take the tour', exact: true }).click();
+    await page.waitForFunction(() => window.sandboxLaunches === 1);
+    assert.equal(await page.getByRole('dialog', { name: 'Memnoter onboarding tour' }).count(), 0);
   } finally { await page.close(); }
 });
 
@@ -185,12 +200,16 @@ test('sidebar creates, renames, collapses and deletes folders while preserving m
     await page.keyboard.press('ArrowDown');
     await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
     await page.getByLabel('Name', { exact: true }).fill('First folder');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     await page.reload();
     await row('0').waitFor();
     assert.deepEqual(await page.locator('[data-sidebar-item]').evaluateAll(rows => rows.map(row => row.textContent)), ['Algebra', 'Biology', 'Chemistry', 'First folder']);
-    await page.getByRole('button', { name: 'Actions for First folder', exact: true }).click();
+    const firstFolder = page.getByRole('button', { name: 'First folder', exact: true });
+    await drag(firstFolder, firstFolder);
+    await page.locator('[data-sidebar-drag-preview]').waitFor({ state: 'detached' });
+    assert.deepEqual(await page.locator('[data-sidebar-item]').allTextContents(), ['Algebra', 'Biology', 'Chemistry', 'First folder']);
+    await page.getByRole('button', { name: 'Actions for First folder', exact: true }).click({ delay: 60 });
     await page.getByRole('menuitem', { name: 'Delete folder (keep modules)', exact: true }).click();
     await page.getByRole('button', { name: 'First folder', exact: true }).waitFor({ state: 'hidden' });
     await drag(row('1'), row('0'));
@@ -206,7 +225,7 @@ test('sidebar creates, renames, collapses and deletes folders while preserving m
     const [titleBox, labelBox] = await Promise.all([page.getByRole('heading', { name: 'New folder', exact: true }).boundingBox(), page.getByText('Name', { exact: true }).boundingBox()]);
     assert.ok(labelBox.y - (titleBox.y + titleBox.height) >= 8, `label sits clear of the title: ${labelBox.y - (titleBox.y + titleBox.height)}px`);
     await page.getByLabel('Name', { exact: true }).fill('Study');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     const folder = page.getByRole('button', { name: 'Study', exact: true });
     await folder.waitFor();
@@ -232,7 +251,7 @@ test('sidebar creates, renames, collapses and deletes folders while preserving m
     await page.getByRole('button', { name: 'Actions for Study', exact: true }).click({ force: true });
     await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
     await page.getByLabel('Name', { exact: true }).fill('Science');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: 'Actions for Science', exact: true }).click({ force: true });
     await page.getByRole('menuitem', { name: 'Delete folder (keep modules)', exact: true }).click();
@@ -370,4 +389,77 @@ test('letting go of a row inside its own folder, away from other rows, does not 
     assert.deepEqual(await order(), ['0', '1', '2']);
     assert.ok(JSON.parse(await page.evaluate(() => localStorage.getItem('sidebar'))).every(item => item.id !== '0' || item.sort_order === 1), 'nothing was reordered in storage');
   } finally { await page.close(); }
+});
+
+test('"/" reopens the last note, else opens Review, else welcomes', async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  try {
+    await context.addInitScript(() => {
+      const modules = () => JSON.parse(localStorage.getItem('test-modules') ?? '[]');
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith('plugin:')) return 1;
+        if (command === 'modules') return modules();
+        if (command === 'delete_module') localStorage.setItem('test-modules', JSON.stringify(modules().filter(m => m.id !== args.moduleId)));
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
+        return [];
+      } } });
+    });
+    const page = await context.newPage();
+    const at = path => page.waitForURL(url => url.pathname + url.search === path);
+    const newModule = page.getByRole('main').getByRole('button', { name: /^New module/ });
+    const sidebar = page.locator('[data-slot="sidebar"]');
+    const remove = async name => {
+      await sidebar.getByRole('link', { name, exact: true }).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Delete' }).click();
+      await page.getByRole('button', { name: 'Delete module' }).click();
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+    };
+    // As synced modules arrive or leave.
+    const sync = (modules, deleted) => page.evaluate(async ({ modules, deleted }) => {
+      const { applyRemoteChanges } = await import('/src/lib/sync/apply-remote.ts');
+      localStorage.setItem('test-modules', JSON.stringify(modules));
+      applyRemoteChanges({ updates: [], deleted, modulesChanged: true, reviewsChanged: false, filesChanged: false }, false);
+    }, { modules, deleted });
+    const [logic, algebra, sets] = [['logic', 'Logic'], ['algebra', 'Algebra'], ['sets', 'Sets']].map(([id, name]) => ({ id, name }));
+
+    // No modules: the welcome, with nothing highlighted.
+    await page.goto(appOrigin());
+    await newModule.waitFor();
+    await page.getByRole('main').getByRole('button', { name: /^Import cards/ }).waitFor();
+    assert.equal(await sidebar.locator('[data-active="true"]').count(), 0);
+    assert.equal(await page.getByRole('link', { name: 'Home', exact: true }).count(), 0);
+    await sync([logic, algebra, sets], []);
+    await at('/review');
+
+    // A launch with nothing to restore opens Review for All modules, and Back does not bounce.
+    const fresh = await context.newPage();
+    await fresh.goto(appOrigin() + '/?module=logic');
+    await fresh.waitForURL('**/review');
+    assert.equal(await fresh.evaluate(() => window.navigation?.canGoBack ?? history.length > 2), false);
+    await fresh.close();
+
+    // A launch reopens the last note.
+    await sidebar.getByRole('link', { name: 'Algebra', exact: true }).click();
+    await at('/algebra');
+    await page.locator('.tiptap[contenteditable="true"]').waitFor();
+    await page.goto(appOrigin());
+    await at('/algebra');
+
+    // Deleting the open module, here or elsewhere, opens Review rather than another note.
+    await remove('Algebra');
+    await at('/review');
+    await sidebar.getByRole('link', { name: 'Sets', exact: true }).click();
+    await at('/sets');
+    await sync([logic], ['sets']);
+    await at('/review');
+
+    await sidebar.getByRole('link', { name: 'Logic', exact: true }).click();
+    await at('/logic');
+    await remove('Logic');
+    await at('/');
+    await newModule.waitFor();
+  } finally {
+    await context.close();
+  }
 });

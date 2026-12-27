@@ -3,13 +3,31 @@ import Darwin
 
 @main struct MemnoterApp: App {
     @State private var store = AppStore()
+    @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
         WindowGroup { RootView(store: store).defaultAppStorage(store.preferences).onReceive(NotificationCenter.default.publisher(for: .syncDidApply)) { _ in
             Task { await store.refresh() }
         }.onReceive(NotificationCenter.default.publisher(for: .coreDidWrite)) { _ in
             Task { await store.refresh() }
+        }.task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                do { try await store.client?.dailyBackup() }
+                catch { store.error = error.localizedDescription }
+                do { try await Task.sleep(for: .seconds(3600)) } catch { return }
+            }
         }.task {
             await store.start()
+            #if DEBUG && targetEnvironment(simulator)
+            // Test the real landscape window even on simulators that ignore
+            // changes to the simulated accelerometer orientation.
+            if store.uiTesting, ProcessInfo.processInfo.arguments.contains("--ui-testing-landscape"),
+               let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeLeft)) { error in
+                    NSLog("Landscape UI test failed: %@", error.localizedDescription)
+                }
+            }
+            #endif
             while !Task.isCancelled {
                 let midnight = Calendar.current.startOfDay(for: Date()).addingTimeInterval(24 * 60 * 60)
                 let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? midnight
@@ -23,12 +41,13 @@ import Darwin
 @MainActor @Observable final class AppStore {
     var client: CoreClient?
     var sync: SyncClient?
+    var lecture: LectureRecorder?
     var modules: [NoteModule] = []
     var savedSidebar: [SidebarItem] = []
     var sidebarItems: [SidebarItem] { SidebarLayout.items(modules: modules, saved: savedSidebar) }
     var counts: [DueCount] = []
     let preferences: UserDefaults
-    private let uiTesting: Bool
+    fileprivate let uiTesting: Bool
     /// Native UI may use this to identify the disposable, offline bank session.
     let questionBankDevelopment: Bool
     private var startupFailure: String?
@@ -83,13 +102,33 @@ import Darwin
             #endif
             let opened = try await CoreClient.open(directory)
             client = opened
+            let recorder = LectureRecorder(root: directory.appendingPathComponent("lecture-recording", isDirectory: true),
+                                           host: .device(client: opened, directory: directory))
+            lecture = recorder
+            // Files a recording cut off by the app being killed.
+            Task { await recorder.recover() }
             await refresh()
             if !questionBankDevelopment, let client {
-                let sync = SyncClient(core: client)
+                let keychain = uiTesting ? SyncKeychain(service: "com.memnoter.uitests.\(directory.lastPathComponent)") : SyncKeychain()
+                let sync = SyncClient(core: client, keychain: keychain)
                 self.sync = sync
                 // Keep the coordinator available to the normal view lifecycle,
                 // but never load a real Keychain account during an isolated UI test.
                 if !uiTesting { await sync.start() }
+                #if DEBUG && targetEnvironment(simulator)
+                // Use the same disposable UI-test UUID on two simulators to
+                // exercise the real sync client against the local test worker.
+                if uiTesting, ProcessInfo.processInfo.arguments.contains("--ui-testing-local-sync") {
+                    let server = "http://localhost:8787"
+                    let id = directory.lastPathComponent
+                    let email = "ui-\(id)@example.com"
+                    let start = try await sync.api(server, SyncConfiguration.path("authStart"), method: "POST", body: ["email": email])
+                    guard let code = start["devCode"] as? String else { throw SyncFailure(message: "Start the local test worker.") }
+                    let (token, user, _) = try await sync.signIn(server: server, email: email, code: code)
+                    try await sync.unlock(server: server, email: email, token: token, user: user, passphrase: id)
+                    try keychain.delete()
+                }
+                #endif
             }
             try await client?.dailyBackup() }
         catch { self.error = error.localizedDescription }

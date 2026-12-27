@@ -1,4 +1,5 @@
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
+import { presentationWorkersAvailable } from "./worker-support";
 import type { PresentationSaveRequest, PresentationSaveResponse } from "./save-protocol";
 
 // Only the engine may serialize XML: imported timing provenance lives in private
@@ -26,9 +27,14 @@ export function backgroundPresentationSave(editor: PptxEditorInstance) {
     };
     worker = next; return next;
   };
+  const saveOnMainThread = (): ArrayBuffer | null => {
+    const bytes = editor.save();
+    return bytes ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : null;
+  };
   return {
     activate() { disposed = false; stopWarming ??= warmDuringIdle(editor); },
     async save(): Promise<ArrayBuffer | null> {
+      if (!presentationWorkersAvailable()) return saveOnMainThread();
       try {
         const entries = editor.prepareSave(); if (!entries) return null;
         const request: PresentationSaveRequest = { id: ++sequence, entries: [...entries].map(([name, bytes]) => [name, new Uint8Array(bytes)]) };
@@ -41,8 +47,7 @@ export function backgroundPresentationSave(editor: PptxEditorInstance) {
         });
       } catch {
         // Includes CSP, unsupported workers, a worker crash, and ZIP errors.
-        const bytes = editor.save();
-        return bytes ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : null;
+        return saveOnMainThread();
       }
     },
     dispose() { disposed = true; stopWarming?.(); stopWarming = undefined; if (pending.size === 0) { worker?.terminate(); worker = null; } },

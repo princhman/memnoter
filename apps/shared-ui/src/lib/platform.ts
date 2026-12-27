@@ -34,3 +34,5 @@ export function fitToVisibleViewport() {
   viewport.addEventListener("scroll", sync);
   sync();
 }
+
+export const IS_LINUX = typeof navigator !== "undefined" && /Linux/.test(navigator.platform) && !/Android/.test(navigator.userAgent);

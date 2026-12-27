@@ -112,7 +112,7 @@ index 36d0a7e629b096b9cee1d36f03e85540aa74233a..5dcb7b48454b503ef93be045e8582db6
  		scrollContainerRef
  	});
 -	if (items.length < 2) return null;
-+	if (items.length === 0) return null;
++	if (items.length === 0) return presentation === "rail" ? null : jsx("p", { className: "folio-outline-empty", children: "Apply a heading style to show it here." });
  	const rail = presentation === "rail";
  	return /* @__PURE__ */ jsx("ol", {
  		ref: listRef,
@@ -1006,12 +1006,18 @@ index 6544891884199e05b34ef2195634708e67dabb89..895a18f68aad21c6e02e504e0cb621c6
  	const scrollFadeTimerRef = useRef(null);
  	let t2;
  	if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
-@@ -11199,7 +11379,7 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
+@@ -10849,2 +11029,3 @@ const DocxEditor = forwardRef(function DocxEditor({
+-	const [rulerVisible, setRulerVisible] = useState(showRulerProp);
+-	const toggleRuler = useCallback(() => setRulerVisible((visible) => !visible), []);
++	const [toolbarRulerVisible, setToolbarRulerVisible] = useState(showRulerProp);
++	const rulerVisible = showToolbar ? toolbarRulerVisible : showRulerProp;
++	const toggleRuler = useCallback(() => setToolbarRulerVisible((visible) => !visible), []);
+@@ -11199,7 +11380,7 @@ const DocxEditor = forwardRef(function DocxEditor({ accessibleName, documentBuff
  	const visibleOutlineHeadings = useMemo(() => filterHeadingsByDepth(outlineHeadings, outlineDepth), [outlineDepth, outlineHeadings]);
  	const { rowRef: attachPanelsRow, layout: panelLayout, overlay: panelOverlay, setOverlay: setPanelOverlay, layoutWithCommentsOpen } = usePanelLayout({
  		pageWidth: (widestLaidOutPageWidth ?? getPageSize(effectiveSectionProperties).w) * zoom,
 -		outline: showOutline && outlineHeadings.length > 1 ? "available" : "absent",
-+		outline: showOutline && outlineHeadings.length > 0 ? "expanded" : "absent",
++		outline: showOutline ? "expanded" : "absent",
  		comments: showCommentsSidebar ? "open" : "closed",
  		scrollContainer
  	});
@@ -1164,7 +1170,7 @@ index 6544891884199e05b34ef2195634708e67dabb89..895a18f68aad21c6e02e504e0cb621c6
  										panelLayout.outline !== "none" && panelLayout.outline !== "drawer" && /* @__PURE__ */ jsx(DocumentOutline, {
  											headings: visibleOutlineHeadings,
 -											available: outlineHeadings.length > 1,
-+											available: outlineHeadings.length > 0,
++											available: showOutline,
  											outlineDepth,
  											onOutlineDepthChange: handleOutlineDepthChange,
  											scrollContainerRef,

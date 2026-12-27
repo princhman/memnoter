@@ -5,8 +5,32 @@ import type { KeyboardEvent, RefObject, ReactNode } from "react";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronUp, Regex, Replace, ReplaceAll, X, WholeWord } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
-const inputClassName = "h-7 min-w-0 flex-1 rounded-md bg-muted px-2 text-sm outline-none placeholder:text-muted-foreground dark:bg-muted";
-export function FindBarView({ searchInput, replaceInput, searchTerm, setSearchTerm, replaceTerm, setReplaceTerm, showReplace, setShowReplace, caseSensitive, setCaseSensitive, option, search, hasResults, goToPrevious, goToNext, close, handleKeyDown, replace, replaceMatches, className = "absolute top-10 right-4 z-40", readOnly = false }: {
+export const findInputClass = "h-7 flex-1 rounded-md bg-muted px-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11 pointer-coarse:text-base";
+
+export function FindMatchCount({ query, current, total, searching = false }: {
+  query: string; current: number; total: number; searching?: boolean;
+}) {
+  const pending = query && searching;
+  return (
+    <span role="status" aria-atomic="true" className="min-w-12 shrink-0 whitespace-nowrap text-center text-xs text-muted-foreground tabular-nums">
+      <span aria-hidden="true">{!query ? "" : pending ? "Searching…" : `${current}/${total}`}</span>
+      <span className="sr-only">{!query ? "" : pending ? "Searching…" : total ? `Match ${current} of ${total}` : "No matches"}</span>
+    </span>
+  );
+}
+
+export function FindMatchButtons({ hasResults, goToPrevious, goToNext, pdf = false }: {
+  hasResults: boolean; goToPrevious: () => void; goToNext: () => void; pdf?: boolean;
+}) {
+  return <>
+    <ToolButton size="icon-xs" side="bottom" label={pdf ? "Previous PDF match" : "Previous match"}
+      hint={formatKeys(action("find.previous").keys)} disabled={!hasResults} onClick={goToPrevious}><ChevronUp /></ToolButton>
+    <ToolButton size="icon-xs" side="bottom" label={pdf ? "Next PDF match" : "Next match"}
+      hint={formatKeys(action("find.next").keys)} disabled={!hasResults} onClick={goToNext}><ChevronDown /></ToolButton>
+  </>;
+}
+
+export function FindBarView({ searchInput, replaceInput, searchTerm, setSearchTerm, replaceTerm, setReplaceTerm, showReplace, setShowReplace, caseSensitive, setCaseSensitive, option, search, hasResults, goToPrevious, goToNext, close, handleKeyDown, replace, replaceMatches, className = "absolute top-2 right-4 z-40", readOnly = false }: {
   searchInput: RefObject<HTMLInputElement | null>; replaceInput: RefObject<HTMLInputElement | null>;
   searchTerm: string; setSearchTerm: (value: string) => void;
   replaceTerm: string; setReplaceTerm: (value: string) => void;
@@ -19,10 +43,15 @@ export function FindBarView({ searchInput, replaceInput, searchTerm, setSearchTe
   replace: () => void; replaceMatches: (all: boolean) => void;
   className?: string; readOnly?: boolean;
 }) {
+  // WebKit may clear isComposing before the candidate-confirming keydown.
+  const onInputKey = (event: KeyboardEvent<HTMLInputElement>, onEnter: () => void) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    handleKeyDown(event, onEnter);
+  };
   return (
-    <div className={`${surfaceClass} ${className} flex w-80 flex-col gap-1 p-1`}>
-      <div className="flex items-center gap-1">
-        <IconTooltip
+    <div role="search" className={`${surfaceClass} ${className} flex w-80 max-w-[calc(100%-2rem)] flex-col gap-1 p-1 pointer-coarse:w-[30rem] pointer-coarse:[&_button]:size-11`}>
+      <div className="flex flex-wrap items-center gap-1">
+        {!readOnly && <IconTooltip
           label="Toggle replace"
           hint={formatKeys(action("find.replace").keys)}
           side="bottom"
@@ -36,11 +65,11 @@ export function FindBarView({ searchInput, replaceInput, searchTerm, setSearchTe
           >
             {showReplace ? <ChevronDown /> : <ChevronRight />}
           </Button>
-        </IconTooltip>
+        </IconTooltip>}
         <input
           ref={searchInput}
           aria-label="Find"
-          className={inputClassName}
+          className={`${findInputClass} min-w-16`}
           placeholder="Find"
           value={searchTerm}
           spellCheck={false}
@@ -48,79 +77,39 @@ export function FindBarView({ searchInput, replaceInput, searchTerm, setSearchTe
           autoCorrect="off"
           onChange={(event) => setSearchTerm(event.target.value)}
           onKeyDown={(event) =>
-            handleKeyDown(event, event.shiftKey ? goToPrevious : goToNext)
+            onInputKey(event, event.shiftKey ? goToPrevious : goToNext)
           }
         />
-        <span
-          aria-hidden="true"
-          className="w-12 shrink-0 text-center text-xs text-muted-foreground tabular-nums"
-        >
-          {searchTerm
-            ? hasResults
-              ? `${(search?.current ?? 0) + 1}/${search?.count}`
-              : "0/0"
-            : ""}
-        </span>
-        {/* The count read out as it changes, in words rather than "3/10". */}
-        <span aria-live="polite" aria-atomic="true" className="sr-only">
-          {searchTerm
-            ? hasResults
-              ? `Match ${(search?.current ?? 0) + 1} of ${search?.count}`
-              : "No matches"
-            : ""}
-        </span>
-        <ToggleButton
-          label="Match case"
-          pressed={caseSensitive}
-          onToggle={() => setCaseSensitive((value) => !value)}
-        >
-          <CaseSensitive />
-        </ToggleButton>
-        <ToggleButton
-          label={option.kind === "wholeWords" ? "Whole words" : "Use regular expression"}
-          pressed={option.pressed}
-          onToggle={option.onToggle}
-        >
-          {option.kind === "wholeWords" ? <WholeWord /> : <Regex />}
-        </ToggleButton>
-        <IconTooltip
-          label="Previous match"
-          hint={formatKeys(action("find.previous").keys)}
-          side="bottom"
-        >
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Previous match"
-            disabled={!hasResults}
-            onClick={goToPrevious}
+        <FindMatchCount query={searchTerm} current={hasResults ? (search?.current ?? 0) + 1 : 0} total={search?.count ?? 0} />
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+          <ToggleButton
+            label="Match case"
+            pressed={caseSensitive}
+            onToggle={() => setCaseSensitive((value) => !value)}
           >
-            <ChevronUp />
-          </Button>
-        </IconTooltip>
-        <IconTooltip label="Next match" hint={formatKeys(action("find.next").keys)} side="bottom">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Next match"
-            disabled={!hasResults}
-            onClick={goToNext}
+            <CaseSensitive />
+          </ToggleButton>
+          <ToggleButton
+            label={option.kind === "wholeWords" ? "Whole words" : "Use regular expression"}
+            pressed={option.pressed}
+            onToggle={option.onToggle}
           >
-            <ChevronDown />
-          </Button>
-        </IconTooltip>
-        <IconTooltip label="Close" hint="Esc" side="bottom">
-          <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}>
-            <X />
-          </Button>
-        </IconTooltip>
+            {option.kind === "wholeWords" ? <WholeWord /> : <Regex />}
+          </ToggleButton>
+          <FindMatchButtons hasResults={hasResults} goToPrevious={goToPrevious} goToNext={goToNext} />
+          <IconTooltip label="Close" hint="Esc" side="bottom">
+            <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}>
+              <X />
+            </Button>
+          </IconTooltip>
+        </div>
       </div>
-      {showReplace && (
-        <div className="flex items-center gap-1 pl-7">
+      {!readOnly && showReplace && (
+        <div className="flex flex-wrap items-center justify-end gap-1 pl-7 pointer-coarse:pl-12">
           <input
             ref={replaceInput}
             aria-label="Replace with"
-            className={inputClassName}
+            className={`${findInputClass} min-w-16`}
             placeholder="Replace"
             value={replaceTerm}
             spellCheck={false}
@@ -128,31 +117,33 @@ export function FindBarView({ searchInput, replaceInput, searchTerm, setSearchTe
             autoCorrect="off"
             onChange={(event) => setReplaceTerm(event.target.value)}
             onKeyDown={(event) =>
-              handleKeyDown(event, replace)
+              onInputKey(event, replace)
             }
           />
-          <IconTooltip label="Replace" hint="Enter" side="bottom">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Replace"
-              disabled={!hasResults || readOnly}
-              onClick={replace}
-            >
-              <Replace />
-            </Button>
-          </IconTooltip>
-          <IconTooltip label="Replace all" side="bottom">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Replace all"
-              disabled={!hasResults || readOnly}
-              onClick={() => replaceMatches(true)}
-            >
-              <ReplaceAll />
-            </Button>
-          </IconTooltip>
+          <div className="flex items-center gap-1">
+            <IconTooltip label="Replace" hint="Enter" side="bottom">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Replace"
+                disabled={!hasResults}
+                onClick={replace}
+              >
+                <Replace />
+              </Button>
+            </IconTooltip>
+            <IconTooltip label="Replace all" side="bottom">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Replace all"
+                disabled={!hasResults}
+                onClick={() => replaceMatches(true)}
+              >
+                <ReplaceAll />
+              </Button>
+            </IconTooltip>
+          </div>
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+import { foldChevron } from "./fold-chevron.ts";
 import { InputRule } from "@tiptap/core";
 import { action } from "./shortcuts.ts";
 import { Details, DetailsContent, DetailsSummary } from "@tiptap/extension-details";
@@ -17,9 +18,6 @@ declare module "@tiptap/core" {
     };
   }
 }
-
-const CHEVRON =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
 
 // Like heading folds: open any block the caret moves into, e.g. with the arrow
 // keys or a search match, so it never sits in hidden content. Yjs renders move
@@ -165,7 +163,7 @@ const FoldableDetails = Details.extend({
     if (!element.firstChild) {
       element.className = "foldable-block-toggle";
       element.contentEditable = "false";
-      element.innerHTML = CHEVRON;
+      element.append(foldChevron());
       // Keep the caret where it is; the click handler toggles the block.
       element.addEventListener("mousedown", (event) => event.preventDefault());
     }

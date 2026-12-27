@@ -15,7 +15,9 @@ export function installReviewHost() {
       Object.assign(window.__card, message.args.card ?? message.args.previous);
     }
     if (message.command === 'due_cards') value = window.__card?.dueAt <= message.args.now ? [structuredClone(window.__card)] : [];
-    if (['unindexed_modules', 'unindexed_card_modules'].includes(message.command)) value = [];
+    if (message.command === 'due_counts') value = window.__counts ?? [];
+    if (message.command === 'unindexed_modules') value = [];
+    if (message.command === 'unindexed_card_modules') value = window.__unindexed ?? [];
     queueMicrotask(() => window.__memnoterBridge.resolve(message.id, value));
   } });
   window.loadCard = async (card, revealed) => {

@@ -7,6 +7,6 @@ self.onmessage = async ({ data }: MessageEvent<Uint8Array>) => {
     if (result.bytes.length > 200 * 1024 * 1024) throw new Error("The converted presentation is too large to open.");
     self.postMessage({ kind: "converted", bytes: result.bytes, warnings: ["Conversion does not keep speaker notes, animations, links or shadows. Embedded objects may become pictures.", ...result.warnings] } satisfies PptConversionReply, { transfer: [result.bytes.buffer] });
   } catch (error) {
-    self.postMessage({ kind: "failed", message: error instanceof LegacyPptError ? error.message : "This presentation could not be converted. Save it as .pptx in PowerPoint or LibreOffice." } satisfies PptConversionReply);
+    self.postMessage({ kind: "failed", message: error instanceof LegacyPptError ? error.message : "This presentation could not be converted. Save it as .pptx before importing it." } satisfies PptConversionReply);
   }
 };

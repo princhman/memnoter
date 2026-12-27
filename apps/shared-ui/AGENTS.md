@@ -52,8 +52,7 @@ This code ships to desktop, iPad and iPhone at once.
   fill (`--accent-foreground` on `--accent`); note highlights (`--highlight-*`)
   must stand out clearly in dark mode.
 - **Section navigation.** Put keyboard hints in hover tooltips, not permanent
-  sidebar or menu badges. Highlight selected module/section menu rows instead
-  of showing checkmarks. Use Option-N/F/Q/R for the current scope and
+  sidebar or menu badges. Use Option-N/F/Q/R for the current scope and
   Option-Shift-F/Q/R for All modules; sidebar tooltips show the latter.
   No G sequences. Notes has no global
   sidebar entry. Files/Questions/Review sidebar entries open All modules and

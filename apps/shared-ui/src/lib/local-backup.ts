@@ -1,13 +1,14 @@
+import { audioExtension } from "./card-audio";
 import type { JSONContent } from "@tiptap/core";
 import { useEffect } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { orderedNoteJSON } from "./section-order";
 import * as Y from "yjs";
 import { call, capabilities } from "./backend";
-import { applySavedContent, type GetContentResponse } from "./content";
+import { applySavedContent, readNoteContent } from "./content";
 import { listDocuments } from "./documents";
 import { isNoteFromNewerVersion } from "./editor-schema";
-import { jsonToMarkdown, markdownLabel } from "./markdown-export";
+import { backupDocument, documentBoundary, jsonToMarkdown, markdownLabel } from "./markdown-export";
 import { TOC_ID_ATTRIBUTE } from "./outline";
 import { queryClient } from "./query-client";
 import { flushSaves } from "./saves";
@@ -37,13 +38,23 @@ export function noteFilename(module: Module) {
 }
 
 export function backupImageExtension(mime: string) {
-  return /^image\/([a-z0-9]+)(?:\+xml)?$/.exec(mime)?.[1] ?? "bin";
+  return audioExtension(mime) ?? /^image\/([a-z0-9]+)(?:\+xml)?$/.exec(mime)?.[1] ?? "bin";
+}
+
+/** Every document but a recording whose audio is not ready to be copied. */
+const backupDocuments = (docs: Awaited<ReturnType<typeof listDocuments>>) =>
+  docs.filter(doc => doc.kind !== "recording" || doc.available);
+
+/** The file a note's reference points at, when that is a recording. */
+export function backupRecordingPath(docs: Awaited<ReturnType<typeof listDocuments>>, id: string, prefix = "") {
+  const doc = docs.find(doc => doc.kind === "recording" && doc.id === id);
+  return doc && (doc.available ? `${prefix}attachments/${backupDocument(doc).filename}` : "");
 }
 
 export function backupPdfAppendix(pdfs: Awaited<ReturnType<typeof listDocuments>>, moduleId: string, prefix = "") {
-  const links = pdfs.filter(pdf => pdf.moduleId === moduleId)
-    .map(pdf => `- [${markdownLabel(pdf.name)}](${prefix}attachments/${pdf.id}.${pdf.kind})`);
-  return links.length ? ["## Documents", ...links].join("\n") : "";
+  const links = backupDocuments(pdfs).filter(pdf => pdf.moduleId === moduleId)
+    .map(pdf => `- [${markdownLabel(pdf.name)}](${prefix}attachments/${backupDocument(pdf).filename})`);
+  return links.length ? [documentBoundary, "## Documents", ...links].join("\n") : "";
 }
 
 export type BackupSectionLayout = "h1" | "all-headings";
@@ -91,7 +102,7 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
     if (!shouldContinue()) return;
     const doc = new Y.Doc();
     try {
-      const content = await call<GetContentResponse>("get_content", { moduleId: module.id });
+      const content = await readNoteContent(module.id);
       applySavedContent(doc, content);
       if (doc.store.pendingStructs || doc.store.pendingDs || isNoteFromNewerVersion(doc)) {
         throw new Error(`Cannot back up “${module.name}” until its content is supported and fully synced.`);
@@ -105,6 +116,13 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
       let missingImage = false;
       const contentJson = orderedNoteJSON(doc);
       const imagePath = (id: string) => {
+        const recording = pdfs.find(doc => doc.kind === "recording" && doc.id === id);
+        if (recording) {
+          // Held back until a deletion made elsewhere is out of it.
+          if (!recording.available) return "";
+          attachments[backupDocument(recording).filename] = recording.contentId;
+          return backupRecordingPath(pdfs, id, splitByHeading ? "../" : "")!;
+        }
         const mime = Object.prototype.hasOwnProperty.call(files, id) ? files[id] : undefined;
         if (!mime) {
           missingImage = true;
@@ -133,8 +151,8 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
         snapshot[module.id] = { kind: "skipped", reason: `An image in “${module.name}” is unavailable.` };
         continue;
       }
-      for (const pdf of pdfs) {
-        if (pdf.moduleId === module.id) attachments[`${pdf.id}.${pdf.kind}`] = pdf.contentId;
+      for (const pdf of backupDocuments(pdfs)) {
+        if (pdf.moduleId === module.id) attachments[backupDocument(pdf).filename] = pdf.contentId;
       }
       const pdfAppendix = backupPdfAppendix(pdfs, module.id, sections ? "../" : "");
       snapshot[module.id] = {
@@ -155,8 +173,9 @@ async function buildSnapshot(splitByHeading: boolean, shouldContinue: () => bool
       doc.destroy();
     }
   }
-  const unassigned_pdfs = Object.fromEntries(pdfs.filter(pdf => pdf.moduleId === null).map(pdf => [pdf.id, pdf.name]));
-  return { modules: snapshot, unassigned_pdfs };
+  const unassigned_documents = Object.fromEntries(backupDocuments(pdfs).filter(doc => doc.moduleId === null)
+    .map(doc => [doc.id, backupDocument(doc)]));
+  return { modules: snapshot, unassigned_documents };
 }
 
 let backupTask: Promise<unknown> = Promise.resolve();

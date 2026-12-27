@@ -5,6 +5,25 @@ import JSZip from 'jszip';
 import { browserHarness } from './support/browser.mjs';
 import { latexApp, newLatex, leaveLatex, projectAction, projectFilesAction } from './support/latex-app.mjs';
 import { blankProject, importProject, packProject, unpackProject } from '../src/lib/latex/archive.ts';
+test('LaTeX find and replace treats command backslashes literally', {timeout:60000}, async () => {
+  const harness = browserHarness(import.meta.url);
+  const server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});
+  let browser;
+  try {
+    await server.listen();
+    browser = await harness.webkit.launch();
+    const page = await browser.newPage({viewport:{width:1440,height:900}});
+    await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
+    await page.keyboard.insertText('\\newcommand{one} \\newcommand{two}');
+    await page.getByRole('button', {name:'Find and replace', exact:true}).click();
+    const bar = page.locator('[data-latex-find]');
+    await bar.getByLabel('Find', {exact:true}).fill('\\newcommand');
+    await bar.getByLabel('Replace with').fill('\\textbf');
+    await bar.getByRole('button', {name:'Replace all'}).click();
+    assert.ok((await page.locator('.cm-content').innerText()).includes('\\textbf{one} \\textbf{two}'));
+  } finally { await browser?.close(); await server.close(); }
+});
+
 test('package downloads preserve typing and an existing PDF, with progress only where needed', {timeout:60000}, async () => {
   const harness=browserHarness(import.meta.url),server=await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'});let browser;
   try {
@@ -158,10 +177,10 @@ test('Files creates a LaTeX project; worker autosave, close and reload preserve 
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
     await projectAction(page, 'New file');
     await page.getByRole('dialog').getByRole('textbox').fill('spare.txt');
-    await page.getByRole('button',{name:'Apply',exact:true}).click();
+    await page.getByRole('button',{name:'Create',exact:true}).click();
     await projectFilesAction(page, 'main.tex');
     await projectFilesAction(page, 'Rename current file');
-    await page.getByRole('dialog').getByRole('button',{name:'Apply',exact:true}).click();
+    await page.getByRole('dialog').getByRole('button',{name:'Rename',exact:true}).click();
     await page.locator('.cm-content').click(); await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type('After unchanged rename');
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
@@ -169,7 +188,7 @@ test('Files creates a LaTeX project; worker autosave, close and reload preserve 
     assert.match(await firstSave.file('main.tex').async('string'), /After unchanged rename/);
     await page.waitForFunction(() => window.latexApp.saves > 0);
     await projectAction(page, 'New file');
-    await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex'); await page.getByRole('button', {name:'Apply',exact:true}).click();
+    await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex'); await page.getByRole('button', {name:'Create',exact:true}).click();
     await page.locator('.cm-content').click(); await page.keyboard.type('Chapter text', {delay:50});
     await projectFilesAction(page, 'main.tex'); await projectFilesAction(page, 'chapter.tex');
     await page.getByRole('button', {name:'Undo',exact:true}).click(); assert.doesNotMatch(await page.locator('.cm-content').innerText(), /Chapter text/);
@@ -469,6 +488,7 @@ test('a size-refused archive retains its editable draft across leaving, reopenin
   const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
   try {
     await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    await page.route('https://packages.siglum.org/**', route => route.abort());
     await page.addInitScript(() => { Object.defineProperty(navigator,'platform',{value:'Win32'}); });
     await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
     const original = await JSZip.loadAsync(await page.evaluate(() => window.latexApp.content['latex-0']), {base64:true});
@@ -495,13 +515,16 @@ test('a size-refused archive retains its editable draft across leaving, reopenin
   } finally { await browser?.close(); await server.close(); }
 });
 
-test('an unsupported compiler keeps source editing available with a visible note and no fixture PDF', {timeout:120000}, async () => {
+test('Windows requests the verified WebAssembly compiler and keeps source editable after a failed download', {timeout:120000}, async () => {
   const harness = browserHarness(import.meta.url), server = await harness.createServer({server:{port:0,strictPort:false},logLevel:'error'}); let browser;
   try {
     await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
+    const requested = [];
+    await page.route('https://packages.siglum.org/**', route => { requested.push(route.request().url()); return route.abort(); });
     await page.addInitScript(() => { Object.defineProperty(navigator,'platform',{value:'Win32'}); });
     await newLatex(page, `http://localhost:${server.httpServer.address().port}`);
-    assert.equal(await page.getByRole('status').filter({hasText:'PDF compilation is available on Mac and Linux.'}).isVisible(),true);
+    await page.locator('.latex-preview').getByRole('button', {name:'Retry'}).waitFor();
+    assert.ok(requested.some(url=>url.endsWith('/wasm/busytex.wasm')));
     assert.equal(await page.locator('.pdf-page canvas').count(),0);
     await page.keyboard.type('Source editing works here.');
     await page.evaluate(async () => { const {flushAll} = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
@@ -516,8 +539,10 @@ test('an uncached project shows Compiling in the preview until its first PDF arr
     await server.listen(); browser = await harness.webkit.launch(); const page = await browser.newPage({viewport:{width:1440,height:900}});
     await page.addInitScript(latexApp);
     await page.addInitScript(() => {
+      window.previewReads = [];
       const invoke = window.__TAURI_INTERNALS__.invoke;
       window.__TAURI_INTERNALS__.invoke = async (command, ...args) => {
+        if (JSON.stringify(args).includes('latex-sample') || JSON.stringify(args).includes('latex-preview')) window.previewReads.push(command);
         if (command === 'latex_compile') await new Promise(resolve => { window.releaseCompile = resolve; });
         return invoke(command, ...args);
       };
@@ -528,6 +553,11 @@ test('an uncached project shows Compiling in the preview until its first PDF arr
     assert.match(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').innerText(), /Compiling/);
     await page.evaluate(() => releaseCompile());
     await page.waitForFunction(() => document.querySelector('.pdf-page canvas')?.width > 300);
+    await page.evaluate(async () => {
+      const { exclusiveWrite } = await import('/src/lib/write-lifecycle.ts');
+      await exclusiveWrite(async () => {});
+    });
+    assert.deepEqual(await page.evaluate(() => window.previewReads), [], 'a transient PDF must not query the library for synthetic IDs');
     assert.equal(await page.getByRole('region',{name:'Compiled PDF'}).getByRole('status').count(), 0);
   } finally { await browser?.close(); await server.close(); }
 });
@@ -547,7 +577,7 @@ test('an import claims its unique filename after reading without replacing inter
     await page.locator('input[type=file]').setInputFiles({name:'chapter.tex',mimeType:'text/plain',buffer:Buffer.from('Imported source')});
     await page.waitForFunction(() => !!window.releaseImport);
     await projectAction(page, 'New file');
-    await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');await page.getByRole('button',{name:'Apply',exact:true}).click();
+    await page.getByRole('dialog').getByRole('textbox').fill('chapter.tex');await page.getByRole('button',{name:'Create',exact:true}).click();
     await page.locator('.cm-content').click();await page.keyboard.type('Created meanwhile');
     await page.evaluate(() => releaseImport());
     await page.getByRole('button', {name:'Project files',exact:true}).click();

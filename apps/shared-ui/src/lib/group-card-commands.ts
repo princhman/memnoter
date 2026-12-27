@@ -1,7 +1,7 @@
 import type { Command, CommandProps } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import { yUndoPluginKey } from '@tiptap/y-tiptap';
-import { TextSelection } from '@tiptap/pm/state';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import { cardGroupsOf, groupOpener, parseBlock } from './cards';
 
 export type GroupKind = 'list' | 'block';
@@ -29,6 +29,26 @@ export const insertGroupCard = (kind: GroupKind): Command => ({ state, tr, dispa
     tr.insertText(marker, end - 1);
     tr.setNodeAttribute(pos, 'cardGroup', kind);
     tr.setSelection(TextSelection.create(tr.doc, node.content.size ? end + marker.length + (kind === 'list' ? 3 : 1) : pos + 1));
+  }
+  return true;
+};
+
+// Enter at the end of a group card's question goes to its answer. Splitting the
+// line there would carry the `::list` or `::block` marker away from the question.
+export const enterGroupAnswer = (): Command => ({ state, tr, dispatch }) => {
+  const { empty, $head } = tr.selection;
+  if (!empty || $head.depth !== 1) return false;
+  const opener = groupOpener($head.parent);
+  if (!opener) return false;
+  const end = $head.parent.textBetween(0, opener.from, undefined, '\ufffc').trimEnd().length;
+  // With no question yet, Enter makes room above the line as usual.
+  if (!end || $head.parentOffset < end) return false;
+  const group = cardGroupsOf(tr.doc).find(g => g.from === $head.before());
+  if (!group) return false;
+  if (dispatch) {
+    const after = $head.after();
+    if (group.closer === null || !group.answers.length) tr.insert(after, state.schema.nodes.paragraph.create());
+    tr.setSelection(Selection.findFrom(tr.doc.resolve(after), 1, true)!).scrollIntoView();
   }
   return true;
 };

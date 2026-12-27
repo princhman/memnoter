@@ -1,10 +1,13 @@
+import { ArrowLeft } from "lucide-react";
+import { ToolButton } from "@/components/ui/tool-button";
+import { documentDownloadName } from "@/lib/document-kinds";
 import { queryClient } from "@/lib/query-client";
 import { isNewLatexDocument, openedNewLatexDocument } from "@/lib/latex/new-document";
 import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { EditorView } from "@codemirror/view";
 import { openWordDocument } from "@/lib/word-document-session";
-import { renameDocument } from "@/lib/documents";
+import { renameDocument, revealOrDownloadDocument } from "@/lib/documents";
 import { packProject, unpackProject, rememberProjectArchive } from "@/lib/latex/archive";
 import { projectSaver } from "@/lib/latex/save";
 import type { LatexProject } from "@/lib/latex/project";
@@ -96,8 +99,20 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
     document.addEventListener("visibilitychange", hide); window.addEventListener("pagehide", pagehide); window.addEventListener("beforeunload", unload);
     return () => { document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide); window.removeEventListener("beforeunload", unload); };
   }, [session, model]);
-  if (error) return <div role="alert">{error}</div>;
-  if (isWebHost() && !doc.available && !snapshot.bytes) return <DocumentDownloadStatus size={doc.size} />;
-  if (!model) return <div role="status">{snapshot.error ?? "Opening project…"}</div>;
-  return <LatexEditor key={model.loaded.revision} documentId={doc.id} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onRename={async name => { await renameDocument({ id: doc.id, name }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} />;
+  const waiting = isWebHost() && !doc.available && !snapshot.bytes;
+  if (error || !model || waiting) {
+    const problem = error ?? snapshot.error;
+    return <div className="latex-editor flex h-full min-h-0 flex-col">
+      <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-2 px-3">
+        {leading ?? <ToolButton label="Back to files" onClick={() => { void navigate({ to: "/files" }); }}><ArrowLeft /></ToolButton>}
+        <span className="flex-1" />
+        {trailing}
+      </header>
+      {waiting && !problem ? <DocumentDownloadStatus size={doc.size} /> : <p className="overflow-y-auto p-8 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]" role={problem ? "alert" : "status"}>{problem ?? "Opening project…"}</p>}
+    </div>;
+  }
+  return <>
+    {snapshot.error && <p role="alert" className="shrink-0 px-3 py-1 text-sm text-destructive [overflow-wrap:anywhere]">{snapshot.error}</p>}
+    <LatexEditor key={model.loaded.revision} documentId={doc.id} project={model.loaded.project} readOnly={owner !== model} onSourceView={model.onSourceView} fullscreen={fullscreen} selectPlaceholder={newDocument} onOpened={() => { openedNewLatexDocument(doc.id); setNewDocument(false); }} initialName={doc.name} leading={leading} trailing={trailing} trackImport={model.trackImport} onReveal={() => revealOrDownloadDocument(() => session.flushForDownload())} onRename={async name => { await renameDocument({ id: doc.id, name: documentDownloadName(name, "latex") }); await queryClient.invalidateQueries({queryKey:["documents"]}); }} onChange={model.change} onClose={() => { void navigate({ to: "/files" }); }} />
+  </>;
 }

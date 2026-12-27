@@ -6,6 +6,7 @@ import { useActiveEditor } from "./active-editor-context";
 import { getFocusedSectionRange, sectionFocusKey } from "./section-focus";
 import { getFoldedRanges, headingFoldKey } from "./heading-fold";
 import { toast } from "sonner";
+import { setModulePage } from "./store";
 
 type Target = { moduleId: string; quoteId: string; cancel: () => void };
 const pending = createStore<Target | null>(null);
@@ -42,7 +43,11 @@ export function usePdfQuoteNavigation(owner: string | null): (quoteId: string, s
       if (sameNote || !isDestination(event.toLocation.pathname) ||
         !("pdfQuoteNavigation" in state) || state.pdfQuoteNavigation !== token) clear(target);
     });
-    if (sameNote) { pending.setState(() => target); return; }
+    const revealInNote = () => {
+      setModulePage(moduleId, "notes");
+      pending.setState(() => target);
+    };
+    if (sameNote) { revealInNote(); return; }
     void router.navigate({ to: "/$moduleId", params: { moduleId },
       state: previous => ({ ...previous, pdfQuoteNavigation: token }),
     }).then(() => {
@@ -52,7 +57,7 @@ export function usePdfQuoteNavigation(owner: string | null): (quoteId: string, s
         clear(target);
         feedback("Could not open the note. Try again.");
       } else if (isDestination(location.pathname) && "pdfQuoteNavigation" in location.state && location.state.pdfQuoteNavigation === token) {
-        pending.setState(() => target);
+        revealInNote();
       } else clear(target);
     }).catch(() => {
       if (active !== target) return;

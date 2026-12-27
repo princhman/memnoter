@@ -14,6 +14,8 @@ function tabSpacing(outdent = false): Command {
       const unit = $from.parent.type.name === "codeBlock" && $from.parent.attrs.language !== "mermaid"
         ? codeIndentUnit(text)
         : "  ";
+      // Mixed blocks still outdent according to each line's own prefix.
+      const spaces = outdent && unit === "\t" ? codeIndentUnit(text, true).length : unit.length;
       const before = text.slice(0, $from.parentOffset);
       const first = before.lastIndexOf("\n") + 1;
       const last = $to.parentOffset;
@@ -25,8 +27,7 @@ function tabSpacing(outdent = false): Command {
       if (!outdent && state.selection.empty) tr.insertText(unit);
       else for (const offset of lines.reverse()) {
         if (outdent) {
-          const prefix = text.slice(offset, offset + unit.length);
-          const count = unit === "\t" ? Number(prefix === "\t") : prefix.match(/^ */)?.[0].length;
+          const count = text[offset] === "\t" ? 1 : text.slice(offset, offset + spaces).match(/^ */)?.[0].length;
           if (count) tr.delete(start + offset, start + offset + count);
         } else tr.insertText(unit, start + offset);
       }

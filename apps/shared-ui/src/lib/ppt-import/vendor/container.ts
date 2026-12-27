@@ -27,10 +27,7 @@ export function openPptContainer(bytes: Uint8Array): {
   const container = opened.container
   const document = container.stream('PowerPoint Document')
   if (!document) {
-    throw new LegacyPptError(
-      'missing_stream',
-      'the OLE2 container has no PowerPoint Document stream',
-    )
+    throw new LegacyPptError('missing_stream')
   }
   const currentUser = container.stream('Current User') ?? null
   if (currentUser) {

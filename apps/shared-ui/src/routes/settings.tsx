@@ -1,12 +1,14 @@
+import { NoteOutlineLabs, SidebarHeadingDepthSetting } from "@/components/settings/note-outline-section";
+import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
-import { settingsCopy, type SettingCopy } from "@/components/settings/settings-copy";
+import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
-import { Search } from "lucide-react";
+import { ArrowDownUp, Compass, FlaskConical, Info, Layers, PencilLine, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import AboutSection from "@/components/settings/about-section";
@@ -14,43 +16,62 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
+import { ParagraphSpacingSetting } from "@/components/settings/paragraph-spacing-section";
+import LectureSection from "@/components/settings/lecture-section";
+import { canRecordLectures } from "@/lib/lecture";
 import { capabilities, isSecondaryWindow, isTauri, isWebHost, call } from "@/lib/backend";
 import { IS_MAC } from "@/lib/platform";
+import { hasWebShell } from "@/lib/web-shell";
 import { toast } from "sonner";
 import SyncSection from "@/components/settings/sync-section";
+import { IMPORT_ANKI_EVENT, requestApp } from "@/lib/app-events";
+import { requestCardExport } from "@/lib/card-export";
 
 export const Route = createFileRoute("/settings")({
   component: Settings,
 });
 
 const settingsSections = [
-  { id: "sync-backups", label: "Sync & backups" },
-  { id: "navigation", label: "Navigation" },
-  { id: "editor", label: "Editor" },
-  { id: "review", label: "Review" },
-  { id: "about", label: "About" },
+  { id: "sync-backups", label: "Sync & backups", icon: RefreshCw },
+  { id: "navigation", label: "Navigation", icon: Compass },
+  { id: "editor", label: "Editor", icon: PencilLine },
+  { id: "review", label: "Review", icon: Layers },
+  { id: "import-export", label: "Import and export", icon: ArrowDownUp },
+  { id: "labs", label: "Labs", icon: FlaskConical },
+  { id: "about", label: "About", icon: Info },
 ] as const;
 
 type SettingsSection = (typeof settingsSections)[number]["id"];
 
 const moduleSettings = [settingsCopy.numbering, settingsCopy.sidebar, settingsCopy.foldable];
+const lectureSettings = [settingsCopy.lecture, settingsCopy.lectureName, settingsCopy.lectureFolder];
 const hasSwipeSetting = IS_MAC && isTauri();
-const syncSetting = isWebHost() ? settingsCopy.webSync : settingsCopy.sync;
+// The desktop and web apps offer every setting that needs no native window.
+const fullSettings = isTauri() || hasWebShell();
 const backupSettings = isWebHost()
   ? [settingsCopy.webBackups, settingsCopy.exportBackup, settingsCopy.restoreBackupFile]
   : [settingsCopy.backups, settingsCopy.backupNow];
+const cardTransfers = [
+  ...(capabilities.folderImport ? [{ setting: settingsCopy.importCards, button: "Import…", run: () => requestApp(IMPORT_ANKI_EVENT) }] : []),
+  ...(fullSettings ? [{ setting: settingsCopy.exportCards, button: "Export…", run: () => requestCardExport() }] : []),
+];
 
 function settingsIndex(secondary: boolean, adaptImages: boolean): Record<SettingsSection, SettingCopy[]> {
   const copy = settingsCopy;
   return {
     "sync-backups": [
-      secondary ? copy.mainSync : syncSetting,
+      secondary ? copy.mainSync : copy.sync,
       ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
       ...(secondary ? [] : backupSettings),
     ],
-    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
-    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
-    review: [copy.learnAhead, copy.skipToday],
+    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(fullSettings ? [copy.sidebarHeadingDepth] : []), ...moduleSettings],
+    editor: [...(fullSettings ? [copy.paragraphSpacing] : []), copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
+    review: [...(fullSettings ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
+    "import-export": cardTransfers.map(({ setting }) => setting),
+    labs: [
+      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval, copy.noteOutline] : []),
+      ...(canRecordLectures() ? lectureSettings : []),
+    ],
     about: [copy.about],
   };
 }
@@ -74,7 +95,7 @@ function ImageAdaptationSettings({ enabled }: { enabled: boolean }) {
       </div>
       {enabled && (
         <div className="flex flex-col items-start gap-1">
-          <Button id={action.id} type="button" variant="outline" size="sm" disabled={pending}
+          <Button id={action.id} type="button" variant="outline" size="sm" className="h-auto min-h-7 max-w-full whitespace-normal" disabled={pending}
             aria-busy={pending} aria-describedby={`${action.id}-scope`} onClick={() => adapt.mutate()}>
             {pending ? "Adapting images…" : action.label}
           </Button>
@@ -85,10 +106,22 @@ function ImageAdaptationSettings({ enabled }: { enabled: boolean }) {
   );
 }
 
+const LAST_SECTION_KEY = "settings:last-section";
+
+// Settings reopens on the section the reader was last in.
+function lastSection(): SettingsSection {
+  try {
+    const stored = localStorage.getItem(LAST_SECTION_KEY);
+    const section = settingsSections.find(section => section.id === stored);
+    if (section && (section.id !== "labs" || isTauri())) return section.id;
+  } catch { /* Storage may be unavailable. */ }
+  return "sync-backups";
+}
+
 function Settings() {
-  const [activeSection, setActiveSection] = useState<SettingsSection>("sync-backups");
+  const [activeSection, setActiveSection] = useState<SettingsSection>(lastSection);
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
-    () => new Set(["sync-backups"]),
+    () => new Set([activeSection]),
   );
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<string>();
@@ -98,6 +131,7 @@ function Settings() {
     setQuery("");
     setTarget(settingId);
     setActiveSection(id);
+    try { localStorage.setItem(LAST_SECTION_KEY, id); } catch { /* Storage may be unavailable. */ }
     setVisitedSections(visited => visited.has(id) ? visited : new Set([...visited, id]));
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
@@ -106,10 +140,11 @@ function Settings() {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
   const index = searching ? settingsIndex(secondary, autoCorrectPastedImages) : undefined;
-  const matches = index ? settingsSections.flatMap(section => {
+  const availableSections = settingsSections.filter(section => section.id === "labs" ? isTauri() : section.id !== "import-export" || cardTransfers.length);
+  const matches = index ? availableSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
-    const entries = index[section.id].filter(item => match(`${section.label} ${item.label} ${item.description ?? ""}`));
+    const entries = index[section.id].filter(item => match(`${section.label} ${item.label} ${item.description ?? ""} ${item.keywords ?? ""}`));
     return entries.length ? [{ ...section, entries, matchSection: false }] : [];
   }) : [];
 
@@ -130,10 +165,10 @@ function Settings() {
   }, [activeSection, target]);
 
   return (
-    <div className="@container mx-auto h-full w-full max-w-3xl px-4">
-      <div className="grid items-start gap-6 @min-[36rem]:h-full @min-[36rem]:grid-cols-[11rem_minmax(0,1fr)] @min-[36rem]:grid-rows-[minmax(0,1fr)]">
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="relative w-full max-w-44">
+    <div className="@container mx-auto h-full w-full max-w-(--page-width) sm:px-4">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 @min-[36rem]:h-full @min-[36rem]:grid-cols-[11rem_minmax(0,1fr)] @min-[36rem]:grid-rows-[minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-2 @min-[36rem]:-m-1 @min-[36rem]:max-h-full @min-[36rem]:overflow-y-auto @min-[36rem]:p-1">
+          <div className="relative w-full @min-[36rem]:max-w-44">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-2 size-4 text-muted-foreground" />
             <Input type="search" aria-label="Search settings" placeholder="Search settings" value={query}
               onChange={event => {
@@ -144,35 +179,36 @@ function Settings() {
               className="bg-muted pl-9" />
           </div>
           <nav aria-label="Settings sections" className="flex flex-wrap gap-1 @min-[36rem]:flex-col">
-            {settingsSections.map(({ id, label }) => (
+            {availableSections.map(({ id, label, icon: Icon }) => (
               <Button
                 key={id}
                 id={`settings-nav-${id}`}
                 type="button"
                 size="sm"
-                variant={activeSection === id ? "pressed" : "ghost"}
-                aria-current={activeSection === id ? "true" : undefined}
+                variant={!searching && activeSection === id ? "pressed" : "ghost"}
+                aria-current={!searching && activeSection === id ? "true" : undefined}
                 aria-controls={`settings-section-${id}`}
-                className="justify-start"
+                className="justify-start aria-current:bg-accent aria-current:text-link"
                 onClick={() => selectSection(id)}
               >
+                <Icon aria-hidden />
                 {label}
               </Button>
             ))}
           </nav>
         </div>
-        <div ref={contentPane} className="min-w-0 pb-16 @min-[36rem]:h-full @min-[36rem]:overflow-y-auto @min-[36rem]:overscroll-contain @min-[36rem]:[scrollbar-gutter:stable]">
+        <div ref={contentPane} className="@container flex min-w-0 flex-col gap-8 pb-16 [overflow-wrap:anywhere] [&>section]:shrink-0 @min-[36rem]:h-full @min-[36rem]:overflow-y-auto @min-[36rem]:overscroll-contain @min-[36rem]:[scrollbar-gutter:stable]">
           {searching && matches.length === 0 && <p role="status" className="text-sm text-muted-foreground">No settings match “{query.trim()}”.</p>}
           <section id="settings-section-sync-backups" aria-labelledby="settings-nav-sync-backups" tabIndex={-1} hidden={!showSection("sync-backups")}>
             {searchHeading("sync-backups")}
             <div className="flex flex-col gap-8">
-              <div hidden={!showSetting(syncSetting, settingsCopy.mainSync)}>{secondary ? (
-                <Button id={settingsCopy.mainSync.id} variant="outline" className="h-auto min-h-8 self-start whitespace-normal" onClick={() => {
+              <div hidden={!showSetting(settingsCopy.sync, settingsCopy.mainSync)}>{secondary ? (
+                <Button id={settingsCopy.mainSync.id} variant="outline" size="sm" className="h-auto min-h-7 max-w-full self-start whitespace-normal" onClick={() => {
                   void call("show_main_settings").catch(error => toast.error(error.message));
                 }}>
                   {settingsCopy.mainSync.label}
                 </Button>
-              ) : <SyncSection setting={syncSetting} />}</div>
+              ) : <SyncSection />}</div>
               {capabilities.localBackup && <div hidden={!showSetting(settingsCopy.localBackup, settingsCopy.automaticBackup, settingsCopy.splitBackup, settingsCopy.checkBackup)}><LocalBackupSection /></div>}
               {!secondary && <div hidden={!showSetting(...backupSettings)}><BackupsSection /></div>}
             </div>
@@ -182,12 +218,14 @@ function Settings() {
             {(visitedSections.has("navigation") || (searching && showSection("navigation"))) && <div className="flex flex-col gap-8">
               {hasSwipeSetting && showSetting(settingsCopy.swipe) && <SettingSwitch setting={settingsCopy.swipe} checked={swipeToNavigate}
                 onCheckedChange={setSwipeToNavigate} />}
+              {fullSettings && showSetting(settingsCopy.sidebarHeadingDepth) && <SidebarHeadingDepthSetting />}
               {showSetting(...moduleSettings) && <ModulePicker />}
             </div>}
           </section>
           <section id="settings-section-editor" aria-labelledby="settings-nav-editor" tabIndex={-1} hidden={!showSection("editor")}>
             {searchHeading("editor")}
             {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
+              {fullSettings && showSetting(settingsCopy.paragraphSpacing) && <ParagraphSpacingSetting />}
               {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
             </div>}
@@ -196,6 +234,27 @@ function Settings() {
             {searchHeading("review")}
             {(visitedSections.has("review") || (searching && showSection("review"))) && <ReviewSection settingIds={searching ? matchedSettings : undefined} />}
           </section>
+          {cardTransfers.length > 0 && <section id="settings-section-import-export" aria-labelledby="settings-nav-import-export"
+            tabIndex={-1} hidden={!showSection("import-export")}>
+            {searchHeading("import-export")}
+            <div className="flex flex-col gap-3">
+              {cardTransfers.filter(({ setting }) => showSetting(setting)).map(({ setting, button, run }) => (
+                <div key={setting.id} className="flex items-center justify-between gap-3 text-sm">
+                  <span>{setting.label}</span>
+                  <Button id={setting.id} aria-label={setting.label} size="sm" variant="secondary" onClick={run}>{button}</Button>
+                </div>
+              ))}
+            </div>
+          </section>}
+          {isTauri() && <section id="settings-section-labs" aria-labelledby="settings-nav-labs" tabIndex={-1} hidden={!showSection("labs")}>
+            {searchHeading("labs")}
+            <div className="flex flex-col gap-4">
+              {!searching && <p className="text-sm text-muted-foreground">New features you can try early. They are off until you turn them on, and may change.</p>}
+              {showSetting(settingsCopy.noteOutline) && <NoteOutlineLabs />}
+              <AgentsSection visible={setting => showSetting(setting)} shown={showSection("labs")} />
+              {canRecordLectures() && (visitedSections.has("labs") || searching) && showSetting(...lectureSettings) && <LectureSection />}
+            </div>
+          </section>}
           <section id="settings-section-about" aria-labelledby="settings-nav-about" tabIndex={-1} hidden={!showSection("about")}>
             {searchHeading("about")}
             {(visitedSections.has("about") || (searching && showSection("about"))) && <AboutSection />}

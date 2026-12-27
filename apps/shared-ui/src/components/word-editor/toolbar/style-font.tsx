@@ -16,7 +16,6 @@ export function StyleFontControls({
   run: (command: Command) => void;
   controls: "style" | "font" | "font-menu";
 }) {
-  const [query, setQuery] = useState("");
   const state = editor.current?.getEditor()?.getState();
   const resolver = state ? commands.getDocumentStyleResolver(state) : undefined;
   const styles = useMemo(() => resolver?.getParagraphStyles() ?? [], [resolver]);
@@ -65,16 +64,7 @@ export function StyleFontControls({
     ];
     return [...used, ...packaged.filter((font) => !used.has(font))];
   }, [resolver]);
-  const fontItems = <>
-        <input autoFocus aria-label="Search fonts" placeholder="Search fonts"
-          className="m-1 h-7 w-44 rounded bg-muted px-2 text-sm outline-none"
-          value={query} onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
-          onChange={event => setQuery(event.target.value)} />
-        {fonts.filter(font => font.toLowerCase().includes(query.toLowerCase())).map(font =>
-          <MenuItem icon={Type} key={font} label={font} checked={fontName === font}
-            action={() => { setQuery(""); run(commands.setFontFamily(font)); }}
-            style={{fontFamily:resolveFontFamily(font).cssFallback}} />)}
-      </>;
+  const fontItems = <FontItems fonts={fonts} current={fontName} choose={font => run(commands.setFontFamily(font))} />;
   return (
     <>
       {controls === "style" && <Menu ariaLabel="Paragraph style" label={name} width={116} disabled={disabled}>
@@ -84,8 +74,8 @@ export function StyleFontControls({
             <MenuItem
               key={style.styleId}
               hint={wordStyleKeys[styleIds.indexOf(style.styleId)]}
-              icon={/^heading\s*[1-9]/i.test(style.styleId) ? Heading : Pilcrow}
-              label={style.name ?? style.styleId.replace(/Heading(\d)/, "Heading $1")}
+              icon={styleIds.indexOf(style.styleId) > 0 || /^heading\s*[1-9]/i.test(style.styleId) ? Heading : Pilcrow}
+              label={style.name === "Normal" || !style.name && style.styleId === "Normal" ? "Normal text" : style.name ?? style.styleId.replace(/Heading(\d)/, "Heading $1")}
               checked={selectedStyles.size <= 1 && styleId === style.styleId}
               action={() => run(commands.applyStyle(style.styleId))}
               style={{
@@ -103,4 +93,21 @@ export function StyleFontControls({
       {controls === "font-menu" && <SubMenu label="Font" icon={Type} value={fontName}>{fontItems}</SubMenu>}
     </>
   );
+}
+
+// Keep the search local to the open popup, including the compact Font submenu.
+function FontItems({ fonts, current, choose }: { fonts: string[]; current: string; choose: (font: string) => void }) {
+  const [query, setQuery] = useState("");
+  const matches = fonts.filter(font => font.toLowerCase().includes(query.trim().toLowerCase()));
+  return <>
+    <div className="sticky top-0 z-10 bg-popover p-1">
+      <input autoFocus aria-label="Search fonts" placeholder="Search fonts"
+        className="h-7 w-44 max-w-full rounded bg-muted px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        value={query} onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
+        onChange={event => setQuery(event.target.value)} />
+    </div>
+    {matches.length === 0 && <p role="status" className="px-2 py-1 text-sm text-muted-foreground">No matching fonts</p>}
+    {matches.map(font => <MenuItem icon={Type} key={font} label={font} checked={current === font}
+      action={() => choose(font)} style={{ fontFamily: resolveFontFamily(font).cssFallback }} />)}
+  </>;
 }

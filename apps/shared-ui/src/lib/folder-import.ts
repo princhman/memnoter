@@ -79,7 +79,8 @@ export async function prepareFolderImport(folder: ImportFolder, progress: (messa
     const level = folders.length + 1;
     const isHub = entry.path === `${folder.originalName ?? folder.name}.md`;
     if (!isHub) content.push(heading(basename(entry.path).replace(/\.md$/i, ""), level));
-    const source = (entry.text ?? "").replace(/^((?:\uFEFF?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*\r?\n)?)(?:up|parent):[ \t]*\[\[[^\]\r\n]+\]\][ \t]*\r?\n/i, "$1");
+    const original = entry.text ?? "";
+    const source = !options.removeNoteLinks ? original : original.replace(/^((?:\uFEFF?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*\r?\n)?)(?:up|parent):[ \t]*\[\[[^\]\r\n]+\]\][ \t]*\r?\n/i, "$1");
     const doc = markdownToJSON(source, (target, alt, width, syntax) => {
       const { image, ambiguous } = resolve(entry.path, target, syntax);
       if (!image) { unresolved.push(`${entry.path}: ${target}${ambiguous ? " (ambiguous)" : ""}`); imageIssues.push({ note: entry.path, target, ambiguous }); return undefined; }

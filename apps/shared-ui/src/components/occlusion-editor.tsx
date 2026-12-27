@@ -1,4 +1,4 @@
-import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
@@ -46,7 +46,9 @@ export function OcclusionEditor({ src, masks: initial, onCancel, onSave }: { src
   const commit = (next: Mask[], before = masks) => { setHistory(h => [...h, before]); setMasks(next); };
   const undo = () => {
     if (!history.length) return;
-    setMasks(history[history.length - 1]);
+    const restored = history[history.length - 1];
+    setMasks(restored);
+    setSelected(ids => ids.filter(id => restored.some(mask => mask.id === id)));
     setHistory(h => h.slice(0, -1));
   };
   const remove = () => {
@@ -193,30 +195,34 @@ export function OcclusionEditor({ src, masks: initial, onCancel, onSave }: { src
       setSelected([]);
     } else onCancel();
   }}>
-    <DialogContent ref={dialog} className="occlusion-dialog block sm:max-w-none" showCloseButton={false} onKeyDown={onKeyDown}>
-    <DialogTitle>Image occlusion</DialogTitle>
-    <p>Drag over the parts to hide. Each number is one card: Shift-click masks (or tap them with the Select tool) and join them to ask them together. Drag a mask to move it, or its handles to resize it.</p>
-    <div className="occlusion-toolbar">
-      <div className="flex items-center gap-0.5" role="toolbar" aria-label="Mask tools">
+    <DialogContent ref={dialog} initialFocus={dialog} className="occlusion-dialog block overscroll-contain any-pointer-coarse:px-6 sm:max-w-none" showCloseButton={false} onKeyDown={onKeyDown}>
+    <DialogHeader className="mb-3">
+      <DialogTitle>Image occlusion</DialogTitle>
+      <DialogDescription>Drag to hide part of the image. Shift-click masks or tap them with Select, then choose Join to make one card. Drag a mask to move it or its handles to resize it.</DialogDescription>
+    </DialogHeader>
+    <div className="occlusion-toolbar flex-wrap any-pointer-coarse:pb-3 any-pointer-coarse:[&_button]:min-h-11 any-pointer-coarse:[&_button]:min-w-11">
+      <div className="flex flex-wrap items-center gap-0.5" role="toolbar" aria-label="Mask tools">
         {TOOLS.map(({ tool: t, label, key, Icon }) => (
-            <IconTooltip key={t} label={label} hint={key} container={dialog}><Button size="icon-sm" variant={tool === t ? "secondary" : "ghost"} aria-label={label} aria-pressed={tool === t} onClick={() => setTool(t)}>
+            <IconTooltip key={t} label={label} hint={key} container={dialog}><Button size="icon-sm" variant="ghost" className="aria-pressed:bg-control-accent/20 aria-pressed:text-link" aria-label={label} aria-pressed={tool === t} onClick={() => setTool(t)}>
               <Icon />
             </Button></IconTooltip>
         ))}
       </div>
-      <div className="flex items-center gap-0.5">
-        <span className="mr-2 text-xs text-muted-foreground tabular-nums">{cards.length} {cards.length === 1 ? "card" : "cards"}</span>
+      <div className="flex flex-wrap items-center gap-0.5">
+        <span className="mr-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">{cards.length} {cards.length === 1 ? "card" : "cards"}</span>
+        <div className="flex items-center gap-0.5">
           <Button size="sm" variant="ghost" title="Ask the selected masks as one card" disabled={!canJoin} onClick={join}><Combine />Join</Button>
           <Button size="sm" variant="ghost" title="Make each selected mask its own card" disabled={!canSeparate} onClick={separate}><Split />Separate</Button>
+        </div>
+        <div className="flex items-center gap-0.5">
           <IconTooltip label="Undo" hint={formatKeys(action("history.undo").keys)} container={dialog}><Button size="icon-sm" variant="ghost" aria-label="Undo" disabled={!history.length} onClick={undo}><Undo2 /></Button></IconTooltip>
-
-          <IconTooltip label="Delete mask" hint="Backspace / Delete" container={dialog}><Button size="icon-sm" variant="ghost" aria-label="Delete mask" disabled={!selected.length} onClick={remove}><Trash2 /></Button></IconTooltip>
-
+          <IconTooltip label="Delete mask" hint={`${formatKeys("Backspace")} / Delete`} container={dialog}><Button size="icon-sm" variant="ghost" aria-label="Delete mask" disabled={!selected.length} onClick={remove}><Trash2 /></Button></IconTooltip>
+        </div>
       </div>
     </div>
     <div
       ref={frame}
-      className={cn("occlusion-frame", tool !== "select" && "cursor-crosshair")}
+      className={cn("occlusion-frame touch-none", tool !== "select" && "cursor-crosshair")}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -232,13 +238,18 @@ export function OcclusionEditor({ src, masks: initial, onCancel, onSave }: { src
             vectorEffect="non-scaling-stroke"
             onPointerDown={e => { if (e.button === 0 && m !== draft) beginEdit(e, m.id, "move"); }}
           >
-            <title>Mask {i + 1}</title>
+            <title>{m === draft ? "New mask" : `Card ${cardNumber.get(m.id)}, mask ${i + 1}`}</title>
           </MaskShape>
         ))}
       </svg>
       {masks.map(m => {
         const b = maskBounds(m);
-        return <span key={m.id} className={cn("occlusion-number", selected.includes(m.id) && "is-selected")} style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%` }} aria-hidden>{cardNumber.get(m.id)}</span>;
+        const number = cardNumber.get(m.id);
+        // Keep the badge inside the frame, even for tiny masks at the far edges.
+        return <span key={m.id} className={cn("occlusion-number tabular-nums", selected.includes(m.id) && "is-selected")} style={{
+          left: `clamp(0px, ${b.x * 100}%, 100% - ${String(number).length}ch - 16px)`,
+          top: `clamp(0px, ${b.y * 100}%, 100% - 22px)`,
+        }} aria-hidden>{number}</span>;
       })}
       {area && target && (
         <div className="occlusion-selection" style={area} onPointerDown={e => { if (e.button === 0) beginEdit(e, target.id, "move"); }}>
@@ -253,10 +264,10 @@ export function OcclusionEditor({ src, masks: initial, onCancel, onSave }: { src
         </div>
       )}
     </div>
-    <div className="flex justify-end gap-2 mt-4">
+    <DialogFooter className="flex-row flex-wrap justify-end any-pointer-coarse:mt-2 any-pointer-coarse:[&_button]:min-h-11">
       <Button variant="ghost" onClick={onCancel}>Cancel</Button>
       <Button onClick={() => onSave(masks)}>Save masks</Button>
-    </div>
+    </DialogFooter>
     </DialogContent>
   </Dialog>;
 }

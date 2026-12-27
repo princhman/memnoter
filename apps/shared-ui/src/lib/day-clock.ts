@@ -6,7 +6,7 @@ export function startOfDay(now: number) {
   return start.getTime();
 }
 
-// All cutoff consumers share one clock, only while the setting is enabled.
+// Review and consumers of the new-card cutoff share one local day clock.
 const dayListeners = new Set<() => void>();
 let stopDayClock: (() => void) | undefined;
 

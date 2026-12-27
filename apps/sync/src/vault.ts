@@ -181,15 +181,22 @@ export class Vault extends DurableObject<Env> {
     let frameBytes = 0;
     let head = after;
     for (const row of rows) {
-      const data = toBase64(new Uint8Array(row.data));
-      frame.push({ seq: row.seq, doc: row.doc, data });
-      frameBytes += data.length;
-      head = Math.max(head, row.seq);
       if (frameBytes >= FRAME_TARGET_BYTES) {
+        // Snapshots can share a cursor with other snapshots or a log entry.
+        // Clients persist the maximum sequence in each frame. If the group
+        // continues, checkpoint just before it so reconnect replays the
+        // whole group (Yjs updates are idempotent), even on older clients.
+        for (let i = frame.length - 1; i >= 0 && frame[i].seq === row.seq; i--) {
+          frame[i].seq = row.seq - 1;
+        }
         this.send(ws, { t: "entries", entries: frame });
         frame = [];
         frameBytes = 0;
       }
+      const data = toBase64(new Uint8Array(row.data));
+      frame.push({ seq: row.seq, doc: row.doc, data });
+      frameBytes += data.length;
+      head = Math.max(head, row.seq);
     }
     if (frame.length > 0) this.send(ws, { t: "entries", entries: frame });
     ws.serializeAttachment({ ready: true, version: parseProtocolVersion(version)!, fence, ownershipAware: ownershipAware === true } satisfies Attachment);

@@ -17,6 +17,17 @@ export type Bank = {
 };
 export type Target = { moduleId: string; questionId: string; partId: string };
 export const bankTarget = createStore<Target | null>(null);
+// A remembered destination outlives the PDF pane that was cropping into it.
+const activeCrops = createStore<{ moduleId: string; documentId: string }[]>([]);
+export function registerQuestionCrop(moduleId: string, documentId: string) {
+  const session = { moduleId, documentId };
+  activeCrops.setState(active => [...active, session]);
+  return () => { activeCrops.setState(active => active.filter(item => item !== session)); };
+}
+export function useQuestionCropping(moduleId: string, sourceId: string | undefined) {
+  return useSelector(activeCrops, active => active.some(item => item.moduleId === moduleId && item.documentId === sourceId));
+}
+
 const targetKey = (moduleId: string) => `bank-target:${moduleId}`;
 /** Where the next crop goes. Remembered per module so it survives a reload. */
 export function setBankTarget(target: Target) {
@@ -98,7 +109,7 @@ export function useBankGate() {
   return useQuery({ queryKey: ["question-bank-enabled"], queryFn: () => call<boolean>("question_bank_enabled"), enabled: supported, staleTime: Infinity, retry: false }).data === true && supported;
 }
 export function bankQuery(moduleId: string, enabled: boolean) {
-  return { queryKey: bankKey(moduleId), queryFn: () => call<Bank | null>("question_bank_get", { moduleId }), enabled, retry: false } as const;
+  return { queryKey: bankKey(moduleId), queryFn: () => call<Bank | null>("question_bank_get", { moduleId }), enabled, staleTime: 30_000, retry: false } as const;
 }
 export function useBank(moduleId: string, enabled: boolean) {
   return useQuery(bankQuery(moduleId, enabled));

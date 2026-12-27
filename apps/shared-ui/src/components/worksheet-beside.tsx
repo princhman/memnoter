@@ -1,3 +1,6 @@
+import { hideChat } from "@/lib/agent/settings";
+import { toggleTab, useRegisterSide } from "@/lib/side-panel";
+import { SidePanelTabs, useSideTabbed } from "./side-panel-tabs";
 import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { useQuery } from "@tanstack/react-query";
 import { useSelector } from "@tanstack/react-store";
@@ -5,14 +8,14 @@ import { ChevronLeft, FileImage, FileText, PanelRight, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ActiveEditorProvider, useActiveEditor } from "@/lib/active-editor-context";
-import { call, isNativeHost } from "@/lib/backend";
+import { isNativeHost } from "@/lib/backend";
 import { registerCommand } from "@/lib/commands";
-import type { GetContentResponse } from "@/lib/content";
+import { readNoteContent } from "@/lib/content";
 import type { DocumentRecord } from "@/lib/documents";
 import { useModules } from "@/lib/modules";
 import { worksheetPdfRequest } from "@/lib/pdf-pane";
 import { documentName, parsePdfPane } from "@/lib/pdf-state";
-import { acceptsPdfShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { acceptsPanelShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { useSyncedImageUrl } from "@/lib/synced-image";
 import { FILE_DOWNLOAD_MESSAGE } from "@/lib/sync/file-requests";
 import { useDocuments } from "@/lib/use-documents";
@@ -37,9 +40,14 @@ type Target =
 
 function ImageTile({ id, title, onClick }: { id: string; title: string; onClick: () => void }) {
   const image = useSyncedImageUrl("worksheet-reference-image", id);
-  return <Button variant="ghost" className="h-auto min-h-16 flex-col gap-1 p-2" onClick={onClick}>
-    {image.data ? <img src={image.data} alt="" className="h-16 w-full object-contain" /> : <FileImage />}
-    {title}
+  const [failed, setFailed] = useState(false);
+  return <Button variant="ghost" className="h-auto min-h-16 min-w-0 flex-col gap-1 p-2" onClick={onClick}>
+    {image.data && !failed
+      ? <img src={image.data} alt="" className="h-16 w-full object-contain" onError={() => setFailed(true)} />
+      : <span className="grid h-16 place-items-center whitespace-normal text-xs text-muted-foreground">
+          {failed || image.isError ? "Unavailable" : "Loading…"}
+        </span>}
+    <span className="max-w-full truncate">{title}</span>
   </Button>;
 }
 
@@ -47,7 +55,7 @@ function ReferenceImages({ source, onChoose }: { source: ImageSource; onChoose: 
   const images = useQuery({
     queryKey: ["worksheet-reference-images", source.id],
     queryFn: async () => {
-      const content = await call<GetContentResponse>("get_content", { moduleId: source.id });
+      const content = await readNoteContent(source.id);
       return content.files.filter(file => file.file_type.startsWith("image/"));
     },
   });
@@ -65,22 +73,23 @@ function ReferenceImages({ source, onChoose }: { source: ImageSource; onChoose: 
 function NativeBesidePicker({ onChoose, onClose }: { onChoose: (target: Target) => void; onClose: () => void }) {
   const [search, setSearch] = useState("");
   const [source, setSource] = useState<ImageSource | null>(null);
-  const { data: modules = [], error: notesError } = useModules();
-  const { data: documents = [], error: filesError } = useDocuments();
+  const { data: modules = [], error: notesError, isPending: loadingNotes } = useModules();
+  const { data: documents = [], error: filesError, isPending: loadingFiles } = useDocuments();
   const query = search.trim().toLowerCase();
   const notes = modules.filter(module => (module.name || "Untitled note").toLowerCase().includes(query));
   const pdfs = documents.filter(doc => doc.kind === "pdf" && `${documentName(doc.name)} ${doc.moduleName}`.toLowerCase().includes(query));
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className="gap-2 sm:max-w-md">
-      <DialogTitle className="pr-8">{source ? `Images in ${documentName(source.name)}` : "Open beside"}</DialogTitle>
+    <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] gap-2 overflow-y-auto overscroll-contain sm:max-w-md">
+      <DialogTitle className="line-clamp-2 pr-8 [overflow-wrap:anywhere]">{source ? `Images in ${source.name}` : "Open beside"}</DialogTitle>
       {source ? <>
-        <Button variant="ghost" className="w-fit" onClick={() => setSource(null)}><ChevronLeft /> Back</Button>
+        <Button variant="ghost" className="min-h-11 w-fit" onClick={() => setSource(null)}><ChevronLeft /> Back</Button>
         <div className="max-h-[50dvh] overflow-auto"><ReferenceImages source={source} onChoose={onChoose} /></div>
       </> : <>
         <Input aria-label="Search notes and files" placeholder="Search notes and files" value={search} onChange={event => setSearch(event.target.value)} />
         <div className="max-h-[50dvh] overflow-auto overscroll-contain">
-          {(notesError || filesError) && <p role="alert" className="p-2">{(notesError ?? filesError)?.message}</p>}
+          {(notesError || filesError) && <p role="alert" className="p-2 text-sm text-destructive [overflow-wrap:anywhere]">{(notesError ?? filesError)?.message}</p>}
+          {(loadingNotes || loadingFiles) && <p role="status" className="p-2 text-sm text-muted-foreground">Loading notes and files…</p>}
           {notes.map(module => {
             const title = module.name || "Untitled note";
             return <div key={module.id} className="flex items-center gap-1">
@@ -91,7 +100,7 @@ function NativeBesidePicker({ onChoose, onClose }: { onChoose: (target: Target) 
           {pdfs.map(doc => <Button key={doc.id} variant="ghost" className="min-h-11 w-full justify-start" onClick={() => onChoose({ kind: "pdf", doc })}>
             <FileText /><span className="truncate">{documentName(doc.name)}</span><span className="ml-auto truncate text-xs text-muted-foreground">{doc.moduleName}</span>
           </Button>)}
-          {!notes.length && !pdfs.length && !(notesError || filesError) && <p className="p-2 text-muted-foreground">No matching notes or files</p>}
+          {!notes.length && !pdfs.length && !(loadingNotes || loadingFiles || notesError || filesError) && <p className="p-2 text-sm text-muted-foreground">No matching notes or files</p>}
         </div>
       </>}
     </DialogContent>
@@ -100,9 +109,14 @@ function NativeBesidePicker({ onChoose, onClose }: { onChoose: (target: Target) 
 
 function BesideImage({ id, title }: { id: string; title: string }) {
   const image = useSyncedImageUrl("worksheet-reference-image", id);
-  if (image.waitingForDownload) return <p role="status" className="p-4">{FILE_DOWNLOAD_MESSAGE}</p>;
-  if (image.isError) return <p role="alert" className="p-4">Image unavailable on this device</p>;
-  return <ImagePreview src={image.data} alt={title} />;
+  const [failed, setFailed] = useState(false);
+  if (image.waitingForDownload) return <p role="status" className="p-4 text-sm text-muted-foreground">{FILE_DOWNLOAD_MESSAGE}</p>;
+  if (image.isPending || image.isFetching) return <p role="status" className="p-4 text-sm text-muted-foreground">Loading image…</p>;
+  if (image.isError || failed) return <div role="alert" className="flex flex-wrap items-center gap-2 p-4 text-sm text-destructive">
+    Image unavailable on this device.
+    <Button variant="ghost" className="min-h-11" onClick={() => { setFailed(false); void image.refetch(); }}>Retry</Button>
+  </div>;
+  return <div className="h-full" onErrorCapture={() => setFailed(true)}><ImagePreview src={image.data} alt={title} /></div>;
 }
 
 type BesideProps = { moduleId: string; attemptId: string; toolbar: HTMLElement | null; children: ReactNode };
@@ -134,7 +148,7 @@ function WorksheetReferenceNote({ moduleId, title, onBack }: { moduleId: string;
               <BreadcrumbPage>Notes</BreadcrumbPage>
             )}
           </BreadcrumbItem>
-          <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} />
+          <NoteSectionBreadcrumbs editor={editor} sectionPath={sectionPath} moduleName={title} />
         </FileBreadcrumbList>
       </Breadcrumb>
     </div>
@@ -144,7 +158,7 @@ function WorksheetReferenceNote({ moduleId, title, onBack }: { moduleId: string;
   </>;
 }
 
-function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string; view: ReferenceView; onChoose: (view: ReferenceView) => void }) {
+function WorksheetReferenceView({ moduleId, view, onChoose, actionsSlot }: { moduleId: string; view: ReferenceView; onChoose: (view: ReferenceView) => void; actionsSlot?: HTMLElement | null }) {
   const { data: docs = [] } = useDocuments();
   const { data: modules = [] } = useModules();
   const showFiles = () => onChoose({ kind: "files" });
@@ -153,7 +167,7 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
     <ActiveEditorProvider><DocumentViewer key={active.id} doc={active} worksheetReference
       leading={<ReferenceBack label="All files" title={documentName(active.name)} onBack={showFiles} />} /></ActiveEditorProvider>
   </div>;
-  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false}
+  if (view.kind !== "note") return <PdfFileList moduleId={moduleId} canCreate={false} actionsSlot={actionsSlot}
     onOpen={doc => onChoose({ kind: "pdf", documentId: doc.id })}
     headerActions={<Button variant="ghost" size="sm" onClick={() => onChoose({ kind: "note" })}>Notes</Button>} />;
   const title = modules.find(module => module.id === moduleId)?.name || "Untitled note";
@@ -165,22 +179,27 @@ function WorksheetReferenceView({ moduleId, view, onChoose }: { moduleId: string
 function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: BesideProps) {
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(() => parsePdfPane(null).width);
+  const tabbed = useSideTabbed();
+  const [actions, setActions] = useState<HTMLElement | null>(null);
   const [view, setView] = useState<ReferenceView>({ kind: "files" });
   const root = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const aside = useRef<HTMLElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   const scroll = useRef<number | null>(null);
   const outerScroll = useCallback(() => root.current?.parentElement?.closest<HTMLElement>(".app-scroll-container"), []);
   const pdfRequest = useSelector(worksheetPdfRequest, request =>
     request?.moduleId === moduleId && request.attemptId === attemptId ? request : null);
-  const toggle = useCallback(() => {
-    scroll.current = (open ? main.current : outerScroll())?.scrollTop ?? 0;
-    if (open && aside.current?.contains(document.activeElement)) {
-      trigger.current?.focus({ preventScroll: true });
-    }
-    setOpen(!open);
+  const show = useCallback(() => {
+    if (!open) scroll.current = outerScroll()?.scrollTop ?? 0;
+    hideChat();
+    setOpen(true);
   }, [open, outerScroll]);
+  const close = useCallback(() => {
+    scroll.current = main.current?.scrollTop ?? 0;
+    setOpen(false);
+  }, []);
+  useRegisterSide({ page: `worksheet:${attemptId}`, tabs: ["files"], view: "files", open, width, show, close, setWidth });
+  const toggle = useCallback(() => toggleTab("files"), []);
   useLayoutEffect(() => {
     const scroller = open ? main.current : outerScroll();
     if (scroll.current !== null && scroller) scroller.scrollTop = scroll.current;
@@ -190,18 +209,19 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     if (!pdfRequest || worksheetPdfRequest.state !== pdfRequest) return;
     if (!open) scroll.current = outerScroll()?.scrollTop ?? 0;
     setView({ kind: "pdf", documentId: pdfRequest.documentId });
+    hideChat();
     setOpen(true);
     worksheetPdfRequest.setState(() => null);
   }, [pdfRequest, open, outerScroll]);
 
   const shortcut = action("pdf.toggle-pane");
   useEffect(() => registerCommand({
-    id: "worksheet.open-beside", title: "Toggle files panel", shortcut: formatKeys(shortcut.keys),
+    id: "worksheet.open-beside", title: "Show or hide files", shortcut: formatKeys(shortcut.keys),
     keywords: ["open", "beside", "worksheet", "note", "file", "pdf", "image"], run: toggle,
   }), [shortcut.keys, toggle]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!matchesShortcut(event, shortcut.keys) || !acceptsPdfShortcut(event, [root.current, toolbar], true)) return;
+      if (!matchesShortcut(event, shortcut.keys) || !acceptsPanelShortcut(event, [root.current, toolbar], true)) return;
       event.preventDefault();
       event.stopPropagation();
       toggle();
@@ -210,16 +230,13 @@ function DesktopWorksheetBeside({ moduleId, attemptId, toolbar, children }: Besi
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [shortcut.keys, toggle, toolbar]);
 
-  const button = <ToolButton ref={trigger} label={open ? "Hide files" : "Show files"}
-    hint={formatKeys(shortcut.keys)} pressed={open} onClick={toggle} className="worksheet-beside-open shrink-0"><PanelRight /></ToolButton>;
   return <div ref={root} className="worksheet-beside" data-desktop-pane data-split={open || undefined}>
-    {toolbar && createPortal(button, toolbar)}
     <div ref={main} className={open ? "worksheet-beside-main app-scroll-container flex-1" : undefined}>
-      {!toolbar && <div className="worksheet-beside-fallback mx-auto flex max-w-3xl justify-end">{button}</div>}
       {children}
     </div>
-    {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside}>
-      <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} />
+    {open && <ResizablePdfPane width={width} onWidthChange={setWidth} label="Files" paneRef={aside} panel>
+      <SidePanelTabs tab="page" controls={tabbed ? <div ref={setActions} className="contents" /> : undefined} />
+      <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} actionsSlot={tabbed ? actions : undefined} />
     </ResizablePdfPane>}
   </div>;
 }

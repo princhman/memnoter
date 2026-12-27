@@ -4,6 +4,7 @@ import type { ApplyResult } from "../lib/sync/apply-remote";
 import type { ModuleView } from "../lib/store";
 import type { Grade } from "../lib/fsrs";
 import type { SidebarSection, SidebarTarget } from "../lib/sidebar-section-data";
+import type { SectionReorder } from "../lib/section-reorder";
 
 export const BRIDGE_VERSION = 1;
 export const FILE_SCHEME = "memnoter-file";
@@ -24,6 +25,7 @@ export const EXEC_COMMANDS = {
   deleteRow: false,
   deleteColumn: false,
   toggleHeaderRow: false,
+  alignTable: false,
   mergeCells: false,
   splitCell: false,
   deleteTable: false,
@@ -72,6 +74,7 @@ export const EXEC_COMMANDS = {
   unfold: false,
   focusSection: true,
   scrollToHeading: true,
+  scrollToOutlineBlock: true,
   find: true,
 } as const;
 export type ExecCommand = keyof typeof EXEC_COMMANDS;
@@ -86,6 +89,7 @@ export const PDF_COMMANDS = {
   toggleAnnotate: true,
   setDrawingTool: true,
   setDrawingColor: true,
+  setDrawingWidth: true,
   undo: true,
   redo: true,
   toggleQuestionCrop: true,
@@ -114,6 +118,7 @@ export interface PdfReaderState {
   title: string;
   fullscreen: boolean;
   files: PdfReaderFile[];
+  supportsReaderTools: boolean;
   page: number;
   pageCount: number;
   zoom: number;
@@ -125,6 +130,7 @@ export interface PdfReaderState {
   canAnnotate: boolean;
   drawingTool: string;
   drawingColor: string;
+  drawingWidthHalfPoints: number;
   canDraw: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -132,7 +138,8 @@ export interface PdfReaderState {
   canZoomOut: boolean;
 }
 
-export interface Heading { id: string; level: number; text: string; pos: number; folded: boolean; number: string | null; }
+export interface OutlineBlock { pos: number; text: string; }
+export interface Heading { id: string; level: number; text: string; pos: number; folded: boolean; number: string | null; blocks: OutlineBlock[] | null; }
 export interface SectionCrumb { id: string; level: number; title: string; }
 export interface FocusableSection { pos: number; id: string; title: string; level: number; }
 export interface EditorState {
@@ -141,10 +148,12 @@ export interface EditorState {
   focusedSectionId: string | null;
   headingId: string | null;
   highlightColor: string | null;
+  linkHref: string | null;
   marks: string[];
   blockType: string;
   headingLevel: number | null;
   bulletList: boolean; orderedList: boolean; blockquote: boolean;
+  tableAlignment: string; canAlignTable: boolean;
   inTable: boolean; canMergeCells: boolean; canSplitCell: boolean;
   canAddRowBefore: boolean; canAddRowAfter: boolean;
   canAddColumnBefore: boolean; canAddColumnAfter: boolean;
@@ -157,7 +166,7 @@ export interface EditorState {
   inListCard: boolean; inBlockCard: boolean;
   folded: boolean; canFold: boolean;
   canUndo: boolean; canRedo: boolean;
-  hasSelection: boolean; editable: boolean; suppressKeyboard: boolean;
+  hasSelection: boolean; hasFocus: boolean; editable: boolean; suppressKeyboard: boolean;
 }
 export interface NativeViewState {
   openedModuleId: string | null;
@@ -173,24 +182,41 @@ export interface SidebarSectionSnapshot {
   focusedKey?: string | null;
   error?: string;
 }
+export type MentionReference = { kind: "heading" | "image" | "question" | "worksheet"; nodeId: string };
+export interface NativeTodoCapture {
+  module_id: string;
+  title: string;
+  source?: {
+    type: "heading" | "question";
+    module_id: string;
+    label: string;
+    heading_id?: string;
+    question_id?: string;
+  };
+}
 export interface NativeEvents {
   viewState: NativeViewState;
   cardsChanged: null;
   reviewState: ReviewState;
   "skip-cards-created-today": boolean;
+  editorPreferences: { learnAhead: boolean; autoCorrectPastedImages: boolean };
   outline: { moduleId: string; headings: Heading[]; allHeadings: Heading[] };
   sidebarSections: SidebarSectionSnapshot & { moduleId: string };
   outlineCurrent: { moduleId: string; currentHeadingId: string | null };
   state: EditorState & { moduleId: string };
   ready: { protocolVersion: number };
   imagePreview: { open: boolean };
+  slideshow: { open: boolean };
   editDrawing: { moduleId: string; imageId: string; sourceId: string | null };
   pickPdfs: { moduleId: string };
-  openModule: { moduleId: string };
+  captureTodo: NativeTodoCapture;
+  openModule: { moduleId: string; reference?: MentionReference };
+  /** Opens a card in its note from the review host's card browser. */
+  editCard: { moduleId: string; cardId: string };
   pdfViewState: { documentId: string; page: number; zoom: number };
   pdfState: { moduleId: string | null; open: boolean; coveringNote: boolean; focused: boolean };
   worksheetEditorState: { active: boolean; moduleId: string; answerId?: string } & Partial<EditorState>;
-  worksheetState: { title: string | null; answered: number; total: number; status: string; index: number; count: number; finished?: boolean; labels?: string[] };
+  worksheetState: { title: string | null; answered: number; total: number; status: string; index: number; count: number; finished?: boolean; score?: string; labels?: string[] };
   questionBankState: { open: boolean; moduleId: string | null; controls?: { visible: boolean; reordering: boolean; reorderDisabled: boolean; newWorksheetVisible: boolean; worksheetDisabled: boolean } };
   pdfReader: PdfReaderState | null;
   pdfSelectionChanged: PdfSelectionState;
@@ -200,29 +226,48 @@ export interface NativeEvents {
 }
 export type NativeEvent = { [K in keyof NativeEvents]: { kind: "event"; event: K; payload: NativeEvents[K] } }[keyof NativeEvents];
 export interface EditorApi {
+  adaptExistingImages(): Promise<void>;
   applyRemote(result: ApplyResult): void;
   fileStored(moduleId: string, file: FileType): void;
   setBottomInset(px: number): void;
   setTopInset(px: number): void;
   revealCard(moduleId: string, cardId: string): void;
   open(moduleId: string): Promise<void>;
-  openQuestions(scope: string | null): Promise<void>;
+  openQuestions(scope: string | null, reference?: MentionReference | null): Promise<void>;
   closeQuestions(): Promise<void>;
   flush(): Promise<void>;
   refreshModules(): Promise<void>;
   toggleFiles(): void;
   refreshDocuments(moduleId: string): Promise<void>;
+  /** Shows one document fullscreen by id, with or without a module; never reassigns it. */
+  exportPdfDraft(moduleId: string): Promise<string>;
+  importPdfDraft(moduleId: string, payload: string): void;
+  openDocument(documentId: string): Promise<void>;
+  /** Converts a legacy .doc or .ppt to .docx or .pptx before native stores it; bytes travel as base64. */
+  convertLegacyDocument(name: string, base64: string): Promise<{ name: string; base64: string; warnings: string[] }>;
   pdfSelectionAction(action: PdfSelectionAction, color?: string | null): void;
   pdfCommand(command: PdfCommand, value?: string | number | null): void;
   exec(command: ExecCommand, args?: Record<string, unknown>): boolean;
   readSidebarSections(moduleId: string): Promise<SidebarSectionSnapshot>;
+  reorderSidebarSection(move: SectionReorder): Promise<void>;
   setSidebarSectionsTracking(enabled: boolean): void;
   navigateSidebar(moduleId: string, target: SidebarTarget): SidebarNavigationResult;
+  readTodoCapture(moduleId: string, moduleName: string): NativeTodoCapture | null;
+  navigateMention(moduleId: string, reference: MentionReference): boolean;
   setOutlineTracking(enabled: boolean): void;
   focus(): boolean;
 }
 export interface ReviewCountsState { new: number; learning: number; review: number; }
+export interface ReviewPeriod { id: string; name: string; }
 export interface ReviewState {
+  /** The review home page is showing, not a study session. */
+  home: boolean;
+  /** Statistics or the card browser is open over the home page. */
+  statistics: boolean;
+  cards: boolean;
+  /** The Statistics period, and the ones native offers in its menu. */
+  period: string;
+  periods: ReviewPeriod[];
   counts: ReviewCountsState;
   laterToday: ReviewCountsState;
   countsLabel: string;
@@ -233,6 +278,7 @@ export interface ReviewState {
   revealed: boolean;
   busy: boolean;
   hasCard: boolean;
+  cardReady: boolean;
   canShowNow: boolean;
   loading: boolean;
   reviewed: number;
@@ -241,7 +287,15 @@ export interface ReviewState {
   error: string | null;
 }
 export interface ReviewApi {
+  fileArrived(): void;
+  /** Studies the whole scope; the same scope again reloads the open study. */
   load(scope: string | null): Promise<void>;
+  /** Shows the review home page for the scope. */
+  showHome(scope: string | null): Promise<void>;
+  /** Sets the Statistics period by id. */
+  setStatisticsPeriod(period: string): void;
+  /** Opens the card browser over the review home page. */
+  openCards(): void;
   reveal(): void;
   showNow(): void;
   rate(grade: Grade): Promise<void>;

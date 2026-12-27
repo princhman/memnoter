@@ -63,7 +63,18 @@ export const NoteTables = [
       return [tableResizing(), ...(this.parent?.() ?? [])];
     },
   }).configure({ resizable: false, renderWrapper: true, cellMinWidth: 112, View: NoteTableView }),
-  TableRow,
+  TableRow.extend({
+    addAttributes() {
+      return { ...this.parent?.(), height: {
+        default: null,
+        parseHTML: element => {
+          const height = element.style.height;
+          return height.endsWith("px") ? Math.round(parseFloat(height)) || null : null;
+        },
+        renderHTML: attributes => attributes.height ? { style: `height: ${attributes.height}px` } : {},
+      } };
+    },
+  }),
   TableHeader.extend({ content: cellContent }),
   TableCell.extend({ content: cellContent }),
 ];

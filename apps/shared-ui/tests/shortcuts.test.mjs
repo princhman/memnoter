@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { SHORTCUTS, action, bindsInJS, formatKeys, matchesShortcut } from "../src/lib/shortcuts.ts";
+import { reviewCardKey } from "../src/lib/review-keys.ts";
 
 test("shortcut hints use consistent Apple and Windows/Linux notation", () => {
   for (const [keys, apple, other] of [
@@ -63,4 +64,22 @@ test("PDF actions accept their public bindings with the shared pane/fullscreen t
       assert.deepEqual(SHORTCUTS.filter(entry => entry.keys && matchesShortcut(event, entry.keys)).map(entry => entry.id), [id]);
     }
   }
+});
+
+test("review card keys follow the typed symbol or number on any keyboard layout", () => {
+  const press = (key, code, held = {}) => reviewCardKey({ key, code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...held });
+  const suspend = { action: "suspend" };
+  assert.deepEqual(press("@", "Digit2", { shiftKey: true }), suspend);
+  assert.deepEqual(press("!", "Digit1", { shiftKey: true }), suspend);
+  // AltGr reports Control and Alt on Windows.
+  assert.deepEqual(press("@", "Digit0", { ctrlKey: true, altKey: true }), suspend);
+  // German: the minus is where US keyboards have the slash.
+  assert.deepEqual(press("-", "Slash"), { action: "bury" });
+  // French: the 3 key types a quote unshifted.
+  assert.deepEqual(press('"', "Digit3", { ctrlKey: true }), { flag: 3 });
+  assert.deepEqual(press("7", "Numpad7", { metaKey: true }), { flag: 7 });
+  for (const [key, code, held] of [
+    ["3", "Digit3", {}], ["-", "Minus", { ctrlKey: true }], ["8", "Digit8", { ctrlKey: true }],
+    ["1", "Digit1", { metaKey: true, shiftKey: true }], ["@", "Digit2", { metaKey: true, shiftKey: true }],
+  ]) assert.equal(press(key, code, held), null, `${JSON.stringify(held)} ${key}`);
 });

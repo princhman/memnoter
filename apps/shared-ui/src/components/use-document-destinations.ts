@@ -9,7 +9,7 @@ import {
   type PdfDestination, type PdfDestinationHandlers, type PdfPaneOrigin,
 } from "@/lib/pdf-destinations";
 import { readOpenWorksheet } from "@/lib/pdf-pane";
-import { IS_MAC } from "@/lib/platform";
+import { IS_IOS } from "@/lib/platform";
 import { acceptsPdfShortcut, formatKeys } from "@/lib/shortcuts";
 import { useModulePage } from "@/lib/store";
 
@@ -20,7 +20,7 @@ const editorSurfaces = '.word-editor .ProseMirror, .latex-editor .cm-content, .p
 export function useDocumentDestinations({
   doc, root, fullscreen = false, filesPreview = false, notePane = false,
   paneModuleId, originPane, nativeTools = false, worksheetReference = false,
-  pageForMove, onError, questionsEnabled,
+  saveViewBeforeMove, onError, questionsEnabled,
 }: {
   doc: DocumentRecord;
   root: RefObject<HTMLDivElement | null>;
@@ -31,34 +31,35 @@ export function useDocumentDestinations({
   originPane?: PdfPaneOrigin;
   nativeTools?: boolean;
   worksheetReference?: boolean;
-  pageForMove?: () => number;
+  saveViewBeforeMove?: () => void;
   onError: (error: unknown) => void;
   questionsEnabled: boolean;
 }) {
   const { id, moduleId } = doc;
   const kind = doc.kind ?? "pdf";
   const navigate = useNavigate();
-  const macDestinations = IS_MAC && !nativeTools;
-  const besideModule = (macDestinations ? paneModuleId ?? originPane?.moduleId : undefined) ?? moduleId;
+  // iPad and iPhone keep their own buttons.
+  const desktopDestinations = !IS_IOS && !nativeTools;
+  const besideModule = (desktopDestinations ? paneModuleId ?? originPane?.moduleId : undefined) ?? moduleId;
   const modulePage = useModulePage(besideModule);
-  const besideQuestions = macDestinations && questionsEnabled && !paneModuleId && (originPane?.modulePage ?? modulePage) === "questions";
+  const besideQuestions = desktopDestinations && questionsEnabled && !paneModuleId && (originPane?.modulePage ?? modulePage) === "questions";
   const showOpenBeside = filesPreview || (fullscreen && !!moduleId);
-  const canOpenBeside = !!besideModule && !worksheetReference && (macDestinations ? !notePane : showOpenBeside);
-  const canOpenFullscreen = !fullscreen && !nativeTools && (IS_MAC || !worksheetReference);
-  const canOpenInFiles = macDestinations && !filesPreview;
-  const worksheetId = macDestinations && canOpenBeside && questionsEnabled && besideModule ? readOpenWorksheet(besideModule) : null;
+  const canOpenBeside = !!besideModule && !worksheetReference && (desktopDestinations ? !notePane : showOpenBeside);
+  const canOpenFullscreen = !fullscreen && !nativeTools && (!IS_IOS || !worksheetReference);
+  const canOpenInFiles = desktopDestinations && !filesPreview;
+  const worksheetId = desktopDestinations && canOpenBeside && questionsEnabled && besideModule ? readOpenWorksheet(besideModule) : null;
 
   const moveTo = useCallback((destination: PdfDestination) => {
-    const page = pageForMove?.();
+    // A move restores the saved viewport. A page request would jump to its top.
+    saveViewBeforeMove?.();
     void openPdfDestination(navigate, destination, {
       id,
       moduleId: destination === "beside" ? besideModule : moduleId,
       worksheetId,
       besidePage: besideQuestions ? "questions" : "notes",
-      originPane: macDestinations && paneModuleId ? { moduleId: paneModuleId, modulePage: notePane ? "notes" : "questions" } : undefined,
-      page: macDestinations && destination === "beside" ? page : undefined,
+      originPane: desktopDestinations && paneModuleId ? { moduleId: paneModuleId, modulePage: notePane ? "notes" : "questions" } : undefined,
     }).catch(onError);
-  }, [besideModule, besideQuestions, id, macDestinations, moduleId, navigate, notePane, onError, pageForMove, paneModuleId, worksheetId]);
+  }, [besideModule, besideQuestions, id, desktopDestinations, moduleId, navigate, notePane, onError, saveViewBeforeMove, paneModuleId, worksheetId]);
 
   const destinations = useMemo<PdfDestinationHandlers>(() => ({
     fullscreen: canOpenFullscreen ? () => moveTo("fullscreen") : undefined,

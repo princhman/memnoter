@@ -1,4 +1,4 @@
-import type { SettingCopy } from "./settings-copy";
+import { settingsCopy } from "./settings-copy";
 import { PASSPHRASE_MIN_LENGTH as MIN_PASSPHRASE } from "@/lib/sync/protocol";
 import { useState, type FormEvent } from "react";
 import { useSelector } from "@tanstack/react-store";
@@ -19,8 +19,8 @@ import {
   DEFAULT_SYNC_SERVER,
   startSignIn,
   unlockKey,
-  getKeyInfo,
-  verifySignIn,
+  codeSignIn,
+  deleteSyncAccount,
 } from "@/lib/sync/account";
 import {
   deleteCloudData,
@@ -37,7 +37,7 @@ import {
 
 type Step =
   | { kind: "email" }
-  | { kind: "code"; email: string }
+  | { kind: "code"; email: string; continueSignIn: ReturnType<typeof codeSignIn> }
   | { kind: "passphrase"; email: string; userId: string; token: string; isNew: boolean };
 
 const formatTime = (ms: number) =>
@@ -69,7 +69,16 @@ const SignIn = () => {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
   const [devCode, setDevCode] = useState<string | null>(null);
+
+  function backToEmail() {
+    setStep({ kind: "email" });
+    setCode("");
+    setPassphrase("");
+    setConfirm("");
+    setError(null);
+  }
 
   async function attempt(task: () => Promise<void>) {
     setBusy(true);
@@ -83,20 +92,22 @@ const SignIn = () => {
     }
   }
 
+  const sendCode = (address: string) => attempt(async () => {
+    const result = await startSignIn(server, address);
+    setCode("");
+    setDevCode(result.devCode ?? null);
+    setStep({ kind: "code", email: address, continueSignIn: codeSignIn(server, address) });
+  });
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
     if (step.kind === "email") {
-      void attempt(async () => {
-        const result = await startSignIn(server, email.trim());
-        setDevCode(result.devCode ?? null);
-        setStep({ kind: "code", email: email.trim() });
-      });
+      void sendCode(email.trim());
     } else if (step.kind === "code") {
       void attempt(async () => {
-        const session = await verifySignIn(server, step.email, code.trim());
-        const info = await getKeyInfo(server, session.token);
-        setStep({ kind: "passphrase", email: session.email, userId: session.userId, token: session.token, isNew: !info });
+        const session = await step.continueSignIn(code.trim());
+        setStep({ kind: "passphrase", ...session });
       });
     } else {
       if (step.isNew && passphrase.length < MIN_PASSPHRASE) {
@@ -115,7 +126,7 @@ const SignIn = () => {
   };
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3 rounded-lg bg-muted/50 p-3">
+    <form onSubmit={submit} className="flex min-w-0 flex-col gap-3 rounded-lg bg-muted/50 p-3">
       {step.kind === "email" && (
         <>
           {import.meta.env.DEV && (
@@ -141,7 +152,7 @@ const SignIn = () => {
 
       {step.kind === "code" && (
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="sync-code">Code sent to {step.email}</Label>
+          <Label htmlFor="sync-code" className="block wrap-anywhere leading-snug">Code sent to {step.email}</Label>
           <Input
             id="sync-code"
             inputMode="numeric"
@@ -153,6 +164,8 @@ const SignIn = () => {
             value={code}
             onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
           />
+          {error && <Button type="button" size="sm" variant="ghost" disabled={busy}
+            onClick={() => void sendCode(step.email)}>Send new code</Button>}
           {devCode && <p className="text-sm text-muted-foreground">Development code: {devCode}</p>}
         </div>
       )}
@@ -191,29 +204,39 @@ const SignIn = () => {
               ? "Your notes are encrypted on this device with this passphrase before they're uploaded, so nobody else can read them. Keep it somewhere safe: if you forget it, the cloud copy can't be recovered. The notes on your devices aren't affected."
               : "Enter the passphrase you set on your other device."}
           </p>
+          {!step.isNew && (
+            <>
+              <Button type="button" variant="ghost" size="sm" className="h-auto min-h-7 max-w-full self-start whitespace-normal" disabled={busy}
+                onClick={() => setResetting(true)}>
+                Forgot your passphrase?
+              </Button>
+              <DeleteSyncDialog open={resetting} onOpenChange={setResetting} action={{
+                kind: "reset",
+                email: step.email,
+                remove: async () => {
+                  await deleteSyncAccount(server, step.token);
+                  backToEmail();
+                },
+              }} />
+            </>
+          )}
         </>
       )}
 
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="wrap-anywhere whitespace-pre-line text-sm text-destructive">
           {error}
         </p>
       )}
 
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {step.kind !== "email" && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
             disabled={busy}
-            onClick={() => {
-              setStep({ kind: "email" });
-              setCode("");
-              setPassphrase("");
-              setConfirm("");
-              setError(null);
-            }}
+            onClick={backToEmail}
           >
             Back
           </Button>
@@ -234,17 +257,18 @@ const SignIn = () => {
   );
 };
 
-const SyncSection = ({ setting }: { setting: SettingCopy }) => {
+const SyncSection = () => {
   const status = useSelector(syncStatusStore, (state) => state);
   const downloading = syncDownloadLabel(status);
   const [signingOut, setSigningOut] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const account = status.account;
+  const [deleting, setDeleting] = useState<Deletion | null>(null);
   const [upgrading, setUpgrading] = useState(false);
 
   if (status.offlinePreview) {
     return (
       <section className="flex flex-col gap-1">
-        <h2 id={setting.id} className="font-medium">{setting.label}</h2>
+        <h2 id={settingsCopy.sync.id} className="font-medium">{settingsCopy.sync.label}</h2>
         <p className="text-sm text-muted-foreground">
           This preview is permanently offline. Changes stay in this copy.
         </p>
@@ -254,21 +278,23 @@ const SyncSection = ({ setting }: { setting: SettingCopy }) => {
 
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 id={setting.id} className="font-medium">{setting.label}</h2>
-          <p className="text-sm text-muted-foreground">
-            {status.account ? <>Signed in as {status.account.email}.{" "}
-              <span role={isWebHost() ? "status" : undefined} className={downloading ? "font-medium text-foreground" : undefined}>
-                {downloading ?? describe(status)}
-              </span>
-            </> : setting.description}
+      <div className="flex flex-col items-start justify-between gap-3 @min-[24rem]:flex-row @min-[24rem]:gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h2 id={settingsCopy.sync.id} className="font-medium">{settingsCopy.sync.label}</h2>
+          <p className="wrap-anywhere text-sm text-muted-foreground">
+            {status.account ? `Signed in as ${status.account.email}.` : settingsCopy.sync.description}
           </p>
+          {status.account && (
+            <p role={status.state === "error" ? "alert" : "status"}
+              className={status.state === "error" ? "wrap-anywhere whitespace-pre-line text-sm text-destructive" : "wrap-anywhere text-sm text-muted-foreground"}>
+              {downloading ?? describe(status)}
+            </p>
+          )}
         </div>
         {status.account && (
           <div className="flex shrink-0 gap-2">
-            {status.state === "error" && (
-              <Button variant="outline" size="sm" onClick={() => void retrySync()}>
+            {status.state === "error" && !status.signOutFailed && (
+              <Button variant="outline" size="sm" disabled={signingOut} onClick={() => void retrySync()}>
                 Retry
               </Button>
             )}
@@ -285,33 +311,42 @@ const SyncSection = ({ setting }: { setting: SettingCopy }) => {
                 }
               }}
             >
-              Sign out
+              {status.signOutFailed ? "Retry sign out" : "Sign out"}
             </Button>
           </div>
         )}
       </div>
       {!status.account && status.error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="wrap-anywhere whitespace-pre-line text-sm text-destructive">
           {status.error}
         </p>
       )}
       {status.loaded && !status.account && <SignIn />}
-      {status.account && status.ownershipUpgrade && (
+      {status.account && !status.signOutFailed && status.ownershipUpgrade && (
         <div>
-          <Button variant="outline" size="sm" onClick={() => setUpgrading(true)}>
+          <Button variant="outline" size="sm" className="h-auto min-h-7 max-w-full whitespace-normal" disabled={signingOut} onClick={() => setUpgrading(true)}>
             {status.ownershipUpgrade === "pending" ? "Resume PDF move upgrade…" : "Enable PDF moves between modules…"}
           </Button>
         </div>
       )}
-      {status.account && !status.ownershipQuarantined && (
-        <div>
-          <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setDeleting(true)}>
+      {account && !status.signOutFailed && !status.ownershipQuarantined && (
+        <div className="flex flex-wrap gap-1">
+          <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={signingOut}
+            onClick={() => setDeleting({
+              kind: "cloud", email: account.email, remove: () => deleteCloudData(account, "cloud"),
+            })}>
             Delete cloud data…
+          </Button>
+          <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={signingOut}
+            onClick={() => setDeleting({
+              kind: "account", email: account.email, remove: () => deleteCloudData(account, "account"),
+            })}>
+            Delete account…
           </Button>
         </div>
       )}
       <EnablePdfMoves open={upgrading} onOpenChange={setUpgrading} />
-      <DeleteCloudData open={deleting} onOpenChange={setDeleting} />
+      {deleting && <DeleteSyncDialog open action={deleting} onOpenChange={open => { if (!open) setDeleting(null); }} />}
     </section>
   );
 };
@@ -325,15 +360,15 @@ const EnablePdfMoves = ({ open, onOpenChange }: { open: boolean; onOpenChange: (
       setError(null);
       onOpenChange(next);
     }}>
-      <DialogContent showCloseButton={!busy}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!busy}>
         <DialogHeader>
-          <DialogTitle>Enable PDF moves between modules?</DialogTitle>
+          <DialogTitle className="leading-snug">Enable PDF moves between modules?</DialogTitle>
           <DialogDescription>
             Update and finish syncing every device first. Enabling this upgrade changes this vault permanently.
             Older apps will need an update to sync it.
           </DialogDescription>
         </DialogHeader>
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {error && <p role="alert" className="wrap-anywhere whitespace-pre-line text-sm text-destructive">{error}</p>}
         <DialogFooter>
           <DialogClose render={<Button variant="outline" disabled={busy}>Cancel</Button>} />
           <Button disabled={busy} onClick={async () => {
@@ -356,7 +391,19 @@ const EnablePdfMoves = ({ open, onOpenChange }: { open: boolean; onOpenChange: (
   );
 };
 
-const DeleteCloudData = ({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) => {
+type Deletion = {
+  kind: "cloud" | "account" | "reset";
+  email: string;
+  remove: () => Promise<void>;
+};
+
+const DeleteSyncDialog = ({ open, onOpenChange, action }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  action: Deletion;
+}) => {
+  const label = action.kind === "cloud" ? "Delete cloud data"
+    : action.kind === "reset" ? "Delete sync account" : "Delete account";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -368,16 +415,21 @@ const DeleteCloudData = ({ open, onOpenChange }: { open: boolean; onOpenChange: 
         onOpenChange(next);
       }}
     >
-      <DialogContent showCloseButton={!busy}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!busy}>
         <DialogHeader>
-          <DialogTitle>Delete cloud data?</DialogTitle>
+          <DialogTitle className="leading-snug">{label}?</DialogTitle>
           <DialogDescription>
-            Your synced notes, images and review history will be deleted from the server, and every device will be
-            signed out of sync. The notes on your devices are kept. Turning sync on again uploads them.
+            {action.kind === "reset" && "Your passphrase can’t be recovered. "}
+            {action.kind === "cloud"
+              ? `This permanently deletes all cloud notes, files and review history for ${action.email}. Your sync account is kept. Turning sync on again uploads your local copies.`
+              : `This permanently deletes the sync account for ${action.email} and all its cloud notes, files and review history.`}{" "}
+            Every device will be signed out. Local copies stay on your devices. Back them up first.
+            <span className="mt-2 block font-medium text-foreground">Anything stored only in the cloud will be lost.</span>
+            {action.kind === "reset" && "Sign in again to create a new account and passphrase."}
           </DialogDescription>
         </DialogHeader>
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="wrap-anywhere whitespace-pre-line text-sm text-destructive">
             {error}
           </p>
         )}
@@ -390,13 +442,14 @@ const DeleteCloudData = ({ open, onOpenChange }: { open: boolean; onOpenChange: 
             }
           />
           <Button
+            type="button"
             variant="destructive"
             disabled={busy}
             onClick={async () => {
               setBusy(true);
               setError(null);
               try {
-                await deleteCloudData();
+                await action.remove();
                 onOpenChange(false);
               } catch (cause) {
                 setError(cause instanceof Error ? cause.message : String(cause));
@@ -405,7 +458,7 @@ const DeleteCloudData = ({ open, onOpenChange }: { open: boolean; onOpenChange: 
               }
             }}
           >
-            {busy ? "Deleting…" : "Delete"}
+            {busy ? "Deleting…" : label}
           </Button>
         </DialogFooter>
       </DialogContent>

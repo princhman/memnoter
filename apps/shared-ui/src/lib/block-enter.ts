@@ -4,6 +4,7 @@ import { keydownHandler } from "@tiptap/pm/keymap";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { getFoldedRanges } from "./heading-fold";
 import { codeIndentUnit } from "./editor-schema/code-indent";
+import { cardGroupsOf } from "./cards";
 
 export const codeFence = /^```(?:[ \t]*([a-zA-Z][\w+.-]*))?[ \n]$/;
 
@@ -46,7 +47,17 @@ export const BlockEnter = Extension.create({
           // Details requires a body paragraph even when its last line is empty.
         }
       }
-      const pos = tr.mapping.map(after);
+      let pos = tr.mapping.map(after);
+      // A list card takes one list and nothing else, so leaving it goes past `::end`.
+      const card = depth === 1 && cardGroupsOf(tr.doc).find(group => group.kind === "list" && group.closer === pos);
+      if (card) {
+        pos = card.to;
+        const next = tr.doc.nodeAt(pos);
+        if (next?.type.name === "paragraph" && !next.content.size) {
+          view.dispatch(tr.setSelection(TextSelection.create(tr.doc, pos + 1)).scrollIntoView());
+          return true;
+        }
+      }
       const paragraph = state.schema.nodes.paragraph;
       const $pos = tr.doc.resolve(pos);
       if (!$pos.parent.canReplaceWith($pos.index(), $pos.index(), paragraph)) return false;

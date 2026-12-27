@@ -8,7 +8,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, useEditorState, 
 import { Extension, type Editor, type Range } from "@tiptap/core";
 import { NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { shift, size } from "@floating-ui/dom";
+import { suggestionLayout } from "./suggestion-layout";
 import Suggestion, { exitSuggestion, type SuggestionProps } from "@tiptap/suggestion";
 import { useNavigate } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
@@ -24,6 +24,7 @@ import { bankIndexQuery, questionLabel, useBankGate, type BankIndex } from "@/li
 import { setModulePage } from "@/lib/store";
 import type { DocumentRecord } from "@/lib/documents";
 import { IS_MAC } from "@/lib/platform";
+import { useEditorHost } from "@/lib/editor-host-context";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
 import { openPdfDestination, type PdfDestination } from "@/lib/pdf-destinations";
 import { toast } from "sonner";
@@ -106,13 +107,11 @@ export function MentionProvider({ children }: { children: ReactNode }) {
   const banks = useQueries({ queries, combine });
   return <Context.Provider value={{ ...notes, files, bankItems: banks.items, loading: notes.loading || banks.loading }}>{children}</Context.Provider>;
 }
-function useCatalog() {
+export function useCatalog() {
   const value = useContext(Context);
   if (!value) throw new Error("MentionProvider missing");
   return value;
 }
-// The module open in the editor, so @ lists it first.
-let editingModule = "";
 const jump = createStore<{ moduleId: string; kind: "heading" | "image" | "mention"; id: string } | null>(null);
 function useOpenReference() {
   const navigate = useNavigate();
@@ -133,14 +132,13 @@ function useOpenReference() {
     }
     if (target.kind !== "module" && target.kind !== "heading" && target.kind !== "image") return;
     const kind = target.kind === "image" ? "image" : "heading";
-    if (kind === "image") setModulePage(target.id, "notes");
+    if (target.kind !== "module") setModulePage(target.id, "notes");
     jump.setState(() => target.nodeId ? { moduleId: target.id, kind, id: target.nodeId } : null);
     void navigate({ to: "/$moduleId", params: { moduleId: target.id } });
   };
 }
 export function MentionNavigation({ editor, moduleId, ready }: { editor: Editor | null; moduleId: string; ready: boolean }) {
   const request = useSelector(jump, state => state);
-  useEffect(() => { editingModule = moduleId; }, [moduleId]);
   useEffect(() => {
     if (!editor || !ready || request?.moduleId !== moduleId) return;
     let position: number | null = null;
@@ -174,20 +172,43 @@ export function MentionNavigation({ editor, moduleId, ready }: { editor: Editor 
   }, [editor, ready, moduleId, request]);
   return null;
 }
-function MentionChip({ node }: NodeViewProps) {
+/** A mention outside a note keeps `fallback` as text once its target is gone. */
+export function MentionLink({ target, fallback, inline }: { target: Target | null; fallback?: string; inline?: boolean }) {
   const catalog = useCatalog();
   const open = useOpenReference();
-  const target = mentionTarget(node.attrs.target);
+  const { isNative } = useEditorHost();
   const label = target ? mentionLabel(catalog.notes, catalog.files, target, catalog.bankItems) : undefined;
-  return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><button type="button" onMouseDown={event => event.preventDefault()} onClick={event => {
-    if (!target || !label) return;
+  if (!label && fallback && !catalog.loading) return <span>@{fallback}</span>;
+  const shown = label ?? fallback ?? (catalog.loading ? "Loading…" : "Reference unavailable");
+  const follow = (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) => {
+    if (isNative || !target || !label) return;
     const fullScreen = IS_MAC ? event.metaKey : event.ctrlKey;
     const moduleId = event.currentTarget.closest<HTMLElement>("[data-pdf-note]")?.dataset.pdfNote;
     const assigned = catalog.files.some(file => file.id === target.id && file.moduleId !== null);
     open(target, fullScreen || !assigned ? undefined : moduleId);
-  }} title={label ?? "Reference unavailable"}>@{label ?? (catalog.loading ? "Loading…" : "Reference unavailable")}</button></NodeViewWrapper>;
+  };
+  const props = {
+    "data-mention": isNative ? "" : undefined, "data-target": isNative ? JSON.stringify(target) : undefined,
+    onMouseDown: (event: React.MouseEvent) => event.preventDefault(), onClick: follow, title: shown,
+  };
+  if (inline) return <span {...props} role="button" tabIndex={label ? 0 : -1} aria-disabled={label ? undefined : true} onKeyDown={event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    follow(event);
+  }}>@{shown}</span>;
+  return <button type="button" {...props} disabled={!label}>@{shown}</button>;
+}
+function MentionChip({ node }: NodeViewProps) {
+  return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><MentionLink target={mentionTarget(node.attrs.target)} /></NodeViewWrapper>;
 }
 export const MentionView = Mention.extend({ addNodeView: () => ReactNodeViewRenderer(MentionChip) });
+
+function InlineMentionChip({ node }: NodeViewProps) {
+  return <NodeViewWrapper as="span" className="mention-chip" contentEditable={false}><MentionLink inline target={mentionTarget(node.attrs.target)} /></NodeViewWrapper>;
+}
+/** The message box's mentions, which wrap with the text. */
+export const InlineMentionView = Mention.extend({ addNodeView: () => ReactNodeViewRenderer(InlineMentionChip, { as: "span" }) });
 
 function insertMention(editor: Editor, range: Range, target: MentionTarget) {
   editor.chain().focus().insertContentAt(range, [
@@ -196,7 +217,8 @@ function insertMention(editor: Editor, range: Range, target: MentionTarget) {
   ]).run();
 }
 
-const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, InsertItem>>((props, ref) => {
+type MentionMenuProps = SuggestionProps<InsertItem, InsertItem> & { moduleId: string };
+const MentionMenu = forwardRef<InsertMenuHandle, MentionMenuProps>((props, ref) => {
   const catalog = useCatalog();
   const navigate = useNavigate();
   const menu = useRef<InsertMenuHandle>(null);
@@ -219,7 +241,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
   const pageCount = pdf ? (pdfDocument?.kind === "ready" ? pdfDocument.pdf.numPages : pdf.pageCount ?? 0) : 0;
   const model = useMemo(() => {
     // The module being edited comes first; the rest keep their order.
-    const notes = [...catalog.notes].sort((a, b) => Number(b.id === editingModule) - Number(a.id === editingModule));
+    const notes = [...catalog.notes].sort((a, b) => Number(b.id === props.moduleId) - Number(a.id === props.moduleId));
     const terms = props.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const query = terms.join(" ");
     const searching = terms.length > 0;
@@ -240,7 +262,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       candidates.push({ id: `whole:${pdf.id}`, title: wholeDocumentTitle, group: "",
         label: <span className="flex items-center gap-1.5 font-medium">
           <documentKinds.pdf.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          {wholeDocumentTitle}
+          <span className="truncate">{wholeDocumentTitle}</span>
         </span>,
         target: { kind: "file", id: pdf.id, nodeId: null, locator: null } });
       for (let page = 1; page <= pageCount && candidates.length < maxResults; page++) {
@@ -342,7 +364,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       initialIndex = Math.max(0, items.findIndex(item => item.id === returnTo.itemId));
     }
     return { items, enter, targets, initialIndex };
-  }, [catalog.notes, catalog.files, catalog.bankItems, pageCount, pdf, props.query, returnTo, scope]);
+  }, [catalog.notes, catalog.files, catalog.bankItems, pageCount, pdf, props.moduleId, props.query, returnTo, scope]);
   const targetFor = (item: InsertItem | undefined) => model.targets.get(item?.id ?? "");
   const pageFor = (item: InsertItem | undefined) => {
     const target = targetFor(item);
@@ -422,7 +444,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
         editorElement={IS_MAC ? editorElement : undefined}
         destinations={IS_MAC ? { fullscreen: open("fullscreen"), beside: besideModule ? open("beside") : undefined, files: open("files") } : undefined}
         pdfDocument={pdfDocument?.id === file.id ? pdfDocument : undefined} />
-        : target?.kind === "module" && <NoteMentionPreview id={target.id} editor={target.id === editingModule ? props.editor : undefined} />}
+        : target?.kind === "module" && <NoteMentionPreview id={target.id} editor={target.id === props.moduleId ? props.editor : undefined} />}
     </section>;
   };
   useImperativeHandle(ref, () => ({ onKeyDown: args => menu.current ? menu.current.onKeyDown(args) : onKey(args.event, undefined) }));
@@ -444,21 +466,19 @@ const MentionMenu = forwardRef<InsertMenuHandle, SuggestionProps<InsertItem, Ins
       } else props.command(item);
     }} />;
 });
-export const MentionSuggest = Extension.create({
+export const MentionSuggest = Extension.create<{ moduleId: string | (() => string) }>({
   name: "mention-suggest", priority: 201,
+  addOptions: () => ({ moduleId: "" }),
   addProseMirrorPlugins() {
-    let renderer: ReactRenderer<InsertMenuHandle, SuggestionProps<InsertItem, InsertItem>> | null = null;
+    const { moduleId } = this.options;
+    let renderer: ReactRenderer<InsertMenuHandle, MentionMenuProps> | null = null;
     // Suggestion always dismisses itself on Escape. Give the preview first refusal.
     const previewKeys = new Plugin({ props: {
       handleKeyDown: (_view, event) => event.key === "Escape" && (renderer?.ref?.onKeyDown({ event }) ?? false),
     } });
     return [previewKeys, Suggestion<InsertItem, InsertItem>({ editor: this.editor, pluginKey: mentionSuggestKey, char: "@", allowSpaces: true,
-      floatingUi: { middleware: [
-        shift({ padding: 8 }),
-        size({ padding: 8, apply({ availableHeight, elements }) {
-          elements.floating.style.setProperty("--suggestion-max-height", `${Math.max(96, availableHeight - 32)}px`);
-        } }),
-      ] },
+      // Reserve the outer menu and the PDF preview's own padding.
+      ...suggestionLayout(this.editor, 16),
       // MentionMenu filters the warm catalog. Skip Suggestion’s async items lifecycle.
       minQueryLength: Infinity,
       allow: ({ state, range }) => {
@@ -470,7 +490,7 @@ export const MentionSuggest = Extension.create({
       render: () => {
         let unmount: (() => void) | null = null;
         return {
-          onStart: props => { renderer = new ReactRenderer(MentionMenu, { props, editor: props.editor, className: "z-50" }); unmount = props.mount?.(renderer.element) ?? null; },
+          onStart: props => { renderer = new ReactRenderer(MentionMenu, { props: { ...props, moduleId: typeof moduleId === "function" ? moduleId() : moduleId }, editor: props.editor, className: "z-50" }); unmount = props.mount?.(renderer.element) ?? null; },
           onUpdate: props => renderer?.updateProps(props),
           onKeyDown: props => renderer?.ref?.onKeyDown(props) ?? false,
           onExit: () => { unmount?.(); renderer?.destroy(); renderer = null; unmount = null; },
@@ -511,7 +531,7 @@ export function MentionedIn({ target, onOpenChange }: { target: Target; onOpenCh
         <Popover.Popup
           data-backlink-popover=""
           finalFocus={() => !navigating.current}
-          className={`${surfaceClass} max-h-[min(24rem,60vh)] w-max min-w-48 max-w-[min(24rem,calc(100vw-1rem))] overflow-y-auto p-1 outline-none`}
+          className={`${surfaceClass} max-h-[min(24rem,60vh,var(--available-height))] w-max min-w-[min(12rem,var(--available-width))] max-w-[min(24rem,var(--available-width))] overflow-y-auto overscroll-contain p-1 outline-none`}
         >
           <Popover.Title className="truncate px-2 pt-1 pb-1.5 text-xs text-muted-foreground">Linked to {fullLabel ?? "this reference"}</Popover.Title>
           {sources.map((source, index) => <button
@@ -523,12 +543,19 @@ export function MentionedIn({ target, onOpenChange }: { target: Target; onOpenCh
               navigating.current = true;
               setOpen(false);
               onOpenChange?.(false);
+              setModulePage(source.moduleId, "notes");
               jump.setState(() => ({ moduleId: source.moduleId, kind: "mention", id: source.mentionId }));
               void navigate({ to: "/$moduleId", params: { moduleId: source.moduleId } });
             }}
           >
             <FileText className="text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">{source.moduleName}{source.heading && <span className="text-muted-foreground"> › {source.heading}</span>}</span>
+            <span className="flex min-w-0 flex-1 items-center gap-1">
+              <span className="truncate">{source.moduleName}</span>
+              {source.heading && <>
+                <span className="shrink-0 text-muted-foreground">›</span>
+                <span className="truncate text-muted-foreground">{source.heading}</span>
+              </>}
+            </span>
             <ArrowUpRight className="text-muted-foreground" />
           </button>)}
           {!sources.length && <p className="px-2 py-3 text-sm text-muted-foreground">No mentions</p>}

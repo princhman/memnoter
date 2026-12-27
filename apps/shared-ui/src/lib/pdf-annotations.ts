@@ -123,6 +123,37 @@ function validateId(id: string) {
   if (typeof id !== "string" || !uuid.test(id)) throw new TypeError("Invalid PDF annotation UUID");
 }
 
+function commentSplice(original: string, replacement: string) {
+  // Compare code points so Y.Text never splits an emoji's surrogate pair.
+  // Convert back to UTF-16 offsets, which is what Y.Text indexes use.
+  const before = Array.from(original);
+  const after = Array.from(replacement);
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  let end = before.length;
+  let nextEnd = after.length;
+  while (end > start && nextEnd > start && before[end - 1] === after[nextEnd - 1]) { end--; nextEnd--; }
+  const offset = before.slice(0, start).join("").length;
+  const removedLength = before.slice(start, end).join("").length;
+  const inserted = after.slice(start, nextEnd).join("");
+  return { offset, removedLength, inserted };
+}
+
+// A popover can outlive incoming sync updates. Rebase disjoint edits against
+// what was visible when typing started. Overlapping edits need a user choice.
+export function mergePdfComment(base: string, draft: string, current: string): string | null {
+  if (base === current || draft === current) return draft;
+  if (base === draft) return current;
+  const local = commentSplice(base, draft);
+  const remote = commentSplice(base, current);
+  if (local.offset === remote.offset && !local.removedLength && !remote.removedLength) return null;
+  let offset = local.offset;
+  if (remote.offset + remote.removedLength <= local.offset) {
+    offset += remote.inserted.length - remote.removedLength;
+  } else if (local.offset + local.removedLength > remote.offset) return null;
+  return current.slice(0, offset) + local.inserted + current.slice(offset + local.removedLength);
+}
+
 /** Replace the locally observed body with a minimal text splice. Disjoint
  * concurrent edits merge; overlapping edits follow Y.Text ordering and may
  * combine text. This is not a last-writer-wins whole-comment replacement.
@@ -131,7 +162,7 @@ function validateId(id: string) {
  * Empty text clears a highlight's optional comment; comments require a body.
  * Returns false for missing, deleted, or malformed entries.
  */
-export function updatePdfAnnotationComment(doc: Y.Doc, input: { id: string; body: string }): boolean {
+export function updatePdfAnnotationComment(doc: Y.Doc, input: { id: string; body: string; base?: string }): boolean {
   validateId(input.id);
   if (!isPlainText(input.body)) throw new TypeError("Invalid PDF annotation text");
   if (existingMap(doc, deletionsKey)?.has(input.id)) return false;
@@ -141,18 +172,11 @@ export function updatePdfAnnotationComment(doc: Y.Doc, input: { id: string; body
   if (annotation.kind === "comment" && !input.body.trim()) throw new TypeError("A PDF comment requires nonempty text");
   const body = entry.get("body");
   if (!(body instanceof Y.Text)) return false;
-  // Compare code points so Y.Text never splits an emoji's surrogate pair.
-  // Convert back to UTF-16 offsets, which is what Y.Text indexes use.
-  const before = Array.from(body.toString());
-  const after = Array.from(input.body);
-  let start = 0;
-  while (start < before.length && start < after.length && before[start] === after[start]) start++;
-  let end = before.length;
-  let nextEnd = after.length;
-  while (end > start && nextEnd > start && before[end - 1] === after[nextEnd - 1]) { end--; nextEnd--; }
-  const offset = before.slice(0, start).join("").length;
-  const removedLength = before.slice(start, end).join("").length;
-  const inserted = after.slice(start, nextEnd).join("");
+  const current = body.toString();
+  const merged = mergePdfComment(input.base ?? current, input.body, current);
+  if (merged === null) throw new Error("The comment changed elsewhere. Review the latest version before saving.");
+  if (annotation.kind === "comment" && !merged.trim()) throw new Error("A PDF comment requires nonempty text");
+  const { offset, removedLength, inserted } = commentSplice(current, merged);
   doc.transact(() => {
     if (removedLength) body.delete(offset, removedLength);
     if (inserted) body.insert(offset, inserted);

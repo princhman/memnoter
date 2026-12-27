@@ -1,18 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { call as invoke } from "../lib/backend.ts";
 import { useState } from "react";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Field, FieldError, FieldGroup } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Button } from "./ui/button";
+import { NameDialog } from "./name-dialog";
 import { modulesCache } from "@/lib/modules";
 
 const RenameModule = ({
@@ -26,69 +15,33 @@ const RenameModule = ({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) => {
-  const [name, setName] = useState(moduleName);
-  const [sumbitted, setSubmitted] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const name = draft ?? moduleName;
 
   const mutation = useMutation({
     mutationFn: async (name: string) => {
       await invoke("rename_module", { moduleId, name });
     },
-    onSuccess: () => {
-      modulesCache.rename(moduleId, name);
-      setSubmitted(false);
+    onSuccess: (_, savedName) => {
+      modulesCache.rename(moduleId, savedName);
+      setDraft(null);
       onOpenChange(false);
     },
   });
 
-  const trimmedName = name.trim();
-
-  const nameError =
-    sumbitted && !trimmedName ? "Module name is required" : undefined;
-
-  const sumbitError = mutation.isError ? mutation.error.message : undefined;
-
-  const error = nameError ?? sumbitError;
-
-  const handleSubmit = (event: React.SubmitEvent) => {
-    event.preventDefault();
-    setSubmitted(true);
-
-    if (!trimmedName) return;
-
-    mutation.mutate(trimmedName);
-  };
-
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <form onSubmit={handleSubmit}>
-          <DialogHeader>
-            <DialogTitle>Rename module</DialogTitle>
-          </DialogHeader>
-          <FieldGroup className="pb-2 pt-4">
-            <Field data-invalid={!!error}>
-              <Label htmlFor="name">Name</Label>
-              <Input
-                id="name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Mathematics"
-                aria-invalid={!!error}
-                aria-describedby={error ? "module-name-error" : undefined}
-                disabled={mutation.isPending}
-              />
-              <FieldError id="module-name-error">{error}</FieldError>
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline">Cancel</Button>} />
-            <Button type="submit" disabled={mutation.isPending}>
-              {mutation.isPending ? "Renaming..." : "Rename"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <NameDialog subject="module" open={open} renaming name={name} placeholder="Mathematics"
+      pending={mutation.isPending} error={mutation.error?.message}
+      onNameChange={value => {
+        if (mutation.isError) mutation.reset();
+        setDraft(value);
+      }}
+      onSave={() => mutation.mutate(name.trim())}
+      onClose={() => {
+        setDraft(null);
+        mutation.reset();
+        onOpenChange(false);
+      }} />
   );
 };
 

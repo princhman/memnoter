@@ -10,14 +10,40 @@ use std::{
 };
 use uuid::Uuid;
 
-const UNASSIGNED_PDFS: &str = "unassigned-pdfs/";
+// Keep the existing manifest owner prefix when a document moves or changes format.
+const UNASSIGNED_DOCUMENTS: &str = "unassigned-pdfs/";
 const MANIFEST: &str = ".memnoter-manifest.json";
 pub const FOLDER: &str = "Memnoter Backup";
 
 #[derive(Deserialize)]
 pub struct Snapshot {
     modules: BTreeMap<String, Module>,
-    unassigned_pdfs: Option<BTreeMap<String, String>>,
+    #[serde(alias = "unassigned_pdfs")]
+    unassigned_documents: Option<BTreeMap<String, StandaloneDocument>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StandaloneDocument {
+    Current {
+        name: String,
+        filename: String,
+        asset_id: String,
+    },
+    LegacyPdf(String),
+}
+
+impl StandaloneDocument {
+    fn export(&self, id: &str) -> (&str, String, String) {
+        match self {
+            Self::Current {
+                name,
+                filename,
+                asset_id,
+            } => (name, filename.clone(), asset_id.clone()),
+            Self::LegacyPdf(name) => (name, format!("{id}.pdf"), id.to_owned()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -35,8 +61,9 @@ enum Module {
         reason: String,
     },
     #[serde(skip)]
-    StandalonePdf {
+    Standalone {
         name: String,
+        filename: String,
         asset_id: String,
     },
 }
@@ -606,21 +633,27 @@ fn resolve_file(
 
     let mut replacement = None;
     if let Some(name) = path.strip_prefix("attachments/") {
-        let mut owners: BTreeSet<_> = snapshot
-            .modules
-            .iter()
-            .filter_map(|(id, module)| match module {
-                Module::Ready { attachments, .. } if attachments.contains_key(name) => {
-                    Some(id.clone())
+        let mut owners = BTreeSet::new();
+        let mut asset_ids = BTreeSet::new();
+        for (id, module) in &snapshot.modules {
+            if let Module::Ready { attachments, .. } = module {
+                if let Some(asset_id) = attachments.get(name) {
+                    owners.insert(id.clone());
+                    asset_ids.insert(asset_id.clone());
                 }
-                _ => None,
-            })
-            .collect();
-        if let Some((asset_id, "pdf")) = name.split_once('.') {
-            let owner = format!("{UNASSIGNED_PDFS}{asset_id}");
-            match &snapshot.unassigned_pdfs {
-                Some(pdfs) if pdfs.contains_key(asset_id) => {
-                    owners.insert(owner);
+            }
+        }
+        if let Some((id, _)) = name.split_once('.') {
+            let owner = format!("{UNASSIGNED_DOCUMENTS}{id}");
+            match &snapshot.unassigned_documents {
+                Some(documents) => {
+                    if let Some(document) = documents.get(id) {
+                        let (_, filename, asset_id) = document.export(id);
+                        if filename == name {
+                            owners.insert(owner);
+                            asset_ids.insert(asset_id);
+                        }
+                    }
                 }
                 None if old.modules.contains(&owner) => {
                     return Err(
@@ -633,14 +666,6 @@ fn resolve_file(
         if !owners.is_empty() {
             // The normal cleanup also uses prior owners to protect links in edited notes.
             owners.extend(old.modules.iter().cloned());
-            let asset_ids: BTreeSet<_> = snapshot
-                .modules
-                .values()
-                .filter_map(|module| match module {
-                    Module::Ready { attachments, .. } => attachments.get(name).cloned(),
-                    _ => None,
-                })
-                .collect();
             if asset_ids.len() != 1 {
                 return Err("Attachment owners disagree on the current asset".into());
             }
@@ -796,11 +821,16 @@ fn reconcile(
     let mut conflicts = BTreeSet::new();
     let mut warnings = Vec::new();
     let mut modules = snapshot.modules;
-    if let Some(pdfs) = snapshot.unassigned_pdfs {
-        modules.extend(pdfs.into_iter().map(|(asset_id, name)| {
+    if let Some(documents) = snapshot.unassigned_documents {
+        modules.extend(documents.into_iter().map(|(id, document)| {
+            let (name, filename, asset_id) = document.export(&id);
             (
-                format!("{UNASSIGNED_PDFS}{asset_id}"),
-                Module::StandalonePdf { name, asset_id },
+                format!("{UNASSIGNED_DOCUMENTS}{id}"),
+                Module::Standalone {
+                    name: name.to_owned(),
+                    filename,
+                    asset_id,
+                },
             )
         }));
     } else {
@@ -809,7 +839,7 @@ fn reconcile(
             if file
                 .modules
                 .iter()
-                .any(|id| id.starts_with(UNASSIGNED_PDFS))
+                .any(|id| id.starts_with(UNASSIGNED_DOCUMENTS))
             {
                 current.insert(path.clone(), file.clone());
             }
@@ -832,8 +862,12 @@ fn reconcile(
                     read_module_files(data_dir, filename, markdown, sections, attachments),
                 )
             }
-            Module::StandalonePdf { name, asset_id } => {
-                let attachments = BTreeMap::from([(format!("{asset_id}.pdf"), asset_id)]);
+            Module::Standalone {
+                name,
+                filename,
+                asset_id,
+            } => {
+                let attachments = BTreeMap::from([(filename, asset_id)]);
                 (name, None, attachment_exports(data_dir, attachments))
             }
             Module::Skipped { reason } => {
@@ -1100,13 +1134,17 @@ mod tests {
         fs::write(&absent, b"created meanwhile").unwrap();
         assert!(write_unless_changed_since(&absent, b"new export", Some(None)).is_err());
         assert_eq!(fs::read(&absent).unwrap(), b"created meanwhile");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no staged file is left behind");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            2,
+            "no staged file is left behind"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
     fn with_modules<const N: usize>(modules: [(&str, Module); N]) -> Snapshot {
         Snapshot {
-            unassigned_pdfs: None,
+            unassigned_documents: None,
             modules: modules
                 .into_iter()
                 .map(|(id, module)| (id.into(), module))
@@ -1542,7 +1580,10 @@ mod tests {
         let occupied = backup.root.join("Note/0002.md");
         fs::write(&occupied, "Second section").unwrap();
 
-        let warnings = backup.run(reset_layout_snapshot(Some(("First section", "Second section"))));
+        let warnings = backup.run(reset_layout_snapshot(Some((
+            "First section",
+            "Second section",
+        ))));
         assert!(backup.run(with_modules([])).is_empty());
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "Second section");
         assert_eq!(warnings.len(), 1);
@@ -1762,16 +1803,60 @@ mod tests {
         let bytes = b"%PDF-1.7";
         assets::write(&backup.source, id, bytes).unwrap();
         let mut snapshot = with_modules([]);
-        snapshot.unassigned_pdfs = Some(BTreeMap::from([(id.into(), "Loose.pdf".into())]));
+        snapshot.unassigned_documents = Some(BTreeMap::from([(
+            id.into(),
+            StandaloneDocument::LegacyPdf("Loose.pdf".into()),
+        )]));
         assert!(backup.run(snapshot).is_empty());
         let path = backup.root.join("attachments").join(format!("{id}.pdf"));
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(backup.run(with_modules([])).is_empty());
         assert_eq!(fs::read(&path).unwrap(), bytes);
         let mut deleted = with_modules([]);
-        deleted.unassigned_pdfs = Some(BTreeMap::new());
+        deleted.unassigned_documents = Some(BTreeMap::new());
         assert!(backup.run(deleted).is_empty());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn standalone_document_uses_current_revision_after_move_and_reset() {
+        let backup = Backup::new();
+        let id = "00000000-0000-0000-0000-000000000001";
+        let revision = "00000000-0000-0000-0000-000000000002";
+        assets::write(&backup.source, id, b"original").unwrap();
+        assets::write(&backup.source, revision, b"current").unwrap();
+        let filename = format!("{id}.pptx");
+        let old = with_modules([(
+            "module",
+            ready("Notes", "", BTreeMap::from([(filename.clone(), id.into())])),
+        )]);
+        assert!(backup.run(old).is_empty());
+        let snapshot = || {
+            serde_json::from_value::<Snapshot>(serde_json::json!({
+                "modules": {},
+                "unassigned_documents": {
+                    (id): { "name": "Slides", "filename": filename, "asset_id": revision }
+                },
+            }))
+            .unwrap()
+        };
+        assert!(backup.run(snapshot()).is_empty());
+        let path = format!("attachments/{filename}");
+        assert_eq!(fs::read(backup.root.join(&path)).unwrap(), b"current");
+        assert!(!backup.root.join(format!("attachments/{id}.pdf")).exists());
+        fs::write(backup.root.join(&path), b"external").unwrap();
+        let result = resolve(
+            &backup.source,
+            &backup.destination,
+            snapshot(),
+            vec![ReviewedFile {
+                path: path.clone(),
+                hash: content_hash(b"external"),
+            }],
+        )
+        .unwrap();
+        assert!(result[0].error.is_none());
+        assert_eq!(fs::read(backup.root.join(&path)).unwrap(), b"current");
     }
 
     #[test]
@@ -2029,8 +2114,14 @@ mod tests {
         assert_eq!(fs::read_to_string(&deleted).unwrap(), "User replacement");
         let edits = edited_files(&backup.source, &backup.destination).unwrap();
         assert_eq!(
-            edits.iter().map(|file| (file.path.as_str(), file.note_name.as_deref())).collect::<Vec<_>>(),
-            vec![("Delete.md", Some("Delete")), ("Original.md", Some("Original"))],
+            edits
+                .iter()
+                .map(|file| (file.path.as_str(), file.note_name.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Delete.md", Some("Delete")),
+                ("Original.md", Some("Original"))
+            ],
         );
         assert_eq!(
             fs::read_to_string(backup.root.join("Renamed.md")).unwrap(),
@@ -2044,11 +2135,20 @@ mod tests {
         let image_id = Uuid::new_v4().to_string();
         let image_name = format!("{image_id}.png");
         let snapshot = |markdown| {
-            with_modules([("owner", ready("Course", markdown, BTreeMap::from([
-                (image_name.clone(), image_id.clone()),
-            ])))])
+            with_modules([(
+                "owner",
+                ready(
+                    "Course",
+                    markdown,
+                    BTreeMap::from([(image_name.clone(), image_id.clone())]),
+                ),
+            )])
         };
-        fs::write(backup.source.join("files").join(&image_id), "original image").unwrap();
+        fs::write(
+            backup.source.join("files").join(&image_id),
+            "original image",
+        )
+        .unwrap();
         assert!(backup.run(snapshot("Original")).is_empty());
         fs::write(backup.root.join("Course.md"), "Outside edit").unwrap();
         let image_path = format!("attachments/{image_name}");
@@ -2169,7 +2269,10 @@ mod tests {
             .unwrap();
         }
         assert!(backup
-            .run(with_modules([("other", ready("Other", "No image", BTreeMap::new()))]))
+            .run(with_modules([(
+                "other",
+                ready("Other", "No image", BTreeMap::new())
+            )]))
             .is_empty());
         assert_eq!(fs::read_to_string(edited_path).unwrap(), edited);
         assert_eq!(

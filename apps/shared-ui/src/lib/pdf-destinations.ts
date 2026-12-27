@@ -1,7 +1,6 @@
 import type { NavigateFn } from "@tanstack/react-router";
 import { writeFilesPreview } from "./files-preview-state";
 import { openPdfPane, requestPdfPage, worksheetPdfRequest } from "./pdf-pane";
-import { IS_MAC } from "./platform";
 import { action, matchesShortcut } from "./shortcuts";
 import { setModulePage, type ModulePage } from "./store";
 
@@ -49,7 +48,7 @@ export async function openPdfDestination(navigate: NavigateFn, destination: PdfD
       worksheetPdfRequest.setState(() => ({ moduleId, attemptId: worksheetId, documentId: id }));
       return;
     }
-    if (IS_MAC) setModulePage(moduleId, besidePage);
+    setModulePage(moduleId, besidePage);
     if (page !== undefined) requestPdfPage(id, page, moduleId);
     openPdfPane(moduleId, id);
     await navigate({ to: "/$moduleId", params: { moduleId } });

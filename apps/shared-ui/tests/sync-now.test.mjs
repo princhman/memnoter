@@ -5,9 +5,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 register('./support/restore-loader.mjs', import.meta.url);
 globalThis.document = { addEventListener() {}, removeEventListener() {} };
-const { retrySync, disableSync, syncNow, syncStatusStore } = await import('../src/lib/sync/manager.ts');
+const { retrySync, enableSync, disableSync, syncNow, syncStatusStore } = await import('../src/lib/sync/manager.ts');
 const { CLOSE_POLICY, PING, PONG, SYNC_CONTRACT } = await import('../src/lib/sync/protocol.ts');
 
+const { codeSignIn, deleteSyncAccount } = await import('../src/lib/sync/account.ts');
 const status = () => syncStatusStore.state;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function until(predicate) {
@@ -19,7 +20,7 @@ async function until(predicate) {
 }
 
 async function desktopSync(t) {
-  globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
+  globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
   // The released server has no ownership capability endpoint.
   t.mock.method(globalThis, 'fetch', async (url) => {
     assert.equal(new URL(url).pathname, SYNC_CONTRACT.paths.capabilities);
@@ -69,7 +70,7 @@ async function desktopSync(t) {
   t.after(disableSync);
   await retrySync();
   await until(() => status().state === 'synced');
-  return { session, socket: sockets[0] };
+  return { session, socket: sockets[0], account, sockets };
 }
 
 for (const stall of ['hello', 'push']) {
@@ -214,4 +215,135 @@ test('a manual sync waits for an upload but not for a download already stuck in 
   await syncNow();
   await until(() => status().state === 'synced' && session.acks === 1);
   assert.deepEqual(session.uploads, []);
+});
+
+
+test('automatic sync and Settings Retry both wait for uploads and keep failures visible', async t => {
+  t.mock.method(console, 'error', () => {});
+  const { session } = await desktopSync(t);
+  session.uploads = ['image'];
+  const response = Promise.withResolvers();
+  let attempts = 0;
+  globalThis.fetch = async url => {
+    if (new URL(url).pathname === SYNC_CONTRACT.paths.capabilities) return new Response(null, { status: 404 });
+    attempts++;
+    return attempts === 1 ? response.promise : new Response('', { status: 500 });
+  };
+  await syncNow();
+  await until(() => attempts > 0);
+  response.resolve(new Response('', { status: 500 }));
+  await until(() => status().state === 'error');
+  const before = attempts;
+  await retrySync();
+  await until(() => attempts > before && status().state === 'error');
+  assert.match(status().error, /upload failed/i);
+  assert.deepEqual(session.uploads, ['image']);
+  globalThis.fetch = async url => new Response(null, {
+    status: new URL(url).pathname === SYNC_CONTRACT.paths.capabilities ? 404 : 200,
+  });
+  await retrySync();
+  await until(() => status().state === 'synced');
+  assert.deepEqual(session.uploads, []);
+});
+
+test('an oversized encrypted file stays local without repeated reads or a false success', async t => {
+  const { session } = await desktopSync(t);
+  session.uploads = ['large'];
+  let reads = 0;
+  const call = syncFixture.call;
+  syncFixture.call = async command => {
+    if (command === 'read_file') {
+      reads++;
+      return { bytes: { length: SYNC_CONTRACT.MAX_FILE_BYTES - 28 } };
+    }
+    return call(command);
+  };
+  await retrySync();
+  await until(() => status().state === 'error');
+  assert.match(status().error, /only on this device.*50 MiB/);
+  await syncNow();
+  await until(() => status().state === 'error');
+  assert.equal(reads, 1);
+  assert.deepEqual(session.uploads, ['large']);
+});
+
+test('a fenced vault started offline checks capabilities again when the network returns', async t => {
+  t.mock.method(console, 'error', () => {});
+  const { sockets } = await desktopSync(t);
+  const call = syncFixture.call;
+  const ownership = [];
+  syncFixture.call = async command => {
+    if (command === 'sync_status') return { ...await call(command), ownershipFence: 'f' };
+    if (command.startsWith('sync_') && command.includes('ownership')) { ownership.push(command); return; }
+    return call(command);
+  };
+  globalThis.fetch = async () => { throw new TypeError('offline'); };
+  await retrySync();
+  assert.equal(status().state, 'error');
+  assert.equal(sockets.length, 1);
+  globalThis.fetch = async () => Response.json({ fence: { id: 'f', head: 0 } });
+  window.dispatchEvent(new Event('online'));
+  await until(() => status().state === 'synced');
+  assert.equal(sockets.length, 2);
+  assert.deepEqual(ownership, ['sync_prepare_ownership', 'sync_ownership_ready']);
+});
+
+test('a credential removal failure stops sync and lets the user finish signing out', async t => {
+  const { sockets } = await desktopSync(t);
+  const call = syncFixture.call;
+  syncFixture.call = async command => {
+    if (command === 'sync_credentials_delete') throw new Error('Keyring unavailable');
+    return call(command);
+  };
+  await disableSync();
+  assert.equal(status().state, 'error');
+  assert.equal(status().signOutFailed, true);
+  assert.match(status().error, /Keyring unavailable/);
+  await syncNow();
+  assert.equal(sockets.length, 1);
+  syncFixture.call = call;
+  await disableSync();
+  assert.equal(status().account, null);
+  assert.equal(status().signOutFailed, false);
+});
+
+test('failed sign-in reconciliation surfaces on the account and can restart cleanly', async t => {
+  const { account } = await desktopSync(t);
+  await disableSync();
+  const call = syncFixture.call;
+  syncFixture.call = async command => {
+    if (command === 'sync_credentials_save' || command === 'sync_enable') return;
+    if (command === 'sync_reconcile') throw new Error('Reconciliation failed');
+    return call(command);
+  };
+  await assert.rejects(enableSync(account), /Reconciliation failed/);
+  assert.equal(status().account.userId, account.userId);
+  assert.equal(status().state, 'error');
+  assert.match(status().error, /Reconciliation failed/);
+  syncFixture.call = call;
+  await retrySync();
+  await until(() => status().state === 'synced');
+});
+
+test('key lookup retry reuses verified sign-in, account deletion requires a separate request', async t => {
+  const { paths } = SYNC_CONTRACT;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path === paths.authVerify) return Response.json({ email: 'me@example.com', token: 'verified', userId: 'id' });
+    assert.equal(init.headers.Authorization, 'Bearer verified');
+    if (calls.length === 2) throw new TypeError('offline');
+    if (path === paths.key) return Response.json({ key: { salt: 'salt', check: 'check' } });
+    assert.equal(init.method, 'DELETE');
+    return Response.json({ ok: true });
+  });
+  const server = 'https://mock.local';
+  const continueSignIn = codeSignIn(server, 'me@example.com');
+  await assert.rejects(continueSignIn('123456'), /offline/);
+  const session = await continueSignIn('123456');
+  assert.equal(session.isNew, false);
+  assert.deepEqual(calls, [paths.authVerify, paths.key, paths.key]);
+  await deleteSyncAccount(server, session.token);
+  assert.deepEqual(calls, [paths.authVerify, paths.key, paths.key, paths.account]);
 });

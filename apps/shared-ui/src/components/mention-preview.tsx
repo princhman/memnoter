@@ -133,7 +133,7 @@ export function PdfMentionPreview({ file, page, browsePages, pdfDocument, destin
   }, [destinations, editorElement]);
 
   return <div className="relative flex flex-col" style={{ height: `min(${PREVIEW_HEIGHT}px, var(--suggestion-max-height, ${PREVIEW_HEIGHT}px))` }}>
-    <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] place-items-center">
+    <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] place-items-center">
       {!file.available ? <PreviewStatus message="Downloading PDF…" />
         : pdfDocument?.kind === "error" ? <PreviewStatus message="Could not load PDF" />
         : <PdfPreviewPage key={page} id={file.id} pdf={pdfDocument?.pdf} number={page} browsePages={browsePages} />}
@@ -202,6 +202,6 @@ function PdfPreviewPage({ id, pdf, number, browsePages }: {
     {state === "error" && <PreviewStatus message="Could not preview page" />}
     {state === "loading" && <div role="status" className="h-full w-full rounded bg-muted"><span className="sr-only">Loading page…</span></div>}
     <canvas ref={canvas} role="img" aria-label={`PDF page ${number}`} hidden={state !== "ready"}
-      className="min-h-0 max-h-full max-w-full object-contain shadow-sm" />
+      className="min-h-0 min-w-0 max-h-full max-w-full object-contain shadow-sm" />
   </>;
 }

@@ -14,6 +14,7 @@ window.renderContrastControls = () => {
     ...['background', 'popover', 'sidebar'].map(surface => React.createElement('section', {
       key: surface, className: `bg-${surface} text-foreground`, 'data-audit': `controls ${surface}`,
     },
+      React.createElement(Button, { 'data-primary-action': true }, 'Create'),
       React.createElement(Button, { variant: 'outline' }, 'Cancel'),
       React.createElement(Input, { placeholder: 'Module name', 'data-audit-placeholder': `input placeholder ${surface}` }),
       ...[false, true].map(checked => React.createElement(Switch, {

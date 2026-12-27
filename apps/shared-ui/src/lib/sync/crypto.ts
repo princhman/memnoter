@@ -10,6 +10,7 @@ import { fromBase64, toBase64, SYNC_CONTRACT } from "./protocol.ts";
 
 const FORMAT = 1;
 const IV_BYTES = 12;
+export const ENCRYPTED_BLOB_OVERHEAD = 1 + IV_BYTES + 16;
 // OWASP's 2023+ recommendation for PBKDF2-HMAC-SHA256.
 const PBKDF2_ITERATIONS = 600_000;
 const CHECK_DOC = SYNC_CONTRACT.keyCheck.doc;
@@ -55,7 +56,7 @@ export async function encryptBlob(key: CryptoKey, doc: string, plain: Uint8Array
 }
 
 export async function decryptBlob(key: CryptoKey, doc: string, blob: Uint8Array): Promise<Uint8Array> {
-  if (blob.length < 1 + IV_BYTES + 16 || blob[0] !== FORMAT) throw new Error("Unknown encrypted format");
+  if (blob.length < ENCRYPTED_BLOB_OVERHEAD || blob[0] !== FORMAT) throw new Error("Unknown encrypted format");
   const plain = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: blob.subarray(1, 1 + IV_BYTES), additionalData: encoder.encode(doc) },
     key,

@@ -696,3 +696,57 @@ test('publication adopts the backend-owned rotated receipt for further edits', a
   assert.equal(writes[1].expectedContentId, 'published-1');
   assert.equal(durable, text);
 });
+
+test('retry after a failed closing serialization uses the detached snapshot, then allows reopening', async t => {
+  const { session, record, writes } = setup(t);
+  await session.refresh(record);
+  let live = 'final edit';
+  const serialize = async () => bytes(live);
+  session.attach(serialize);
+  session.change(serialize);
+  let attempts = 0;
+  const closing = session.detach(serialize, () => {
+    const snapshot = live;
+    return async () => {
+      if (++attempts === 1) throw new Error('temporary serialization failure');
+      return bytes(snapshot);
+    };
+  });
+  live = 'destroyed';
+  assert.equal(await closing, false);
+  assert.equal(session.attach(serialize), false);
+  assert.equal(await session.flush(true), true);
+  assert.equal(atob(writes[0].bytesBase64), 'final edit');
+  assert.equal(session.attach(serialize), true);
+});
+
+test('download follows the local conflict copy only for the download that triggered recovery', async t => {
+  const { session, record } = setup(t, (command, args, current) => {
+    if (command === 'save_document_content') throw new Error('STALE_DOCUMENT_CONTENT');
+    if (command === 'resolve_document_conflict') {
+      assert.equal(atob(args.bytesBase64), 'my edit');
+      return { ...current, id: 'copy', contentId: 'copy-base' };
+    }
+  });
+  await session.refresh(record);
+  session.attach(async () => bytes('my edit'));
+  session.change();
+  assert.equal(await session.flushForDownload(), 'copy');
+  assert.equal(new TextDecoder().decode(session.snapshot.bytes), 'remote');
+  assert.equal(await session.flushForDownload(), record.id);
+});
+
+test('hiding a failed load keeps the read error until a successful retry', async t => {
+  let offline = true;
+  const { session, record } = setup(t, command => {
+    if (offline && command === 'read_document_content') throw new Error('read failed');
+  });
+  await session.refresh(record);
+  await session.flush(true);
+  assert.equal(session.snapshot.error, 'read failed');
+  assert.equal(session.snapshot.pending, false);
+  offline = false;
+  await session.refresh(record);
+  assert.equal(session.snapshot.error, null);
+  assert.ok(session.snapshot.bytes);
+});

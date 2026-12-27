@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, Fragment, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
+import { UNTITLED_SECTION } from "@/lib/outline";
 import { surfaceClass } from "./ui/surface";
 import { pointInTriangle, type Point } from "@/lib/menu-aim";
 
@@ -19,6 +20,7 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
   focusAction?: (item: T) => { label: string; title: string; pressed: boolean; icon: ReactNode; run: () => void };
   blockRows?: (item: T, hovered: T, close: () => void) => ReactNode;
 }) {
+  const sectionLabel = (item: T) => label(item).trim() || UNTITLED_SECTION;
   const shallowLevels = useMemo(() => [...new Set(items.map(item => item.originalLevel))].sort((a, b) => a - b).slice(0, 2), [items]);
   const minLevel = shallowLevels[0];
   const roots = useMemo(() => items.filter(item => item.originalLevel === minLevel), [items, minLevel]);
@@ -51,12 +53,7 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
   const relatedIds = new Set([hovered?.id, ...descendants.map(item => item.id)]);
   const [pinned, setPinned] = useState(false);
   const navRef = useRef<HTMLElement>(null);
-  const [focusRequest, setFocusRequest] = useState(0);
-  useLayoutEffect(() => {
-    if (focusRequest && popupRef.current) {
-      popupRef.current.querySelector<HTMLButtonElement>(".toc-item")?.focus();
-    }
-  }, [focusRequest]);
+  const focusRequest = useRef(false);
   const popupRef = useRef<HTMLDivElement>(null);
   const dashRefs = useRef(new Map<string, HTMLButtonElement>());
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -134,22 +131,36 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
       if (!popup || !nav || !dash) return;
       const bounds = nav.getBoundingClientRect();
       const anchor = dash.getBoundingClientRect();
-      const contentTop = scrollContainer()?.getBoundingClientRect().top ?? 0;
+      const content = scrollContainer()?.getBoundingClientRect();
+      const contentTop = content?.top ?? 0;
+      const contentBottom = Math.min(window.innerHeight, content?.bottom ?? window.innerHeight);
       const minTop = Math.max(VIEWPORT_MARGIN, contentTop + VIEWPORT_MARGIN);
-      popup.style.maxHeight = `${Math.max(0, window.innerHeight - minTop - VIEWPORT_MARGIN)}px`;
+      popup.style.maxHeight = `${Math.max(0, contentBottom - minTop - VIEWPORT_MARGIN)}px`;
       popup.style.top = `${Math.max(minTop, Math.min(anchor.top + anchor.height / 2 - popup.offsetHeight / 2,
-        window.innerHeight - VIEWPORT_MARGIN - popup.offsetHeight)) - bounds.top}px`;
+        contentBottom - VIEWPORT_MARGIN - popup.offsetHeight)) - bounds.top}px`;
     };
     position();
     const observer = new ResizeObserver(position);
     if (navRef.current) observer.observe(navRef.current);
     if (popupRef.current) observer.observe(popupRef.current);
+    const pane = scrollContainer();
+    if (pane) observer.observe(pane);
     window.addEventListener("resize", position);
     return () => { observer.disconnect(); window.removeEventListener("resize", position); };
   }, [hoveredId, items, selectionRootId, scrollContainer]);
 
   useLayoutEffect(() => {
+    if (popupRef.current) popupRef.current.scrollTop = 0;
+  }, [hoveredId]);
+
+  useLayoutEffect(() => {
     const popup = popupRef.current;
+    if (popup && focusRequest.current) {
+      focusRequest.current = false;
+      popup.querySelector<HTMLButtonElement>(".toc-item")?.focus();
+      return;
+    }
+    if (popup?.contains(document.activeElement)) return;
     const active = popup?.querySelector<HTMLElement>('[data-active="true"]');
     if (!popup || !active) return;
     const bounds = popup.getBoundingClientRect();
@@ -162,11 +173,13 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
     const action = focusAction?.(item);
     return <div key={item.id} className="toc-row" data-active={item.id === activeId}>
       <button type="button" className="toc-item"
-        aria-label={label(item)} aria-current={item.id === activeId ? "location" : undefined}
+        aria-label={sectionLabel(item)} aria-current={item.id === activeId ? "location" : undefined}
         style={{ paddingLeft: `${0.625 + Math.max(0, item.originalLevel - hovered!.originalLevel) * 0.625}rem` }}
         onMouseDown={event => event.preventDefault()}
         onClick={() => { onNavigate(item); closePopup(); }}>
-        <span className="toc-item-title">{title(item)}</span>
+        <span className="toc-item-title" onPointerEnter={({ currentTarget }) => {
+          currentTarget.title = currentTarget.scrollWidth > currentTarget.clientWidth ? sectionLabel(item) : "";
+        }}>{item.textContent.trim() ? title(item) : UNTITLED_SECTION}</span>
         {isFolded(item) && <ChevronRight aria-label="Folded" />}
       </button>
       {action && <div className="toc-row-actions">
@@ -196,7 +209,7 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
       }
     }}>
     {hovered && <div ref={popupRef} id={popupId} className={`toc-popup ${surfaceClass}`} role="region"
-      aria-label={`Contents of ${label(hovered)}`}
+      aria-label={`Contents of ${sectionLabel(hovered)}`}
       onWheel={event => event.stopPropagation()}
       onKeyDown={event => {
         const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".toc-item")];
@@ -219,7 +232,8 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
       {railItems.map((item, index) => <button key={item.id} type="button" className="toc-dash"
         ref={node => { if (node) dashRefs.current.set(item.id, node); else dashRefs.current.delete(item.id); }}
         data-heading-id={item.id} data-active={item.id === activeId} data-folded={isFolded(item)} data-related={relatedIds.has(item.id)}
-        aria-label={label(item)} aria-expanded={hoveredId === item.id}
+        aria-label={sectionLabel(item)} aria-expanded={hoveredId === item.id}
+        aria-current={item.id === activeId ? "location" : undefined}
         aria-controls={hoveredId === item.id ? popupId : undefined}
         onMouseDown={event => event.preventDefault()}
         onPointerDown={event => { pressType.current = event.pointerType; }}
@@ -231,16 +245,20 @@ export function TableOfContentsView<T extends TocHeading>({ items, selectionRoot
               : Math.max(0, Math.min(railItems.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
             dashRefs.current.get(railItems[target].id)?.focus();
           } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-            event.preventDefault(); setFocusRequest(request => request + 1); openPopup(item.id);
+            event.preventDefault();
+            const first = hoveredId === item.id ? popupRef.current?.querySelector<HTMLButtonElement>(".toc-item") : null;
+            if (first) first.focus();
+            else focusRequest.current = true;
+            openPopup(item.id);
           }
         }}
-        onClick={() => {
-          const touch = pressType.current === "touch";
+        onClick={event => {
+          const touch = event.detail > 0 && pressType.current === "touch";
           pressType.current = "";
           if (touch && (!pinned || hoveredId !== item.id)) { openPopup(item.id); setPinned(true); return; }
           onNavigate(item); closePopup();
         }}>
-        <span style={{ width: DASH_WIDTHS[Math.min(item.originalLevel - minLevel, DASH_WIDTHS.length - 1)] }} />
+        <span style={{ "--toc-dash-width": `${DASH_WIDTHS[Math.min(item.originalLevel - minLevel, DASH_WIDTHS.length - 1)]}px` } as CSSProperties} />
       </button>)}
     </div>
   </nav>;

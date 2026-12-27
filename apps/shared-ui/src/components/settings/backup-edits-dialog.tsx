@@ -153,15 +153,15 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
 
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
-      <DialogContent className="sm:max-w-xl" showCloseButton={!busy} finalFocus={() => appliedEditor.current ?? true}>
-        <DialogHeader className="pr-8">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-xl" showCloseButton={!busy} finalFocus={() => appliedEditor.current ?? true}>
+        <DialogHeader>
           <DialogTitle>Backup edits</DialogTitle>
-          <DialogDescription>
-            {remaining.length ? "Apply safe edits to Memnoter or reset the backup file to match your notes." : "No edits found in the backup."}
+          <DialogDescription aria-live="polite">
+            {busy ? "Updating backup…" : remaining.length ? "Apply safe edits to Memnoter or reset the backup file to match your notes." : "No edits found in the backup."}
           </DialogDescription>
         </DialogHeader>
         {remaining.length > 0 && (
-          <ul aria-label="Edited files" className="flex max-h-[min(60vh,36rem)] min-h-0 flex-col gap-3 overflow-y-auto">
+          <ul aria-label="Edited files" className="flex max-h-[min(60vh,36rem)] min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain">
             {remaining.map(file => {
               const alreadyApplied = applied.includes(file.path);
               const applicable = file.kind === "note" && !alreadyApplied ? applicableCount(file) : 0;
@@ -171,19 +171,21 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
                   candidate.kind === "note" && candidate.moduleId === file.moduleId &&
                   candidate.input.section?.revision === section.revision && !applied.includes(candidate.path) && applicableCount(candidate) > 0)
                 : [file];
+              const discardsEdits = batch[0] === file && batch.some(note => applicableCount(note) < note.hunks.length);
               const status = alreadyApplied ? "Note edits applied. The backup still needs updating."
                 : file.kind === "read-only" ? file.reason
                 : !file.hunks.length ? "The Markdown content already matches the note."
                 : !applicable ? "These edits cannot be safely applied."
+                : discardsEdits && batch.length > 1 ? "Apply all replaces these backup files. Edits that cannot be safely applied will be discarded."
                 : applicable < file.hunks.length ? "Apply saves safe edits and replaces the backup file. Other edits in this file will be discarded." : null;
               return (
-                <li key={file.path} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <li key={file.path} className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <div className="min-w-0 flex-1 basis-48">
-                    {file.title !== file.path && <div className="break-words font-medium">{file.title}</div>}
-                    <div className="wrap-anywhere text-sm">{file.path}</div>
-                    {status && <p className="text-xs text-muted-foreground">{status}</p>}
+                    {file.title !== file.path && <div className="wrap-anywhere font-medium">{file.title}</div>}
+                    <div className={file.title === file.path ? "wrap-anywhere font-medium" : "wrap-anywhere text-xs text-muted-foreground"}>{file.path}</div>
+                    {status && confirming !== file.path && <p className={discardsEdits ? "mt-1 text-sm text-destructive" : "mt-1 text-sm text-muted-foreground"}>{status}</p>}
                   </div>
-                  <div className="flex gap-1">
+                  <div className={confirming === file.path ? "hidden" : "flex min-w-0 flex-wrap gap-1"}>
                     {alreadyApplied ? (
                       <Button size="sm" variant="outline" disabled={busy || confirming !== null}
                         onClick={() => void updateBackup([file], true)}>Retry backup update</Button>
@@ -203,7 +205,7 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
                   </div>
                   {confirming === file.path && (
                     <div className="flex w-full flex-wrap items-center justify-end gap-2 pt-1">
-                      <p className="min-w-48 flex-1 text-xs text-muted-foreground">
+                      <p role="alert" className="min-w-0 flex-1 basis-48 text-sm">
                         Discard edits to this file? Memnoter will replace it or remove it if it no longer belongs in the backup.
                       </p>
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>Cancel</Button>
@@ -216,7 +218,7 @@ function Review({ folder, files }: { folder: string; files: BackupReviewFile[] }
             })}
           </ul>
         )}
-        {error && <p role="alert" className="whitespace-pre-line text-sm text-destructive">{error}</p>}
+        {error && <p role="alert" className="max-h-[25dvh] overflow-y-auto overscroll-contain whitespace-pre-line text-sm text-destructive">{error}</p>}
       </DialogContent>
     </Dialog>
   );

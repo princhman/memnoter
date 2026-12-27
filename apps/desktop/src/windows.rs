@@ -17,7 +17,7 @@ struct Exit {
     waiting: Vec<String>,
 }
 
-fn request(app: &AppHandle, label: &str, event: &str) -> tauri::Result<()> {
+pub(crate) fn request(app: &AppHandle, label: &str, event: &str) -> tauri::Result<()> {
     app.emit_to(EventTarget::webview_window(label), event, ())
 }
 
@@ -176,6 +176,15 @@ pub fn confirm_window_close(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether closing this window ends the app: see `confirm_window_close`.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn closes_app(window: &tauri::Window) -> bool {
+    let app = window.app_handle();
+    let others = app.webview_windows().keys().any(|label| label.starts_with("note-") && label != window.label());
+    let main_hidden = || app.get_webview_window("main").is_none_or(|main| !main.is_visible().unwrap_or(true));
+    !others && (window.label() == "main" || main_hidden())
+}
+
 pub fn close_requested(window: &tauri::Window) {
     if window.label() == "main"
         && !window
@@ -206,6 +215,21 @@ pub fn announce(
     if command == "delete_file_folder_contents" && !result.is_null() {
         return;
     }
+    let emit = |event: (&str, serde_json::Value)| {
+        if let Err(error) = app.emit_filter(event.0, event.1, |target| match target {
+            EventTarget::WebviewWindow { label }
+            | EventTarget::Window { label }
+            | EventTarget::Webview { label } => label != sender,
+            _ => false,
+        }) {
+            eprintln!("Unable to announce {command} from {sender}: {error}");
+        }
+    };
+    if matches!(command, "import_module" | "import_anki_module") {
+        emit(("desktop-library-changed", serde_json::Value::Null));
+        emit(("desktop-cards-changed", serde_json::Value::Null));
+        return;
+    }
     let event = match command {
         "add_update" => (
             "note-update-saved",
@@ -217,18 +241,27 @@ pub fn announce(
             serde_json::json!({ "moduleId": module, "file": result }),
         ),
         "delete_module" => ("desktop-module-deleted", module.clone()),
-        "create_module"
-        | "import_module"
-        | "rename_module"
-        | "save_sidebar_items"
-        | "set_module_numbering" => ("desktop-library-changed", serde_json::Value::Null),
-        "index_note" => ("desktop-search-changed", serde_json::Value::Null),
-        "review_card" | "undo_review" | "sync_cards" => {
-            ("desktop-cards-changed", serde_json::Value::Null)
+        "create_module" | "rename_module" | "save_sidebar_items" | "set_module_numbering" => {
+            ("desktop-library-changed", serde_json::Value::Null)
         }
+        "index_note" => ("desktop-search-changed", serde_json::Value::Null),
+        "review_card"
+        | "undo_review"
+        | "sync_cards"
+        | "set_card_state"
+        | "undo_card_state"
+        | "set_card_browser_state"
+        | "undo_card_browser_state"
+        | "copy_card_tags"
+        | "set_study_options"
+        | "apply_anki_study_defaults"
+        | "undo_anki_study_defaults"
+        | "extend_new_cards" => ("desktop-cards-changed", serde_json::Value::Null),
         "question_bank_edit"
         | "worksheet_attempt_create"
         | "worksheet_attempt_finish"
+        | "worksheet_attempt_delete"
+        | "worksheet_mark"
         | "worksheet_answer_document_save"
         | "worksheet_answer_save"
         | "worksheet_canvas_save" => ("desktop-worksheet-changed", module.clone()),
@@ -248,16 +281,10 @@ pub fn announce(
             ("desktop-documents-changed", serde_json::Value::Null)
         }
         "save_annotation_update" => ("desktop-annotations-changed", args["documentId"].clone()),
+        "save_todo" => ("desktop-todos-changed", serde_json::Value::Null),
         _ => return,
     };
-    if let Err(error) = app.emit_filter(event.0, event.1, |target| match target {
-        EventTarget::WebviewWindow { label }
-        | EventTarget::Window { label }
-        | EventTarget::Webview { label } => label != sender,
-        _ => false,
-    }) {
-        eprintln!("Unable to announce {command} from {sender}: {error}");
-    }
+    emit(event);
 }
 
 #[tauri::command]

@@ -13,6 +13,7 @@ test('region pointer lifecycle and ready PDF canvas crops', async () => {
     await server.listen(); browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ deviceScaleFactor: 2, viewport: { width: 1000, height: 1000 } });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => localStorage.setItem('pdf-view:selection-pdf', JSON.stringify({ zoom: 1.25 })));
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async command => { if (command === 'get_content') return { state: [], updates: [], files: [] }; if (command === 'document_path') return '/selection.pdf'; throw new Error(command); } } });`);
     await page.route('**/selection.pdf', route => route.fulfill({ contentType: 'application/pdf', body: pdfBytes() }));
     await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-region-selection.html`);
@@ -108,7 +109,10 @@ test('region pointer lifecycle and ready PDF canvas crops', async () => {
     await page.waitForFunction(() => document.querySelector('#crop').textContent !== 'null');
     await assertStablePage();
     const crop = JSON.parse(await page.locator('#crop').textContent());
-    assert.deepEqual({ width: crop.width, height: crop.height, pixel: crop.pixel }, { width: 400, height: 400, pixel: [0, 255, 0, 255] });
+    // The 1000px reader fits a 500px page between two half-page margins.
+    // A half-page crop at 2x device scale therefore contains 500px per side.
+    assert.equal(contentBounds.width, 500);
+    assert.deepEqual({ width: crop.width, height: crop.height, pixel: crop.pixel }, { width: 500, height: 500, pixel: [0, 255, 0, 255] });
     assert.deepEqual(crop.source, { documentId: 'selection-pdf', name: 'Selection.pdf', page: 1, region: { x: .25, y: .25, width: .5, height: .5 } });
     const marker = viewer.locator('.pdf-page > .pointer-events-none > div');
     await marker.first().waitFor();

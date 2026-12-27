@@ -1,3 +1,7 @@
+import { AudioControl } from "./audio-control";
+import { NoteRecording } from "./recording-block";
+import { hasWebShell } from "@/lib/web-shell";
+import { audioLabel, backMediaAlt, isBackMedia, mediaAlt, recordingId } from "@/lib/card-audio";
 import { MENU_PANEL_OVERLAP } from "./ui/surface";
 import { TAP_DURATION_MS, TAP_MOVEMENT_PX, DOUBLE_TAP_MS, DOUBLE_TAP_DISTANCE_PX } from "@/lib/pointer-gestures";
 import { useEditorHost } from "@/lib/editor-host-context";
@@ -7,19 +11,21 @@ import { ReactNodeViewRenderer } from "@tiptap/react";
 import { SavedImage as ImageSchema, InlineImage as InlineImageSchema } from "@/lib/editor-schema/images";
 import { occlusionCardId } from "@/lib/card-id";
 import { ImageActionsMenu, ImagePreviewDialog } from "@/components/image-actions-menu";
-import { imageOperation, isWriteAdmitted, type WritePermit } from "@/lib/write-lifecycle";
+import { isStaticRaster } from "@/lib/image-correction";
+import { writeOperation, isWriteAdmitted, type WritePermit } from "@/lib/write-lifecycle";
 import { OcclusionEditor } from "@/components/occlusion-editor";
 import { maskCards, validMasks } from "@/lib/occlusion";
-import { cardInfo, cardSchedulesOf } from "@/lib/flashcards";
+import { claimOcclusion } from "@/lib/occlusion-request";
+import { cardInfo, cardSchedulesOf, hasDueCard } from "@/lib/flashcards";
 import { CropDialog, type Crop as ImageCrop } from "./image-crop-dialog";
 import { copyImageAttrs } from "@/lib/editor-schema/images";
 import { figureNumbers } from "@/lib/figure-numbering";
 import { headingNumberingKey } from "@/lib/heading-numbering";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { NodeViewWrapper, useEditorState, type NodeViewProps } from "@tiptap/react";
-import { ResizableNodeView } from "@tiptap/core";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { NodeSelection } from "@tiptap/pm/state";
-import { call as invoke, fileUrl as convertFileSrc, isTauri, isWebHost, postNativeEvent } from "../lib/backend.ts";
+import { call as invoke, fileUrl as convertFileSrc, isNativeHost, isTauri, isWebHost, postNativeEvent } from "../lib/backend.ts";
 import { AlignLeft, AlignCenter, AlignRight, BetweenHorizontalStart, Captions, Subtitles, Scan, Scaling, Contrast, Crop, Maximize2, LoaderCircle, Pencil, TextCursorInput, Trash2, WrapText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
@@ -32,11 +38,13 @@ import { FILE_DOWNLOAD_MESSAGE, isFileNotDownloaded, requestSyncedFile, syncedFi
 import { isLocallyPublishedPreview } from "@/editor-host/drawings";
 import { drawingReference } from "@/lib/drawing";
 import { IS_MAC } from "@/lib/platform";
-import { ImageControlsLayer } from "./image-controls-layer";
+import { ImageControlsLayer, ImageDescriptionPanel, ImageResizeHandles } from "./image-controls-layer";
 import "./saved-image.css";
 
 type FilesContextValue = {
   flashcards?: boolean;
+  embedImage?: (file: Blob) => Promise<string>;
+  resolveImageSrc?: (src: string) => string | null;
   worksheet?: boolean;
   editDrawing?: (imageId: string, sourceId: string | null) => void;
   /** Drawing whose newer strokes are only in a local draft; shown with an "Unsaved" badge. */
@@ -94,7 +102,7 @@ export function SavedImageView(props: NodeViewProps) {
       updateAttributes({ caption: value || null });
     }
   };
-  const { files, saveImage, readImage, moduleId, editDrawing, unsavedDrawingId, flashcards = true, worksheet = false } = useContext(FilesContext);
+  const { files, saveImage, readImage, moduleId, editDrawing, unsavedDrawingId, flashcards = true, worksheet = false, resolveImageSrc, embedImage } = useContext(FilesContext);
   const drawing = drawingReference(node.attrs.drawing);
   const macDrawing = !!drawing && IS_MAC && isTauri();
   const drawingAdapts = !!drawing && (environment.isNative || macDrawing);
@@ -117,7 +125,7 @@ export function SavedImageView(props: NodeViewProps) {
   }, [file, previewId, syncedFiles]);
   const resolvedPreview = resolved?.id === previewId ? resolved : undefined;
   const waitingForDownload = !file && resolvedPreview?.path === null;
-  const currentSrc = file ? convertFileSrc(file.path) : resolvedPreview?.path ? convertFileSrc(resolvedPreview.path) : (waitingForDownload || drawing?.previewId ? null : node.attrs.src);
+  const currentSrc = file ? convertFileSrc(file.path) : resolvedPreview?.path ? convertFileSrc(resolvedPreview.path) : (waitingForDownload || drawing?.previewId ? null : resolveImageSrc && node.attrs.src ? resolveImageSrc(node.attrs.src) : node.attrs.src);
   const imageId = typeof node.attrs.imageId === "string" ? node.attrs.imageId : null;
   const drawingPreviewId = drawing?.previewId;
   const pictureKey = imageId && JSON.stringify([moduleId, imageId]);
@@ -242,10 +250,13 @@ export function SavedImageView(props: NodeViewProps) {
       answer: members.length > 1 ? `Card ${index + 1} (${members.length} masks)` : `Card ${index + 1}`,
       schedule: schedules.byId.get(occlusionCardId(imageId, owner.id)),
     }));
-    const due = entries.some(({ schedule }) => schedule && schedule.dueAt <= schedules.now);
-    element.replaceChildren(cardInfo(entries, due, schedules.now,
-      canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null));
+    element.replaceChildren(cardInfo(entries, hasDueCard(entries, schedules.now), schedules.now,
+      canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null, schedules.edit));
   }, [schedules, node.attrs.imageId, node.attrs.fileId, node.attrs.masks, isInline, canEditMasks, flashcards]);
+
+  useEffect(() => {
+    if (canEditMasks && typeof node.attrs.imageId === "string" && claimOcclusion(editor, node.attrs.imageId)) setOcclusionOpen(true);
+  }, [canEditMasks, node.attrs.imageId, editor]);
 
   const hasSrc = !!src;
   // Preview revisions must not detach editor DOM while a text caret is active.
@@ -260,41 +271,21 @@ export function SavedImageView(props: NodeViewProps) {
     img.draggable = false;
     img.loading = "lazy";
     img.decoding = "async";
-    const view = new ResizableNodeView({
-      element: img,
-      editor,
-      node: latest.current.node,
-      getPos: () => latest.current.getPos(),
-      onUpdate: () => true,
-      onResize: (width) => {
-        img.style.width = `${width}px`;
-        img.style.height = "auto";
-      },
-      onCommit: (width, height) => {
-        if (editor.isDestroyed || latest.current.getPos() === undefined) return;
-        latest.current.updateAttributes({ width: Math.round(width), height: Math.round(height) });
-      },
-      options: {
-        directions: ["bottom-left", "bottom-right", "top-left", "top-right"],
-        min: { width: 48, height: 48 },
-        max: {
-          // Read at drag time: the sidebar/window can change the available width
-          // after this node view mounts (including initially hidden sections).
-          get width() {
-            return getAvailableWidth() || undefined;
-          },
-        },
-        preserveAspectRatio: true,
-      },
-    });
-    // Keep proportions when a saved image is wider than the current editor.
-    img.style.height = "auto";
-    host.current.appendChild(view.dom);
-    setControlsAnchor(img.parentElement);
+    const container = document.createElement("div");
+    container.dataset.resizeContainer = "";
+    container.dataset.node = latest.current.node.type.name;
+    container.style.display = latest.current.node.isInline ? "inline-flex" : "flex";
+    const wrapper = document.createElement("div");
+    wrapper.dataset.resizeWrapper = "";
+    wrapper.style.position = "relative";
+    wrapper.append(img);
+    container.append(wrapper);
+    host.current.append(container);
+    setControlsAnchor(wrapper);
     return () => {
       img.onload = null;
       img.onerror = null;
-      view.destroy();
+      container.remove();
       image.current = null;
       // It may have been showing a cached copy that can now be evicted.
       scheduleTrim();
@@ -324,13 +315,17 @@ export function SavedImageView(props: NodeViewProps) {
       setDisplayedImage({ source: src, url: img.style.opacity === "0" ? "" : img.src });
     }
     img.onerror = () => setFailedSource(src);
-    img.onload = () => {
+    const loaded = () => {
       setFailedSource(null);
       const showsCurrent = currentSrc && (img.src === new URL(currentSrc, location.href).href || img.src === cachedAdaptedUrl(drawingPreviewId ?? currentSrc, dark));
       if (showsCurrent && img.style.opacity !== "0") {
         rememberPicture(currentSrc, img.naturalWidth, img.naturalHeight);
       }
     };
+    img.onload = loaded;
+    // A new drawing revision can reuse the currently displayed image URL.
+    // An already decoded image won't emit another load event for that revision.
+    if (img.complete && img.naturalWidth) loaded();
     return () => { img.onload = null; img.onerror = null; };
   }, [src, currentSrc, drawingPreviewId, dark, adaptive, macDrawing]);
 
@@ -345,7 +340,7 @@ export function SavedImageView(props: NodeViewProps) {
 
   useLayoutEffect(() => {
     if (!image.current) return;
-    image.current.alt = node.attrs.alt ?? "";
+    image.current.alt = mediaAlt(node.attrs.alt ?? "");
     image.current.title = node.attrs.title ?? "";
     const previewWidth = width || (macDrawing && picture?.naturalWidth);
     const previewHeight = height || (macDrawing && picture?.naturalHeight);
@@ -413,11 +408,21 @@ export function SavedImageView(props: NodeViewProps) {
     };
   }, [currentSrc, adaptive, dark, previewId, readImage, macDrawing]);
 
+  const commitResize = (width: number | null, height: number | null) => {
+    if (!isWriteAdmitted() || editor.isDestroyed || !editor.isEditable) return;
+    const position = latest.current.getPos();
+    if (position === undefined || editor.state.doc.nodeAt(position) !== node) return;
+    const history = yUndoPluginKey.getState(editor.state)?.undoManager;
+    history?.stopCapturing();
+    latest.current.updateAttributes({ width, height });
+    history?.stopCapturing();
+  };
+
   const resizeTo = (fraction: number) => {
     const img = image.current;
     if (!img?.naturalWidth || !host.current) return;
     const width = Math.round(getAvailableWidth() * fraction);
-    updateAttributes({ width, height: Math.round(width * img.naturalHeight / img.naturalWidth) });
+    if (width > 0) commitResize(width, Math.max(1, Math.round(width * img.naturalHeight / img.naturalWidth)));
   };
 
   const selectImage = () => {
@@ -499,12 +504,20 @@ export function SavedImageView(props: NodeViewProps) {
     editor.view.dispatch(tr);
   };
 
-  const applyCrop = (crop: ImageCrop) => imageOperation(async permit => {
+  // Until the final attribute update the note is unchanged. Keep failures
+  // retryable in this dialog, without queuing a second, stale crop on exit.
+  const applyCrop = (crop: ImageCrop, allowStill: boolean) => writeOperation(async permit => {
     if (!isWriteAdmitted(permit) || editor.isDestroyed) throw new Error("Image writes are suspended");
     const fileId = node.attrs.fileId as string | null;
-    if (!fileId) throw new Error("This image cannot be read for cropping");
-    const original = await readImage(fileId);
+    if (!fileId && !(embedImage && src)) throw new Error("This image cannot be read for cropping");
+    const original = embedImage && src
+      ? await fetch(src).then(response => {
+        if (!response.ok) throw new Error("Could not read the image for cropping");
+        return response.blob();
+      })
+      : await readImage(fileId!);
     if (!isWriteAdmitted(permit) || editor.isDestroyed) throw new Error("Image writes are suspended");
+    if (!allowStill && !await isStaticRaster(original)) return "confirm-still" as const;
     const sourceUrl = URL.createObjectURL(original);
     try {
       const source = document.createElement("img");
@@ -521,11 +534,14 @@ export function SavedImageView(props: NodeViewProps) {
       if (!context) throw new Error("Could not prepare the cropped image");
       context.drawImage(source, Math.round(crop.x * source.naturalWidth), Math.round(crop.y * source.naturalHeight), canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error("Could not create the cropped image")), "image/png"));
-      const saved = await saveImage(new File([blob], `${node.attrs.alt || "image"}-cropped.png`, { type: "image/png" }), permit);
+      const cropped = embedImage ? { src: await embedImage(blob), fileId: null } : {
+        src: null,
+        fileId: (await saveImage(new File([blob], `${node.attrs.alt || "image"}-cropped.png`, { type: "image/png" }), permit)).id,
+      };
       if (!isWriteAdmitted(permit) || editor.isDestroyed) throw new Error("Image writes are suspended");
       const position = latest.current.getPos();
       if (!mounted.current || position === undefined || editor.state.doc.nodeAt(position) !== node) {
-        throw new Error("The crop target changed. Reopen the image and reapply the crop, then discard this failed operation.");
+        throw new Error("The crop target changed. Reopen the image and reapply the crop.");
       }
       // Keep the on-page scale: the kept region stays the size it was before cropping.
       const shownWidth = (node.attrs.width as number | null) || image.current?.offsetWidth || 0;
@@ -538,7 +554,7 @@ export function SavedImageView(props: NodeViewProps) {
         width: provenance.region.width * crop.width,
         height: provenance.region.height * crop.height,
       } } : null;
-      updateAttributes({ fileId: saved.id, src: null, width, height, masks: [], pdfSource });
+      updateAttributes({ ...cropped, width, height, masks: [], pdfSource });
       setCropOpen(false);
     } finally {
       URL.revokeObjectURL(sourceUrl);
@@ -546,7 +562,7 @@ export function SavedImageView(props: NodeViewProps) {
   });
 
   const hasImage = !!src && !failed;
-  const canCrop = !drawing && hasImage && !!node.attrs.fileId;
+  const canCrop = !drawing && hasImage && (!!node.attrs.fileId || !!embedImage);
   const previewSize = drawing && (width > 0 && height > 0
     ? { width, height }
     : drawingPreviewId && worksheetPreviewSizes.get(showingPrevious ? picture.previewId : drawingPreviewId));
@@ -560,9 +576,16 @@ export function SavedImageView(props: NodeViewProps) {
         ? <span ref={host as RefObject<HTMLSpanElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />
         : <div ref={host as RefObject<HTMLDivElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />}
       {drawing && unsavedDrawingId && unsavedDrawingId === node.attrs.imageId && !loading && <span className="note-image-unsaved" title="Open the drawing to continue; its newest strokes are not saved yet.">Unsaved changes</span>}
-      {loading && <span className="note-image-loading" role="status"><LoaderCircle className="animate-spin motion-reduce:animate-none" size={20} /><span>{waitingForDownload ? FILE_DOWNLOAD_MESSAGE : drawing ? "Updating drawing…" : "Loading image…"}</span></span>}
+      {loading && (
+        <span className="note-image-loading" role="status">
+          <span>
+            <LoaderCircle className="animate-spin motion-reduce:animate-none" size={20} />
+            <span className={worksheet && !waitingForDownload ? "sr-only" : "drawing-loading-label"}>{waitingForDownload ? FILE_DOWNLOAD_MESSAGE : drawing ? "Updating drawing…" : "Loading image…"}</span>
+          </span>
+        </span>
+      )}
       {(!src || failed) && !loading && (drawing
-        ? <Button variant="outline" onClick={openDrawing}>{canEditDrawing ? "Open drawing" : "Drawing (edit on iPad)"}</Button>
+        ? <Button variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal wrap-anywhere" onClick={openDrawing}>{canEditDrawing ? "Open drawing" : "Drawing (edit on iPad)"}</Button>
         : <span className="text-sm text-muted-foreground">Image unavailable</span>)}
       {node.attrs.pdfSource && <PdfSourceCaption value={node.attrs.pdfSource} />}
       {editingCaption && editor.isEditable ? (
@@ -595,9 +618,11 @@ export function SavedImageView(props: NodeViewProps) {
             : <>Figure {figureNumber}: {caption}</>}
         </span>
       ) : null}
+      {selected && editor.isEditable && hasImage && controlsAnchor && image.current &&
+        <ImageResizeHandles anchor={controlsAnchor} image={image.current} availableWidth={getAvailableWidth} onCommit={commitResize} />}
       {selected && editor.isEditable && (
         <ImageControlsLayer anchor={controlsAnchor}>
-          <ImageActionsMenu label="Image actions" className="note-image-actions-menu min-w-60" sideOffset={isNativeTablet ? 10 : undefined} finalFocus={environment.isNative || captionFromMenu.current ? false : () => editor.isDestroyed ? null : editor.view.dom}>
+          <ImageActionsMenu label="Image actions" finalFocus={environment.isNative || captionFromMenu.current || describing ? false : () => editor.isDestroyed ? null : editor.view.dom}>
               {isNativeTablet && canEditDrawing && <DropdownMenuItem onClick={openDrawing}><Pencil />Edit drawing</DropdownMenuItem>}
               {(!isNativeTablet || hasImage) && <DropdownMenuItem disabled={!hasImage} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => { captionFromMenu.current = true; setEditingCaption(true); }}><Subtitles />{caption ? "Edit caption" : "Add caption"}</DropdownMenuItem>
@@ -615,7 +640,7 @@ export function SavedImageView(props: NodeViewProps) {
                 <DropdownMenuSubContent side="inline-end" align="start" sideOffset={IMAGE_SUBMENU_SIDE_OFFSET} alignOffset={-4} className="note-image-actions-submenu min-w-48">
                   {IMAGE_SIZES.map(([fraction, label]) => <DropdownMenuItem key={label} onClick={() => resizeTo(fraction)}>{label}</DropdownMenuItem>)}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => updateAttributes({ width: null, height: null })}>Original size</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => commitResize(null, null)}>Original size</DropdownMenuItem>
                 </DropdownMenuSubContent>
               </DropdownMenuSub>}
               <DropdownMenuSub>
@@ -644,15 +669,18 @@ export function SavedImageView(props: NodeViewProps) {
               <DropdownMenuItem variant="destructive" onClick={deleteNode}><Trash2 />Remove image</DropdownMenuItem>
           </ImageActionsMenu>
           {describing && (
-            <span className="note-image-description">
-              <label>Alt text<input key={`alt-${node.attrs.alt}`} defaultValue={node.attrs.alt ?? ""} placeholder="Describe the image" onBlur={(event) => { if (event.target.value !== (node.attrs.alt ?? "")) updateAttributes({ alt: event.target.value }); }} /></label>
-              <label>Title<input key={`title-${node.attrs.title}`} defaultValue={node.attrs.title ?? ""} placeholder="Shown when hovering over the image" onBlur={(event) => { if (event.target.value !== (node.attrs.title ?? "")) updateAttributes({ title: event.target.value }); }} /></label>
-            </span>
+            <ImageDescriptionPanel anchor={controlsAnchor ?? host.current?.parentElement ?? null}>
+              <label>Alt text<input key={`alt-${node.attrs.alt}`} defaultValue={mediaAlt(node.attrs.alt ?? "")} placeholder="Describe the image" onBlur={event => {
+                const alt = node.attrs.alt ?? "";
+                if (event.target.value !== mediaAlt(alt)) updateAttributes({ alt: isBackMedia(alt) ? backMediaAlt(event.target.value) : event.target.value });
+              }} /></label>
+              <label>Title<input key={`title-${node.attrs.title}`} defaultValue={node.attrs.title ?? ""} placeholder="Image title" onBlur={(event) => { if (event.target.value !== (node.attrs.title ?? "")) updateAttributes({ title: event.target.value }); }} /></label>
+            </ImageDescriptionPanel>
           )}
         </ImageControlsLayer>
       )}
       {occlusionOpen && src && <OcclusionEditor src={src} masks={validMasks(node.attrs.masks)} onCancel={() => setOcclusionOpen(false)} onSave={masks => { if (!isWriteAdmitted() || editor.isDestroyed || !editor.isEditable) return; updateAttributes({ masks, imageId: node.attrs.imageId || crypto.randomUUID() }); setOcclusionOpen(false); }} />}
-      {cropOpen && image.current && <CropDialog image={image.current} onCancel={() => setCropOpen(false)} onSave={applyCrop} />}
+      {cropOpen && image.current && <CropDialog key={node.attrs.fileId} image={image.current} onCancel={() => setCropOpen(false)} onSave={applyCrop} />}
       {src && previewMounted.current && (
         <ImagePreviewDialog
           open={previewOpen}
@@ -663,7 +691,7 @@ export function SavedImageView(props: NodeViewProps) {
           // Keep the node outline without requesting text input on return.
           finalFocus={environment.isNative ? false : () => editor.isDestroyed ? null : editor.view.dom}
           src={displayedImage && (drawing || displayedImage.source === src) && displayedImage.url ? displayedImage.url : undefined}
-          alt={node.attrs.alt || node.attrs.title || "Image"}
+          alt={mediaAlt(node.attrs.alt ?? "") || node.attrs.title || "Image"}
         />
       )}
     </NodeViewWrapper>
@@ -776,6 +804,17 @@ export function imageStopEvent({ event }: { event: Event }) {
 export const SavedImage = ImageSchema.extend({
   addNodeView() { return ReactNodeViewRenderer(SavedImageView, { stopEvent: imageStopEvent }); },
 });
+function InlineMediaView(props: NodeViewProps) {
+  const { fileId, alt } = props.node.attrs;
+  const audio = audioLabel(alt);
+  const recording = recordingId(props.node.attrs.src);
+  if (!audio || !(fileId || recording)) return <SavedImageView {...props} />;
+  return <NodeViewWrapper as="span" contentEditable={false}>
+    {recording ? (isTauri() || isNativeHost() || hasWebShell() ? <NoteRecording documentId={recording} name={audio.name} /> : audio.name)
+      : <AudioControl key={fileId} fileId={fileId} name={audio.name} mime={audio.mime} />}
+  </NodeViewWrapper>;
+}
+
 export const InlineImage = InlineImageSchema.extend({
-  addNodeView() { return ReactNodeViewRenderer(SavedImageView, { stopEvent: imageStopEvent }); },
+  addNodeView() { return ReactNodeViewRenderer(InlineMediaView, { stopEvent: imageStopEvent }); },
 });

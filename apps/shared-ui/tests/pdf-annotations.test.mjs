@@ -229,3 +229,29 @@ test('colours survive reload, default legacy entries, merge with comments, and r
   assert.equal(readPdfAnnotations(left).some(item => item.id === legacyId), false);
   left.destroy(); right.destroy();
 });
+
+test('a stale popover rebases disjoint edits after sync and rejects overlap without touching the comment', () => {
+  const local = new Y.Doc();
+  const base = 'first middle last';
+  const id = createPdfAnnotation(local, comment(base));
+  const remote = copy(local);
+  updatePdfAnnotationComment(remote, { id, body: 'first middle LAST' });
+  Y.applyUpdate(local, Y.encodeStateAsUpdate(remote));
+  assert.equal(updatePdfAnnotationComment(local, { id, base, body: 'FIRST middle last' }), true);
+  Y.applyUpdate(remote, Y.encodeStateAsUpdate(local));
+  assert.equal(readPdfAnnotations(remote)[0].body, 'FIRST middle LAST');
+  assert.throws(() => updatePdfAnnotationComment(local, { id, base, body: 'first middle other' }), /changed elsewhere/);
+  assert.equal(readPdfAnnotations(local)[0].body, 'FIRST middle LAST');
+  local.destroy();
+  remote.destroy();
+});
+
+test('a stale draft keeps the correct UTF-16 offsets after an earlier insertion', () => {
+  const doc = new Y.Doc();
+  const base = 'A😀Z';
+  const id = createPdfAnnotation(doc, comment(base));
+  updatePdfAnnotationComment(doc, { id, body: '🌍A😀Z' });
+  updatePdfAnnotationComment(doc, { id, base, body: 'A😀end' });
+  assert.equal(readPdfAnnotations(doc)[0].body, '🌍A😀end');
+  doc.destroy();
+});

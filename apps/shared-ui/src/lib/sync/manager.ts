@@ -11,7 +11,7 @@ import * as Y from "yjs";
 import { webCoreBinaryCall } from "@/lib/web-core/client";
 import { exclusiveWrite, assertWritable } from "@/lib/write-lifecycle";
 import { saveQueue } from "@/lib/saves";
-import { getObject, getVaultCapabilities, isTokenValid, putObject, requestOwnershipFence, wipeCloudData, type SyncAccount } from "./account";
+import { deleteSyncAccount, getObject, getVaultCapabilities, isTokenValid, putObject, requestOwnershipFence, wipeCloudData, SyncApiError, type SyncAccount } from "./account";
 import { queryClient } from "@/lib/query-client";
 import { dueCountsKey } from "@/lib/card-sync";
 import { documentOwnershipMovesKey } from "@/lib/use-documents";
@@ -25,6 +25,7 @@ import {
   type SyncEngine,
   type SyncSocket,
   type SyncState,
+  type SyncStatus,
   type SyncStore,
 } from "./engine";
 
@@ -41,6 +42,7 @@ export type SyncUiStatus = {
   preparingCards: boolean;
   ownershipUpgrade: "available" | "pending" | null;
   ownershipQuarantined: boolean;
+  signOutFailed: boolean;
 };
 
 export const syncStatusStore = createStore<SyncUiStatus>({
@@ -56,6 +58,7 @@ export const syncStatusStore = createStore<SyncUiStatus>({
   preparingCards: false,
   ownershipUpgrade: null,
   ownershipQuarantined: false,
+  signOutFailed: false,
 });
 
 export function syncDownloadLabel(status: SyncUiStatus) {
@@ -201,7 +204,44 @@ async function readAccount(account: string | null): Promise<SyncAccount | null> 
   return secrets;
 }
 
+function reportError(error: unknown) {
+  syncStatusStore.setState(state => ({
+    ...state, loaded: true, state: "error",
+    error: error instanceof Error ? error.message : String(error),
+  }));
+}
+
+// The normal reconnect handlers aren't installed until after the server
+// confirms the ownership fence. Never start unfenced while waiting for it.
+function retryWhenOnline() {
+  const reconnect = () => {
+    if (unlisten !== cancel) return;
+    cancel();
+    unlisten = null;
+    void retrySync();
+  };
+  const timer = window.setTimeout(reconnect, 30_000);
+  const cancel = () => {
+    window.clearTimeout(timer);
+    window.removeEventListener("online", reconnect);
+  };
+  window.addEventListener("online", reconnect);
+  unlisten = cancel;
+}
+
 async function run(account: SyncAccount) {
+  try {
+    await startEngine(account);
+  } catch (error) {
+    // A failed reconciliation or subscription can leave partially initialized
+    // workers. Preserve a scheduled reconnect if capability discovery failed.
+    if (engine) await stopEngine();
+    reportError(error);
+    throw error;
+  }
+}
+
+async function startEngine(account: SyncAccount) {
   await stopEngine();
   const local = await invoke<SyncStatusResponse>("sync_status");
   if (local.offlinePreview) throw new Error("This development preview is permanently offline.");
@@ -213,11 +253,15 @@ async function run(account: SyncAccount) {
   activeAccount = account;
   syncStatusStore.setState((state) => ({
     ...state, account: publicAccount(account), loaded: true, ownershipUpgrade: null,
+    state: "connecting", error: null, signOutFailed: false,
     ownershipQuarantined: local.ownershipQuarantined === true,
     ...(web ? { state: "connecting", error: null, initialDownload: firstDownload } : {}),
   }));
   const capabilities = await getVaultCapabilities(account, controller.signal).catch(error => {
-    if (local.ownershipFence || local.ownershipQuarantined) throw error;
+    if (local.ownershipFence || local.ownershipQuarantined) {
+      if (!(error instanceof SyncApiError) || error.status >= 500) retryWhenOnline();
+      throw error;
+    }
     // Older servers and offline devices can still attempt ordinary sync.
     return null;
   });
@@ -262,6 +306,9 @@ async function run(account: SyncAccount) {
     stopEngine();
     syncStatusStore.setState((state) => ({ ...state, state: "error", error: "Sign in again to keep syncing." }));
   };
+  // The log can catch up before the files it refers to. Publish success only
+  // after the upload queue also clears, without blocking incoming messages.
+  let logStatus: SyncStatus | undefined;
   const current = createSyncEngine({
     store: coreStore(generation, result => {
       if (!replay) {
@@ -315,6 +362,17 @@ async function run(account: SyncAccount) {
       if (engine !== current) return;
       const interrupted = status.state === "offline" || status.state === "error";
       if (interrupted) void flushReplay();
+      const previous = logStatus;
+      logStatus = status;
+      if (status.state === "synced") {
+        if (previous?.state !== "synced") {
+          fileSync?.checkUploads();
+          return;
+        }
+        // Remote entries update the timestamp. They don't resolve a local
+        // upload failure or finish a batch that is still running.
+        if (syncStatusStore.state.state !== "synced") return;
+      }
       syncStatusStore.setState(state => ({
         ...state, ...status,
         downloadingNotes: interrupted ? false : state.downloadingNotes,
@@ -330,6 +388,13 @@ async function run(account: SyncAccount) {
     token: account.token,
     key,
     onStored: onFileStored,
+    onUploadResult: error => {
+      if (engine !== current || logStatus?.state !== "synced") return;
+      const status = logStatus;
+      syncStatusStore.setState(state => error
+        ? { ...state, state: "error", error }
+        : { ...state, ...status });
+    },
     onUnauthorized: unauthorized,
     onDownloading: web ? downloadingFiles => {
       if (engine === current && syncStatusStore.state.downloadingFiles !== downloadingFiles) {
@@ -394,11 +459,19 @@ function stopEngine() {
 
 // This device stops syncing and forgets its sync state; its notes stay.
 async function signedOut(message: string | null) {
-  await stopEngine();
-  const { ownershipFence } = await invoke<SyncStatusResponse>("sync_status");
-  await invoke("sync_disable");
-  if (ownershipFence) void queryClient.invalidateQueries({ queryKey: documentOwnershipMovesKey });
-  await invoke("sync_credentials_delete");
+  try {
+    await stopEngine();
+    const { ownershipFence } = await invoke<SyncStatusResponse>("sync_status");
+    await invoke("sync_disable");
+    if (ownershipFence) void queryClient.invalidateQueries({ queryKey: documentOwnershipMovesKey });
+    await invoke("sync_credentials_delete");
+  } catch (error) {
+    syncStatusStore.setState(state => ({
+      ...state, state: "error", signOutFailed: true, lastSyncedAt: null,
+      error: `Sync stopped. Could not finish signing out. ${error instanceof Error ? error.message : String(error)}`,
+    }));
+    return;
+  }
   syncStatusStore.setState(() => ({
     account: null,
     loaded: true,
@@ -412,6 +485,7 @@ async function signedOut(message: string | null) {
     preparingCards: false,
     ownershipUpgrade: null,
     ownershipQuarantined: false,
+    signOutFailed: false,
   }));
 }
 
@@ -436,12 +510,7 @@ async function loadAndRun() {
     await run(account);
   } catch (error) {
     console.error("Failed to start sync:", error);
-    syncStatusStore.setState((state) => ({
-      ...state,
-      loaded: true,
-      state: "error",
-      error: error instanceof Error ? error.message : String(error),
-    }));
+    reportError(error);
   }
 }
 
@@ -498,13 +567,28 @@ export function disableSync() {
   return serially(() => signedOut(null));
 }
 
-// Deletes everything stored in the cloud for this account and signs out every
-// device. Notes stay on each device; turning sync on again uploads them.
-export function deleteCloudData() {
+// Only delete the identity shown in the confirmation, even if another
+// transition ran while the dialog was open. Both actions keep local notes.
+export function deleteCloudData(confirmed: NonNullable<SyncUiStatus["account"]>, scope: "cloud" | "account") {
   return serially(async () => {
     const account = activeAccount;
-    if (!account) throw new Error("Sync is off");
-    await wipeCloudData(account.server, account.token, requestController?.signal);
+    if (!account || account.userId !== confirmed.userId || account.server !== confirmed.server) {
+      throw new Error("The signed-in account changed. Close this dialog and try again.");
+    }
+    const local = await invoke<SyncStatusResponse>("sync_status");
+    if (local.ownershipQuarantined || syncStatusStore.state.signOutFailed || activeAccount !== account) {
+      throw new Error("Sync is paused. Resolve the sync error before deleting data.");
+    }
+    // Deletion closes every socket. Stop ours first so its disconnect handler
+    // cannot clear credentials before the server finishes the request.
+    await stopEngine();
+    try {
+      if (scope === "account") await deleteSyncAccount(account.server, account.token);
+      else await wipeCloudData(account.server, account.token);
+    } catch (error) {
+      await loadAndRun();
+      throw error;
+    }
     await signedOut(null);
   });
 }
@@ -515,7 +599,7 @@ export function retrySync() {
 
 export function syncNow() {
   return serially(async () => {
-    if (!syncStatusStore.state.account) return;
+    if (!syncStatusStore.state.account || syncStatusStore.state.signOutFailed) return;
     if (!await saveQueue.flush()) {
       syncStatusStore.setState((state) => ({ ...state, error: "Could not save pending edits. Try syncing again." }));
       return;

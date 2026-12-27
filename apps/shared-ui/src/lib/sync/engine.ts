@@ -10,7 +10,7 @@
 //   transaction (SyncStore.applyRemote), in seq order, one batch at a time.
 
 import { reportSyncRefusal } from "../update-required.ts";
-import { decryptBlob, encryptBlob } from "./crypto";
+import { decryptBlob, encryptBlob, ENCRYPTED_BLOB_OVERHEAD } from "./crypto";
 import {
   CLOSE_OWNERSHIP_FENCE_CHANGED, CLOSE_SIGNED_OUT, CLOSE_POLICY, PUSH_BATCH_BYTES, SYNC_CONTRACT, MAX_LARGE_BLOB_BYTES,
   MAX_BLOB_BYTES,
@@ -321,6 +321,9 @@ export function createSyncEngine({
       send({ t: "drop", doc });
       return;
     }
+    // Native storage returns an empty buffer for an oversized snapshot.
+    // Keep its incremental log. Format 1 adds a byte, 12-byte IV and 16-byte tag.
+    if (!state.length || state.length + ENCRYPTED_BLOB_OVERHEAD > MAX_LARGE_BLOB_BYTES) return;
     const blob = await storable(await encryptBlob(key, doc, state));
     if (!blob) return;
     send({ t: "compact", doc, upTo: cursor, data: toBase64(blob) });

@@ -145,7 +145,7 @@ test("pasting an image at the end of a note or quote leaves a typing line only w
     const editor = page.locator(".tiptap[contenteditable=true]");
     const realClipboard = process.env.BROWSER === "chromium";
     if (realClipboard) await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-    const pasteImage = async line => {
+    const pasteImage = async (line, selected) => {
       const paragraph = editor.getByText(line, { exact: true });
       const box = await paragraph.boundingBox();
       await paragraph.click({ position: { x: box.width - 8, y: 8 } });
@@ -153,6 +153,14 @@ test("pasting an image at the end of a note or quote leaves a typing line only w
         const selection = document.querySelector(".tiptap").editor.state.selection;
         return selection.$from.parent.textContent === line && selection.$from.parentOffset === line.length;
       }, line);
+      if (selected) await editor.evaluate((node, selected) => {
+        const { state, view } = node.editor;
+        const { selection } = state;
+        const start = selection.$from.start() + selection.$from.parent.textContent.indexOf(selected.word);
+        const end = start + selected.word.length;
+        view.dispatch(state.tr.setSelection(selection.constructor.create(state.doc,
+          selected.backward ? end : start, selected.backward ? start : end)));
+      }, selected);
       await page.evaluate(async realClipboard => {
         const canvas = document.createElement("canvas");
         canvas.width = 260;
@@ -195,6 +203,20 @@ test("pasting an image at the end of a note or quote leaves a typing line only w
     await pasteImage("Paste before the quote.");
     await editor.locator(":scope > .node-image + blockquote").waitFor();
     if (process.env.PROOF_DIR) await page.waitForTimeout(1100);
+
+    for (const [line, word, backward] of [
+      ["Keep typing below the image.", "typing", false],
+      ["Still inside the quote.", "inside", true],
+    ]) {
+      const count = await editor.locator(".node-image").count();
+      await pasteImage(line, { word, backward });
+      await editor.locator(".node-image").nth(count).waitFor();
+      const [left, right] = line.split(word);
+      assert.ok(await editor.evaluate((element, { left, right }) =>
+        [...element.querySelectorAll(".node-image")].some(image =>
+          image.previousElementSibling?.textContent === left && image.nextElementSibling?.textContent === right
+        ), { left, right }));
+    }
   } finally {
     await server.close();
   }

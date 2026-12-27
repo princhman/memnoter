@@ -16,6 +16,20 @@ subprocess.run(['git', 'init', MAIN], capture_output=True, check=True)
 
 
 class Hooks(unittest.TestCase):
+    def test_push_rejects_agent_prefixed_branch_before_network_access(self):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(['git', 'init', '-b', 'codex/temporary', folder], check=True, capture_output=True)
+            payload = {'cwd': folder, 'tool_name': 'Bash', 'tool_input': {'command': 'git push -u origin HEAD'}}
+            result = self.invoke('pre-tool-use.py', payload, main_checkout=folder)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('Rename it', result.stderr)
+            subprocess.run(['git', '-C', folder, 'symbolic-ref', 'HEAD', 'refs/heads/fix/valid-name'], check=True)
+            result = self.invoke('pre-tool-use.py', payload, main_checkout=folder)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            subprocess.run(['git', '-C', folder, 'symbolic-ref', 'HEAD', 'refs/heads/codex/external'], check=True)
+            result = self.invoke('pre-tool-use.py', payload)
+            self.assertEqual(result.returncode, 0, 'Memnoter branch rules must not control another repository')
+
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
@@ -26,10 +40,10 @@ class Hooks(unittest.TestCase):
     def tearDownClass(cls):
         cls.directory.cleanup()
 
-    def invoke(self, script, payload):
+    def invoke(self, script, payload, main_checkout=MAIN):
         env = dict(os.environ)
         env.pop('MEMNOTER_DATA_DIR', None)
-        env['MEMNOTER_MAIN_CHECKOUT'] = MAIN
+        env['MEMNOTER_MAIN_CHECKOUT'] = main_checkout
         return subprocess.run([sys.executable, str(HERE / script)], input=json.dumps(payload),
                               text=True, capture_output=True, env=env, check=False)
 
@@ -130,7 +144,7 @@ class Hooks(unittest.TestCase):
     def test_session_context(self):
         with tempfile.TemporaryDirectory() as folder:
             def git(*args):
-                return subprocess.run(['git', '-C', folder, *args], check=True,
+                return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-C', folder, *args], check=True,
                                       capture_output=True, text=True)
             git('init', '-b', 'hook-context')
             (Path(folder) / 'AGENTS.md').write_text('guide')
@@ -155,7 +169,7 @@ class Hooks(unittest.TestCase):
             upstream, clone = str(Path(folder) / 'upstream'), str(Path(folder) / 'clone')
 
             def git(cwd, *args):
-                return subprocess.run(['git', '-C', cwd, '-c', 'user.name=Hook Test',
+                return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-C', cwd, '-c', 'user.name=Hook Test',
                                        '-c', 'user.email=hook@example.test', *args],
                                       check=True, capture_output=True, text=True)
             subprocess.run(['git', 'init', '-b', 'main', upstream], check=True, capture_output=True)

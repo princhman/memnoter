@@ -1,11 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CompileResult, LatexCompiler, LatexDiagnostic, LatexProject } from "./project";
+import type { SourceLocation, SyncPoint } from "./synctex";
+export type { SourceLocation, SyncPoint } from "./synctex";
 
 export interface LatexInstallProgress { phase: "engine" | "support"; bytes: number; total: number }
 export interface LatexStatus { installed: boolean; sandboxed: boolean; reason: string | null; instantPreview?: boolean }
-export interface SyncPoint { page: number; rect: [number, number, number, number] }
-export interface SourceLocation { file: string; line: number }
 
 type NativeProject = { id: string; mainFile: string; files: Record<string, string> };
 type Metadata = { diagnostics: LatexDiagnostic[]; ms: number; finalPass: boolean; instant?: boolean; instantDisabled?: boolean };

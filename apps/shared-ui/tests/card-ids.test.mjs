@@ -454,7 +454,7 @@ test("applying a backup file persists safe edits, supports undo, and keeps card 
     assert.equal(await readFile(join(backup, obsolete), "utf8"), "External text");
     await reset.click();
     await dialog.getByRole("button", { name: "Confirm reset", exact: true }).click();
-    await reset.waitFor({ state: "hidden" });
+    await dialog.getByText(obsolete, { exact: true }).waitFor({ state: "detached" });
     await assert.rejects(readFile(join(backup, obsolete)), { code: "ENOENT" });
     await pace();
     await dialog.getByRole("button", { name: `Apply ${filename}`, exact: true }).click();

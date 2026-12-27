@@ -57,6 +57,21 @@ export function verifySignIn(server: string, email: string, code: string) {
   return api<{ token: string; userId: string; email: string }>(server, SYNC_CONTRACT.paths.authVerify, { body: { email, code } });
 }
 
+// The code is single-use. Retain the verified session for this sign-in
+// attempt so a failed key lookup can be retried without consuming it again.
+export function codeSignIn(server: string, email: string) {
+  let session: Awaited<ReturnType<typeof verifySignIn>> | undefined;
+  return async (code: string) => {
+    session ??= await verifySignIn(server, email, code);
+    const info = await getKeyInfo(server, session.token);
+    return { ...session, isNew: !info };
+  };
+}
+
+export function deleteSyncAccount(server: string, token: string) {
+  return api(server, SYNC_CONTRACT.paths.account, { method: "DELETE", token });
+}
+
 export async function getKeyInfo(server: string, token: string, signal?: AbortSignal) {
   return (await api<{ key: KeyInfo | null }>(server, SYNC_CONTRACT.paths.key, { token, signal })).key;
 }

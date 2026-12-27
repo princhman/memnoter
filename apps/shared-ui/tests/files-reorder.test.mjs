@@ -60,22 +60,29 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
       await page.mouse.move(to.x + 220, to.y + to.height / 4, { steps: 18 });
       await target.locator("xpath=ancestor::li[1]").locator("[data-file-drop-indicator]").waitFor();
     };
-    const lectureNotes = list.getByRole("button", { name: /Lecture notes/ });
-    const examReview = list.getByRole("button", { name: /Exam review/ });
+    const lectureNotes = list.getByRole("button", { name: /^Lecture notes/ });
+    const examReview = list.getByRole("button", { name: /^Exam review/ });
+    await lectureNotes.waitFor();
+    // A remembered preview moved to Geometry while Algebra was closed.
+    await page.evaluate(() => localStorage.setItem("files-preview:module:algebra", "second"));
+    await page.reload();
+    await lectureNotes.waitFor();
+    await page.waitForFunction(() => !localStorage.getItem("files-preview:module:algebra"));
+    assert.equal(await page.getByRole("button", { name: "Close preview" }).count(), 0);
     await dragToEdge(lectureNotes, examReview);
     await page.mouse.up();
     await list.locator("[data-file-drop-indicator]").waitFor({ state: "detached" });
     await page.goto(url);
     const region = name => page.getByRole("region", { name, exact: true });
-    await region("Geometry").getByRole("button", { name: /Practice exam/ }).waitFor();
-    assert.deepEqual(await region("Algebra").getByRole("button").allTextContents(), [
+    await region("Geometry").getByRole("button", { name: /^Practice exam/ }).waitFor();
+    assert.deepEqual(await region("Algebra").getByRole("button", { name: /pages$/ }).allTextContents(), [
       "Lecture notes18 pages", "Exam review12 pages",
     ]);
     assert.deepEqual(moves, []);
 
     await page.goto(`${url}?module=algebra`);
-    const source = list.getByRole("button", { name: /Exam review/ });
-    const target = list.getByRole("button", { name: /Lecture notes/ });
+    const source = list.getByRole("button", { name: /^Exam review/ });
+    const target = list.getByRole("button", { name: /^Lecture notes/ });
     await source.waitFor();
     await pause();
     await dragToEdge(source, target);
@@ -95,16 +102,17 @@ test("a pointer drop in Files moves the row to the indicated edge and keeps File
     assert.equal(new URL(page.url()).pathname.replace(/\/$/, ""), "/files");
     await page.goto(url);
     await region("Algebra").getByRole("button").first().filter({ hasText: "Exam review" }).waitFor();
-    assert.deepEqual(await region("Algebra").getByRole("button").allTextContents(), [
+    assert.deepEqual(await region("Algebra").getByRole("button", { name: /pages$/ }).allTextContents(), [
       "Exam review12 pages", "Lecture notes18 pages",
     ]);
-    assert.deepEqual(await region("Geometry").getByRole("button").allTextContents(), [
+    assert.deepEqual(await region("Geometry").getByRole("button", { name: /pages$/ }).allTextContents(), [
       "Problem set6 pages", "Practice exam9 pages",
     ]);
     await pause();
     await page.goto(`${url}?module=algebra`);
     await list.getByRole("button").first().filter({ hasText: "Exam review" }).waitFor();
-    assert.equal(await list.getByRole("button").count(), 2);
+    assert.equal(await list.getByRole("button", { name: /pages$/ }).count(), 2);
+    assert.equal(await list.getByRole("button", { name: /^Actions for / }).count(), 2);
     await pause();
     await page.close();
   } finally {
@@ -151,6 +159,7 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1040, height: 700 } });
     page.setDefaultTimeout(8000);
+    page.setDefaultNavigationTimeout(30_000);
     await page.exposeFunction("coreCall", core.call);
     await page.addInitScript(() => {
       window.installTestBridge({ tauri: { invoke: (command, args) =>
@@ -161,6 +170,11 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await page.goto(url);
     const section = name => page.getByRole("region", { name, exact: true });
     const row = (name, title) => section(name).getByRole("button").filter({ has: page.getByText(title, { exact: true }) });
+    // The database can report the new order while the optimistic rows are
+    // still refreshing and the drag sensor is releasing its click capture.
+    const waitForMove = () => page.locator('button[aria-label="New folder"]:enabled').first().waitFor();
+    // The sticky line at the top of the view, not one passed on the way there.
+    const topIndicator = page.locator("[data-files-view] .sticky [data-file-drop-indicator]");
     const selectBatch = async name => {
       await row(name, "Introduction").click({ modifiers: ["Shift"] });
       await row(name, "Review").click({ modifiers: ["Shift"] });
@@ -177,9 +191,18 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
       await page.locator('[data-file-drop-indicator="true"]').waitFor();
       await page.mouse.up();
     };
+    // Polled here: waitForFunction takes an async predicate's promise as true and never waits.
+    // A null module means Unassigned; list_documents itself returns every file for it.
     const expectOrder = async (moduleId, ids) => {
-      await page.waitForFunction(async ({ moduleId, ids }) =>
-        JSON.stringify((await window.coreCall("list_documents", { moduleId })).map(doc => doc.id)) === JSON.stringify(ids), { moduleId, ids });
+      const deadline = Date.now() + 8000;
+      let actual;
+      do {
+        actual = (await core.call("list_documents", { moduleId }))
+          .filter(doc => (doc.moduleId || null) === moduleId).map(doc => doc.id);
+        if (String(actual) === String(ids)) return;
+        await page.waitForTimeout(50);
+      } while (Date.now() < deadline);
+      assert.deepEqual(actual, ids);
     };
     await row("Algebra", "Review").waitFor();
     assert.equal(await section("Geometry").count(), 0);
@@ -193,7 +216,9 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await selectBatch("Geometry");
     await drag(row("Geometry", "Review"), row("Statistics", "Practice"), .25);
     await expectOrder(target, [first, second, anchor]);
+    await waitForMove();
     await row("Statistics", "Introduction").waitFor();
+    await row("Statistics", "Introduction").hover();
     await row("Statistics", "Introduction").click();
     await page.getByRole("button", { name: "Close preview" }).waitFor();
     await row("Statistics", "Introduction").click({ button: "right" });
@@ -208,7 +233,7 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await row("Unassigned", "Introduction").click({ button: "right" });
     await page.getByRole("menuitem", { name: "Move to…" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Statistics", exact: true }).click();
-    await page.waitForFunction(async ({ id, moduleId }) => (await window.coreCall("list_documents", { moduleId })).some(doc => doc.id === id), { id: first, moduleId: target });
+    await expectOrder(target, [second, anchor, first]);
     await page.goto(`${url}?module=${target}`);
     const focusedRow = page.getByRole("list", { name: "Files", exact: true }).getByRole("button").filter({ has: page.getByText("Introduction", { exact: true }) });
     await focusedRow.waitFor();
@@ -218,7 +243,7 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await page.mouse.down();
     await page.mouse.move(from.x + from.width / 2 + 12, from.y + from.height / 2, { steps: 4 });
     await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + 12, { steps: 18 });
-    await page.locator("[data-file-drop-indicator]").waitFor();
+    await topIndicator.waitFor();
     await page.mouse.up();
     await expectOrder(null, [first]);
     await row("Unassigned", "Introduction").waitFor();
@@ -237,9 +262,12 @@ test("Files keeps empty module headings hidden and moves a selected PDF batch vi
     await page.mouse.down();
     await page.mouse.move(lastBox.x + lastBox.width / 2 + 12, lastBox.y + lastBox.height / 2, { steps: 4 });
     await page.mouse.move(scrolledViewport.x + scrolledViewport.width / 2, scrolledViewport.y + 12, { steps: 18 });
-    await page.locator("[data-file-drop-indicator]").waitFor();
+    // Hold until the list has auto-scrolled up: the drop line must still be there.
+    await page.waitForFunction(() => document.querySelector("[data-files-view] .app-scroll-container").scrollTop === 0);
+    await topIndicator.waitFor();
     await page.mouse.up();
     await expectOrder(null, [last, first]);
+    await waitForMove();
     await page.reload();
     await row("Unassigned", "Extra 17").waitFor();
   } finally {
@@ -281,10 +309,10 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
       await page.getByRole("button", { name: `Actions for ${folder}`, exact: true }).click();
       await page.getByRole("menuitem", { name, exact: true }).click();
     };
-    const saveName = async name => {
+    const saveName = async (name, action = "Create") => {
       const dialog = page.getByRole("dialog");
       await dialog.getByLabel("Name").fill(name);
-      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await dialog.getByRole("button", { name: action, exact: true }).click();
       await dialog.waitFor({ state: "hidden" });
       await folderButton(name, true).waitFor();
     };
@@ -311,15 +339,16 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     }
     await contextNewFolder("Week 1");
     await action("Week 1", "Rename");
-    await saveName("Lecture PDFs");
+    await saveName("Lecture PDFs", "Rename");
     const bounds = await files.boundingBox();
     await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height + 50, { button: "right" });
     await contextNewFolder("Archive");
 
     const nested = files.getByRole("list", { name: "Linear Algebra", exact: true });
     const lectures = nested.getByRole("list", { name: "Lecture PDFs", exact: true });
-    const link = (within, name) => within.getByRole("button", { name: new RegExp(name) });
-    await link(files, "Problem set").click({ button: "right" });
+    const link = (within, name) => within.getByRole("button", { name: new RegExp("^" + name) });
+    const below = await files.boundingBox();
+    await page.mouse.click(below.x + below.width / 2, below.y + below.height + 50, { button: "right" });
     await contextNewFolder("Loose PDFs");
     await files.locator(":scope > li").getByRole("button", { name: "Loose PDFs", exact: true }).waitFor();
     const drag = async (source, target) => {
@@ -352,13 +381,18 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await page.mouse.up();
     await marker.waitFor({ state: "detached" });
     await link(lectures, "Lecture notes").waitFor({ state: "detached" });
-    await files.locator(":scope > li").last().getByRole("button", { name: /Lecture notes/ }).waitFor();
+    await files.locator(":scope > li").last().getByRole("button", { name: /^Lecture notes/ }).waitFor();
     await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
     await link(lectures, "Lecture notes").waitFor();
 
+    // A file's menu acts on the file; new folders come from folders or empty space.
     await link(lectures, "Lecture notes").click({ button: "right" });
     await page.getByRole("menuitem", { name: "Open", exact: true }).waitFor();
-    await contextNewFolder("Temporary");
+    assert.equal(await page.getByRole("menuitem", { name: "New folder", exact: true }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("menuitem", { name: "Open", exact: true }).waitFor({ state: "detached" });
+    await action("Lecture PDFs", "New folder");
+    await saveName("Temporary");
     await lectures.getByRole("button", { name: "Temporary", exact: true }).waitFor();
     await drag(link(files, "Problem set"), folderTarget("Temporary"));
     await link(page.getByRole("list", { name: "Temporary", exact: true }), "Problem set").waitFor();
@@ -530,7 +564,7 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
   }
 });
 
-test("Word imports convert and preserve their extension through rename and deletion", async () => {
+test("Document and presentation imports keep neutral labels and original extensions through rename and deletion", async () => {
   const { readFile, mkdir } = await import("node:fs/promises");
   const slidesBytes = [...await readFile(new URL("./fixtures/presentation/sample.pptx", import.meta.url))];
   const legacy = (await readFile(new URL("./fixtures/doc-import/word97-sample.doc", import.meta.url))).toString("base64");
@@ -540,6 +574,7 @@ test("Word imports convert and preserve their extension through rename and delet
     const browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
     page.setDefaultTimeout(4000);
+    page.setDefaultNavigationTimeout(30_000);
     let docs = [], picked = 0;
     const added = [];
     const contents = new Map();
@@ -560,29 +595,34 @@ test("Word imports convert and preserve their extension through rename and delet
       else if (command.startsWith("plugin:")) result = 0;
       await route.fulfill({ json: result });
     });
-    await page.addInitScript(() => window.installTestBridge({ tauri: { invoke: async (command, args) => (await fetch("/word-files-core", { method: "POST", body: JSON.stringify({ command, args }) })).json() } }));
+    await page.addInitScript(() => {
+      // This scenario also opens the Mac desktop's split document destination.
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      window.installTestBridge({ tauri: { invoke: async (command, args) => (await fetch("/word-files-core", { method: "POST", body: JSON.stringify({ command, args }) })).json() } });
+    });
     const url = `http://localhost:${server.httpServer.address().port}/files?module=notes`;
     await page.goto(url);
     const list = page.getByRole("list", { name: "Files", exact: true });
     const createFile = async name => {
       await page.getByRole("button", { name: "Create or add files", exact: true }).click();
+      await page.getByRole("menuitem", { name: "New presentation", exact: true }).waitFor();
       await page.getByRole("menuitem", { name, exact: true }).click();
     };
     await createFile("Add files…");
-    await list.getByRole("button", { name: /Picked/ }).waitFor();
-    assert.match(await list.textContent(), /PickedWord/);
+    await list.getByRole("button", { name: /^Picked/ }).waitFor();
+    assert.match(await list.textContent(), /PickedDocument/);
     await createFile("Add files…");
-    await list.getByRole("button", { name: /Legacy/ }).waitFor();
+    await list.getByRole("button", { name: /^Legacy/ }).waitFor();
     assert.equal(added[0].name, "Legacy.docx");
     assert.deepEqual(added[0].bytes.slice(0, 2), [80, 75]);
     const transfer = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(["docx"], "Dropped.docx")); return transfer; });
     await list.dispatchEvent("drop", { dataTransfer: transfer });
-    await list.getByRole("button", { name: /Dropped/ }).waitFor();
-    await list.getByRole("button", { name: /Picked/ }).click({ button: "right" });
+    await list.getByRole("button", { name: /^Dropped/ }).waitFor();
+    await list.getByRole("button", { name: /^Picked/ }).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Name", { exact: true }).fill("Renamed");
     await page.getByRole("button", { name: "Rename", exact: true }).click();
-    await list.getByRole("button", { name: /Renamed/ }).waitFor();
+    await list.getByRole("button", { name: /^Renamed/ }).waitFor();
     assert.equal(docs[0].name, "Renamed.docx");
     await page.getByRole("dialog").waitFor({ state: "detached" });
     if (process.env.PROOF_DIR) {
@@ -592,31 +632,31 @@ test("Word imports convert and preserve their extension through rename and delet
       await page.locator("html.dark").waitFor();
       await page.screenshot({ path: `${process.env.PROOF_DIR}/word-files-dark.png` });
     }
-    await list.getByRole("button", { name: /Renamed/ }).click({ button: "right" });
+    await list.getByRole("button", { name: /^Renamed/ }).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
     await page.getByRole("button", { name: "Delete document", exact: true }).click();
-    await list.getByRole("button", { name: /Renamed/ }).waitFor({ state: "detached" });
+    await list.getByRole("button", { name: /^Renamed/ }).waitFor({ state: "detached" });
     await page.getByRole("dialog").waitFor({ state: "detached" });
-    await createFile("New Word document");
+    await createFile("New document");
     await page.locator("[data-word-editor]").waitFor();
     assert.equal(added.at(-1).name, "Untitled document.docx");
     assert.deepEqual(added.at(-1).bytes.slice(0, 2), [80, 75]);
     await page.goto(url);
-    await list.getByRole("button", { name: /Legacy/ }).click();
+    await list.getByRole("button", { name: /^Legacy/ }).click();
     await page.getByRole("button", { name: "Choose document destination" }).click();
     await page.getByRole("menuitemradio", { name: /^Open beside note/ }).click();
     await page.locator("[data-pdf-note] [data-word-editor]").waitFor();
     await page.goto(url);
     const presentation = await page.evaluateHandle(bytes => { const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array(bytes)], "Slides.pptx")); return transfer; }, slidesBytes);
     await list.dispatchEvent("drop", { dataTransfer: presentation });
-    const slides = list.getByRole("button", { name: /Slides/ });
+    const slides = list.getByRole("button", { name: /^Slides/ });
     await slides.waitFor();
-    assert.match(await slides.textContent(), /SlidesPowerPoint/);
+    assert.match(await slides.textContent(), /SlidesPresentation/);
     await slides.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     await page.getByLabel("Name", { exact: true }).fill("Presentation title");
     await page.getByRole("button", { name: "Rename", exact: true }).click();
-    const renamedSlides = list.getByRole("button", { name: /Presentation title/ });
+    const renamedSlides = list.getByRole("button", { name: /^Presentation title/ });
     await renamedSlides.waitFor();
     assert.equal(docs.find(doc => doc.kind === "pptx").name, "Presentation title.pptx");
     await renamedSlides.click({ button: "right" });

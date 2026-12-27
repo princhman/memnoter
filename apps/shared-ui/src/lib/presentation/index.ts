@@ -6,6 +6,7 @@ import { renderRasterImage } from './raster-images';
 import type { PptxEditorOptions } from '@pptx-editor.dev/core';
 import { readPresentationZip, warmOpenWorker } from './open-worker';
 import { presentationFonts, preloadPresentationFonts } from './fonts';
+import { presentationWorkersAvailable } from './worker-support';
 import { renderChart } from './charts';
 
 let installed = false;
@@ -13,7 +14,11 @@ let installed = false;
 export function installPresentationEngine(): Pick<PptxEditorOptions, 'fonts' | 'readZip'> {
   if (installed) return { fonts: presentationFonts, readZip: readPresentationZip };
   setHarfBuzzWasmUrl(harfBuzzWasmUrl);
-  installDrawingRenderers({ chart: renderChart, picture: renderRasterImage, metafile: convertMetafileInWorker, scalePicture: scalePictureInWorker });
+  installDrawingRenderers({
+    chart: renderChart,
+    picture: renderRasterImage,
+    ...(presentationWorkersAvailable() ? { metafile: convertMetafileInWorker, scalePicture: scalePictureInWorker } : {}),
+  });
   installed = true;
   return { fonts: presentationFonts, readZip: readPresentationZip };
 }
@@ -23,7 +28,9 @@ export function preloadPresentationEngine() {
   if (warming) return warming;
   installPresentationEngine();
   performance.mark('pptx:preload-start');
-  try { warmOpenWorker(); } catch { /* Opening retains the validated native fallback. */ }
+  if (presentationWorkersAvailable()) {
+    try { warmOpenWorker(); } catch { /* Opening retains the validated fallback. */ }
+  }
   warming = Promise.allSettled([initializeHarfBuzz(), preloadPresentationFonts()]).then(() => performance.mark('pptx:preload-done'));
   return warming;
 }

@@ -3,14 +3,14 @@ import type { RegisteredRouter } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { useActiveEditor } from "./active-editor-context";
-import { call, isTauri } from "./backend";
+import { isTauri } from "./backend";
 import { hasWebShell } from "./web-shell";
-import { contentQueryOptions, sidebarSectionsKey, type GetContentResponse } from "./content";
+import { noteContentQuery, sidebarSectionsKey } from "./content";
 import { sectionFocusKey } from "./section-focus";
 import { getFoldedIds, getFoldedRanges } from "./heading-fold";
 import { beginHostNavigation, editorHost } from "./editor-host";
 import { stopScrollRestore } from "./view-persistence";
-import { setModulePage } from "./store";
+import { appStore, setModulePage } from "./store";
 import { editorFragment, focusedSidebarSection, liveSidebarSections, resolveSidebarSection, savedSidebarSections, type SidebarSection, type SidebarTarget } from "./sidebar-section-data";
 import { toast } from "sonner";
 
@@ -67,6 +67,7 @@ export function openSidebarSection(moduleId: string, target: SidebarTarget, rout
 }
 
 export function useSidebarSections(moduleId: string, expanded: boolean) {
+  const depth = useSelector(appStore, state => isTauri() || hasWebShell() ? state.sidebarHeadingDepth : 1);
   const { activeEditor } = useActiveEditor();
   const editor = activeEditor?.moduleId === moduleId && activeEditor.isReady && !activeEditor.editor.isDestroyed ? activeEditor.editor : null;
   // useEditorState retains its last snapshot when its editor becomes null.
@@ -81,33 +82,33 @@ export function useSidebarSections(moduleId: string, expanded: boolean) {
   const liveState = useSyncExternalStore(subscribe, snapshot, () => null);
   const live = liveState?.doc ?? null;
   const fragment = liveState ? editorFragment(liveState) : null;
-  const focusedKey = useMemo(() => liveState && focusedSidebarSection(liveState), [liveState]);
+  const focusedKey = useMemo(() => liveState && focusedSidebarSection(liveState, depth), [liveState, depth]);
   const query = useQuery({
-    ...contentQueryOptions(moduleId),
+    ...noteContentQuery(moduleId),
     queryKey: sidebarSectionsKey(moduleId),
-    queryFn: () => call<GetContentResponse>("get_content", { moduleId }),
     enabled: expanded && !editor,
     staleTime: Infinity,
   });
   const sections = useMemo<SidebarSection[] | null>(() => {
-    if (live) return liveSidebarSections(live, fragment);
+    if (live) return liveSidebarSections(live, fragment, depth);
     if (!query.data) return [];
     try {
-      const result = savedSidebarSections(moduleId, query.data);
+      const result = savedSidebarSections(moduleId, query.data, depth);
       return result.kind === "newer" ? null : result.kind === "ready" ? result.sections : [];
     } catch { return null; }
-  }, [live, fragment, query.data, moduleId]);
+  }, [live, fragment, query.data, moduleId, depth]);
   return {
     sections: sections ?? [],
     focusedKey,
-    canReorder: (isTauri() || hasWebShell()) && !!editor?.isEditable && !!sections && sections.length > 1,
+    depth,
+    canReorder: (isTauri() || hasWebShell()) && !!editor?.isEditable && (sections?.filter(section => section.level === 1).length ?? 0) > 1,
     loading: !editor && query.isPending,
     error: !editor && (query.isError || sections === null),
   };
 }
 
 // Wait for the destination editor and its saved view before applying navigation.
-export function SidebarSectionNavigation() {
+export function SidebarSectionNavigation({ onNavigate }: { onNavigate: () => void }) {
   const { activeEditor } = useActiveEditor();
   const request = useSelector(destination, state => state);
   useEffect(() => {
@@ -119,6 +120,7 @@ export function SidebarSectionNavigation() {
       pendingRequest?.cancel();
       return;
     }
+    onNavigate();
     stopScrollRestore();
     const container = editorHost.scrollContainer(editor.view.dom);
     if (container) beginHostNavigation(container);
@@ -144,6 +146,6 @@ export function SidebarSectionNavigation() {
       }
     }
     if (destination.state === request) pendingRequest?.cancel();
-  }, [request, activeEditor]);
+  }, [request, activeEditor, onNavigate]);
   return null;
 }

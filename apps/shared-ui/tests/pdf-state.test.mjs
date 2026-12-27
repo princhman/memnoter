@@ -33,3 +33,31 @@ test('pane state restores each field independently and bounds its width', () => 
   assert.deepEqual(parsePdfPane({ open: 1, width: -20, active: 3 }), { open: false, width: 320, active: null });
   assert.equal(parsePdfPane({ width: Infinity }).width, 420);
 });
+
+test('pending PDF quotes are isolated by destination module, including late completion', async () => {
+  const { pdfQuoteStore } = await import('../src/lib/pending-pdf-quote.ts');
+  const a = pdfQuoteStore('a'), b = pdfQuoteStore('b');
+  a.setState(() => ({ moduleId: 'a', kind: 'text', status: 'draft', id: 'a1', parts: [] }));
+  assert.equal(b.state, null);
+  b.setState(() => ({ moduleId: 'b', kind: 'text', status: 'draft', id: 'b1', parts: [] }));
+  assert.equal(pdfQuoteStore('a').state.id, 'a1');
+  a.setState(() => null);
+  assert.equal(pdfQuoteStore('b').state.id, 'b1');
+  b.setState(() => null);
+});
+
+test('PDF search preserves page numbers and readable results around failures, and can retry', async () => {
+  const { readPdfSearchText } = await import('../src/lib/pdf-page-requests.ts');
+  let fail = true;
+  const pdf = { numPages: 4, async getPage(page) {
+    if (fail && page === 2) throw new Error('Page unavailable');
+    return { async getTextContent() {
+      if (fail && page === 3) throw new Error('Text unavailable');
+      return { items: [{ str: String(page), hasEOL: true }] };
+    } };
+  } };
+  assert.deepEqual(await readPdfSearchText(pdf, () => false), { texts: ['1\n', '', '', '4\n'], failed: 2 });
+  fail = false;
+  assert.deepEqual(await readPdfSearchText(pdf, () => false), { texts: ['1\n', '2\n', '3\n', '4\n'], failed: 0 });
+  assert.equal(await readPdfSearchText(pdf, () => true), null);
+});
