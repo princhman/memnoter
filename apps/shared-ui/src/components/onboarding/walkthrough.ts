@@ -1,7 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import { openTodoCapture } from "@/components/todo/open-capture";
 import { settingsCopy } from "@/components/settings/settings-copy";
-import { requestOcclusion } from "@/lib/occlusion-request";
 import { captureTodoPlace } from "@/lib/todo-source";
 import { flushCardSyncs } from "@/lib/card-sync";
 import { addDocumentBytes, listDocuments } from "@/lib/documents";
@@ -324,11 +323,15 @@ export async function runWalkthrough({
     await move(element);
     return element;
   }
-  async function settings(section: string) {
+  async function openSettings() {
     if (location.pathname !== "/settings") {
       const link = await until(() => visible('a[aria-label="Settings"]'), "Settings");
       await activate(link, () => navigate("settings"));
     }
+    await until(() => visible('[id^="settings-nav-"]'), "Settings");
+  }
+  async function settings(section: string) {
+    await openSettings();
     await activate(await until(() => visible(`#settings-nav-${section}`), "that settings section"));
   }
 
@@ -579,9 +582,17 @@ export async function runWalkthrough({
       await wait(900);
       await activate(table);
       await until(() => activeNote().isActive("table"), "the table");
-      for (const [index, cell] of ["Part", "Job", "", "Nucleus", "Holds DNA"].entries()) {
-        if (index) activeNote().commands.goToNextCell();
-        if (cell) await type(cell, insert);
+      const rows = [
+        ["Part", "Job", "Found in"],
+        ["Nucleus", "Holds the DNA", "Plant and animal cells"],
+        ["Ribosome", "Builds proteins", "All cells"],
+        ["Cell wall", "Keeps the cell's shape", "Plants, fungi and bacteria"],
+      ];
+      for (const [index, cell] of rows.flat().entries()) {
+        if (index && !activeNote().commands.goToNextCell()) {
+          activeNote().chain().addRowAfter().goToNextCell().run();
+        }
+        await type(cell, insert);
       }
     },
     code: async () => {
@@ -639,28 +650,34 @@ export async function runWalkthrough({
     latex: async () => {
       await newLine();
       await heading("Microscopy");
-      await type("Microscope magnification: $M = 10 \\times 40 = 400", text => {
-        const { view } = activeNote();
-        if (!view.hasFocus()) view.focus();
-        const { from, to } = view.state.selection;
-        const insertText = () => view.state.tr.insertText(text, from, to).scrollIntoView();
-        if (!view.someProp("handleTextInput", handle => handle(view, from, to, text, insertText))) {
-          view.dispatch(insertText());
-        }
+      const formula = "M = M_o M_e = 400";
+      await type(`Total magnification: ${formula}`, insert);
+      const note = activeNote();
+      const to = note.state.selection.to;
+      const from = to - formula.length;
+      const start = note.view.coordsAtPos(from);
+      await move({ x: start.left, y: (start.top + start.bottom) / 2 }, true);
+      note.commands.setTextSelection({ from, to });
+      await caret();
+      await press(action("math.inline").keys, () => {
+        if (!activeNote().commands.toggleInlineMath()) throw new Error("Could not render the inline equation.");
       });
-      const { view } = activeNote();
-      const { from, to } = view.state.selection;
-      if (!view.someProp("handleTextInput", handle => handle(view, from, to, "$", () => view.state.tr.insertText("$")))) {
-        throw new Error("Could not render the inline equation.");
-      }
+      activeNote().commands.focus("end");
     },
     occlusion: async () => {
-      const file = await diagram();
-      signal.throwIfAborted();
-      await newLine();
+      // Masks go on the diagram pasted in the Images step.
       const note = activeNote();
-      requestOcclusion(note);
-      pastePicture(note, file);
+      const picture = await until(() => [...note.view.dom.querySelectorAll<HTMLImageElement>('img[alt="Cell diagram.png"]')]
+        .find(image => image.naturalWidth), "the cell diagram");
+      picture.scrollIntoView({ block: "center", behavior: reduced ? "instant" : "smooth" });
+      await wait(reduced ? 0 : 450);
+      const holder = picture.closest<HTMLElement>("[data-node-view-wrapper], .node-image, figure") ?? picture.parentElement!;
+      holder.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      const actions = await until(() => [...document.querySelectorAll<HTMLButtonElement>('button[aria-label="Image actions"]')]
+        .find(button => holder.contains(button)) ?? visible<HTMLButtonElement>('button[aria-label="Image actions"]'), "the image actions");
+      await activate(actions);
+      await activate(await until(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find(item => item.textContent?.trim().startsWith("Occlusion") && item.getClientRects().length), "Occlusion"));
       const frame = await until(() => {
         const element = visible(".occlusion-frame");
         const image = element?.querySelector("img");
@@ -693,22 +710,6 @@ export async function runWalkthrough({
       await activate(await button("Save masks"));
       await until(() => !visible(".occlusion-frame"), "the note with its saved mask");
       await flushCardSyncs();
-    },
-    browseCards: async () => {
-      await flushCardSyncs();
-      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
-      await activate(await button("Cards"));
-      await until(() => location.pathname === "/cards", "the card browser");
-      const input = await until(() => visible<HTMLInputElement>('input[aria-label="Search cards"]'), "card search");
-      await move(input, true, 0.15);
-      await typeIn(input, "mitochondria");
-      const row = await until(() => [...document.querySelectorAll<HTMLElement>('[data-card-row][data-loaded="true"]')]
-        .find(item => item.textContent?.includes("What do mitochondria do?") && item.getClientRects().length), "the mitochondria card");
-      await activate(row);
-      const details = buttonNamed("Show card details");
-      if (details) await activate(details);
-      const preview = await until(() => visible('[aria-label="Card details"]'), "the selected card details");
-      await move(preview);
     },
     review: async () => {
       await flushCardSyncs();
@@ -868,6 +869,10 @@ export async function runWalkthrough({
       await activate(await until(() => visible(`${nameDialog}[data-open] button[data-slot="dialog-close"]`), "Close shortcuts"));
     },
     agent: async () => {
+      // Chat is an opt-in feature in Labs.
+      await openSettings();
+      await settings(visible("#settings-nav-labs") ? "labs" : "agents");
+      await wait(1200);
       await openNote();
       // Restored by the next step, and by cleanup after a reload.
       if (!agentSettings.state.enabled) setAgentSettings({ enabled: true });
