@@ -12,6 +12,7 @@ export type OutlineHeading = {
   pos: number;
   level: number;
   end: number;
+  headingEnd: number;
   id: string | null;
   title: string;
   ancestors: readonly OutlineHeading[];
@@ -32,7 +33,7 @@ export function outline(doc: Node): readonly OutlineHeading[] {
     const level = Number(node.attrs.level);
     while (stack.length && stack[stack.length - 1].level >= level) stack.pop()!.end = pos;
     const heading: OutlineHeading = {
-      pos, level, end: doc.content.size, id: headingId(node),
+      pos, level, end: doc.content.size, headingEnd: pos + node.nodeSize, id: headingId(node),
       title: node.textContent.trim() || UNTITLED_SECTION,
       ancestors: [...stack],
     };

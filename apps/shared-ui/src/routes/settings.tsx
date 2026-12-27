@@ -1,3 +1,4 @@
+import { NoteOutlineLabs } from "@/components/settings/note-outline-section";
 import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
@@ -61,7 +62,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
-      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : []),
+      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval, copy.noteOutline, copy.sidebarHeadingDepth] : []),
       ...(canRecordLectures() ? lectureSettings : []),
     ],
     about: [copy.about],
@@ -227,6 +228,7 @@ function Settings() {
             {searchHeading("labs")}
             <div className="flex flex-col gap-4">
               {!searching && <p className="text-sm text-muted-foreground">New features you can try early. They are off until you turn them on, and may change.</p>}
+              <NoteOutlineLabs showOutline={showSetting(settingsCopy.noteOutline)} showSidebarDepth={showSetting(settingsCopy.sidebarHeadingDepth)} />
               <AgentsSection visible={setting => showSetting(setting)} shown={showSection("labs")} />
               {canRecordLectures() && (visitedSections.has("labs") || searching) && showSetting(...lectureSettings) && <LectureSection />}
             </div>

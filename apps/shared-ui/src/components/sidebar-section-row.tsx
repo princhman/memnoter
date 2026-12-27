@@ -27,8 +27,8 @@ export function SidebarSectionLabel({ title, number }: { title: string; number?:
   </>;
 }
 
-export function SidebarSectionRow({ moduleId, headingId, title, number, selected, canReorder, onClick }: {
-  moduleId: string; headingId: string; title: string; number?: string; selected: boolean; canReorder: boolean; onClick: () => void;
+export function SidebarSectionRow({ moduleId, headingId, title, number, level, selected, canReorder, onClick }: {
+  moduleId: string; headingId: string; title: string; number?: string; level: number; selected: boolean; canReorder: boolean; onClick: () => void;
 }) {
   const id = `section:${moduleId}:${headingId}`;
   const data: SectionDrag = { kind: "section", moduleId, headingId, title, number };
@@ -36,17 +36,25 @@ export function SidebarSectionRow({ moduleId, headingId, title, number, selected
   const drop = useDroppable({ id, disabled: !canReorder, data });
   const { collisions } = useDndContext();
   const edge = sectionDropEdge(collisions, id);
-  const rect = drop.isOver && edge ? drop.node.current?.getBoundingClientRect() : undefined;
+  const row = drop.isOver && edge ? drop.node.current : null;
+  const rect = row?.getBoundingClientRect();
+  let bottom = rect?.bottom;
+  if (edge === "after" && row) {
+    for (let next = row.nextElementSibling; next && Number(next.getAttribute("data-heading-level")) > level; next = next.nextElementSibling) {
+      bottom = next.getBoundingClientRect().bottom;
+    }
+  }
   return <SidebarMenuItem ref={node => { drag.setNodeRef(node); drop.setNodeRef(node); }}
-    data-sidebar-section={headingId}
+    data-sidebar-section={headingId} data-heading-level={level}
     className={`relative ${drag.isDragging ? "opacity-40" : ""}`}>
     {/* Under the dragged copy, which dnd-kit draws at z-index 999. */}
     {rect && createPortal(
       <span aria-hidden="true" data-sidebar-section-drop className="pointer-events-none fixed z-[998] h-0.5 bg-primary"
-        style={{ left: rect.left + 4, width: rect.width - 8, top: (edge === "after" ? rect.bottom : rect.top) - 1 }} />,
+        style={{ left: rect.left + 4, width: rect.width - 8, top: (edge === "after" ? bottom ?? rect.bottom : rect.top) - 1 }} />,
       document.body,
     )}
     <SidebarMenuButton isActive={selected} aria-current={selected ? "location" : undefined}
+      style={level > 1 ? { paddingInlineStart: 8 + (level - 1) * 10 } : undefined}
       title={number ? `${number} ${title}` : title}
       onPointerDown={event => { if (event.pointerType !== "touch") drag.listeners?.onPointerDown?.(event); }} onClick={onClick}>
       <SidebarSectionLabel title={title} number={number} />

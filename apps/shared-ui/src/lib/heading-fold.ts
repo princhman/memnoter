@@ -19,6 +19,7 @@ type HeadingFoldState = {
   // Yjs binding replaces the whole document when it renders, and ids are saved
   // with the note. Ids of deleted headings are kept so undo brings the fold back.
   folded: string[];
+  outlineOpening?: boolean;
   // Two sets: when a block holding decorations is edited, ProseMirror rebuilds
   // its set from scratch, so the many hidden blocks stay apart from the toggles
   // inside headings, where typing happens.
@@ -27,7 +28,12 @@ type HeadingFoldState = {
   layout: string;
 };
 
-type FoldAction = { type: "toggle"; id: string } | { type: "set"; ids: string[] };
+type Folds = Pick<HeadingFoldState, "folded" | "outlineOpening">;
+type FoldAction = { type: "toggle"; id: string } | { type: "set"; ids: string[]; outlineOpening?: boolean };
+
+export function outlineFoldIds(doc: PMNode) {
+  return outline(doc).flatMap(({ id, ancestors }) => id !== null && !ancestors.length ? [id] : []);
+}
 
 export const headingFoldKey = new PluginKey<HeadingFoldState>("heading-fold");
 
@@ -36,6 +42,7 @@ declare module "@tiptap/core" {
     headingFold: {
       toggleFold: (headingPos: number) => ReturnType;
       setFolds: (headingIds: string[]) => ReturnType;
+      foldToOutline: () => ReturnType;
       // Fold the innermost open section around the caret, or the one above
       // it when that is folded already; unfold the innermost folded one.
       foldCurrentSection: () => ReturnType;
@@ -44,32 +51,37 @@ declare module "@tiptap/core" {
   }
 }
 
-function sectionEnds(doc: PMNode): Map<number, number> {
-  return new Map(outline(doc).map(heading => [heading.pos, heading.end]));
+function foldSections(doc: PMNode, { folded, outlineOpening }: Folds) {
+  const foldedIds = new Set(folded);
+  const headings = outline(doc);
+  return headings.flatMap(({ id, pos, end, headingEnd: from }, index) => {
+    if (id === null) return [];
+    const isFolded = foldedIds.has(id);
+    // The first disclosure also reveals any text above the first heading.
+    const introEnd = outlineOpening && index === 0 ? pos : 0;
+    return end > from || introEnd
+      ? [{ heading: pos, id, from, to: end, introEnd: isFolded ? introEnd : 0, isFolded }]
+      : [];
+  });
 }
 
-function hiddenRanges(doc: PMNode, folded: string[]) {
-  if (!folded.length) return [];
-  const foldedSet = new Set(folded);
-  const ends = sectionEnds(doc);
-  const ranges: { heading: number; id: string; from: number; to: number }[] = [];
-
-  doc.forEach((node, pos) => {
-    const id = headingId(node);
-    if (id === null || !foldedSet.has(id)) return;
-    const from = pos + node.nodeSize;
-    const to = ends.get(pos)!;
-    if (to > from) ranges.push({ heading: pos, id, from, to });
+function hiddenRanges(doc: PMNode, folds: Folds = { folded: [] }) {
+  if (!folds.folded.length) return [];
+  return foldSections(doc, folds).flatMap(({ heading, id, from, to, introEnd, isFolded }) => {
+    if (!isFolded) return [];
+    const ranges = [];
+    if (introEnd) ranges.push({ heading, id, from: 0, to: introEnd });
+    if (to > from) ranges.push({ heading, id, from, to });
+    return ranges;
   });
-  return ranges;
 }
 
 export function getFoldedRanges(state: EditorState) {
-  return hiddenRanges(state.doc, headingFoldKey.getState(state)?.folded ?? []);
+  return hiddenRanges(state.doc, headingFoldKey.getState(state));
 }
 
 export function getFoldedIds(state: EditorState) {
-  return getFoldedRanges(state).map((range) => range.id);
+  return [...new Set(getFoldedRanges(state).map(range => range.id))];
 }
 
 function createToggle(view: EditorView, getPos: () => number | undefined, folded: boolean) {
@@ -96,56 +108,24 @@ function createToggle(view: EditorView, getPos: () => number | undefined, folded
 // or open, with its heading id) or a hidden block. Typing text leaves it as is,
 // so the decorations can be mapped rather than rebuilt, which is costly in long
 // notes: ProseMirror scans every decoration for each top-level block.
-function foldLayout(doc: PMNode, folded: string[]): string {
-  const foldedSet = new Set(folded);
-  const ends = sectionEnds(doc);
+function foldLayout(doc: PMNode, folds: Folds, decorations?: { hidden: Decoration[]; toggles: Decoration[] }): string {
+  const sections = foldSections(doc, folds);
   const tokens: string[] = [];
-  let hiddenUntil = -1;
+  let index = 0;
+  let hiddenUntil = sections[0]?.introEnd ?? 0;
 
   doc.forEach((node, pos) => {
-    const nodeEnd = pos + node.nodeSize;
-    if (pos < hiddenUntil) tokens.push("x");
-    const id = headingId(node);
-    if (id === null) return;
-    const end = ends.get(pos)!;
-    if (end <= nodeEnd) return;
-    const isFolded = foldedSet.has(id);
-    if (isFolded) hiddenUntil = Math.max(hiddenUntil, end);
-    tokens.push(`${isFolded ? "f" : "o"}${id}`);
-  });
-  return tokens.join(" ");
-}
-
-function buildState(doc: PMNode, folded: string[]): HeadingFoldState {
-  return {
-    folded,
-    ...buildDecorations(doc, folded),
-    layout: foldLayout(doc, folded),
-  };
-}
-
-function buildDecorations(doc: PMNode, folded: string[]) {
-  const foldedSet = new Set(folded);
-  const ends = sectionEnds(doc);
-  const hidden: Decoration[] = [];
-  const toggles: Decoration[] = [];
-  let hiddenUntil = -1;
-
-  doc.forEach((node, pos) => {
-    const nodeEnd = pos + node.nodeSize;
     if (pos < hiddenUntil) {
-      hidden.push(Decoration.node(pos, nodeEnd, { class: "section-hidden" }));
+      tokens.push("x");
+      decorations?.hidden.push(Decoration.node(pos, pos + node.nodeSize, { class: "section-hidden" }));
     }
-    const id = headingId(node);
-    // An empty heading has no id until it gets text.
-    if (id === null) return;
-
-    const end = ends.get(pos)!;
-    if (end <= nodeEnd) return;
-
-    const isFolded = foldedSet.has(id);
-    if (isFolded) hiddenUntil = Math.max(hiddenUntil, end);
-    toggles.push(
+    const section = sections[index];
+    if (section?.heading !== pos) return;
+    index++;
+    const { isFolded, id, to } = section;
+    if (isFolded) hiddenUntil = Math.max(hiddenUntil, to);
+    tokens.push(`${isFolded ? "f" : "o"}${id}`);
+    decorations?.toggles.push(
       Decoration.widget(
         pos + 1,
         (view, getPos) => createToggle(view, getPos, isFolded),
@@ -158,44 +138,45 @@ function buildDecorations(doc: PMNode, folded: string[]) {
       ),
     );
   });
+  return tokens.join(" ");
+}
 
+function buildState(doc: PMNode, folds: Folds): HeadingFoldState {
+  const decorations: { hidden: Decoration[]; toggles: Decoration[] } = { hidden: [], toggles: [] };
+  const layout = foldLayout(doc, folds, decorations);
   return {
-    hidden: DecorationSet.create(doc, hidden),
-    toggles: DecorationSet.create(doc, toggles),
+    ...folds,
+    layout,
+    hidden: DecorationSet.create(doc, decorations.hidden),
+    toggles: DecorationSet.create(doc, decorations.toggles),
   };
 }
 
 // The foldable headings whose sections hold the caret, outermost first. A
 // heading's own line counts as inside its section.
 function sectionsAround(state: EditorState) {
-  const ends = sectionEnds(state.doc);
   const { head } = state.selection;
-  const around: { pos: number; id: string }[] = [];
-
-  state.doc.forEach((node, pos) => {
-    const id = headingId(node);
-    if (id === null || pos >= head) return;
-    const end = ends.get(pos)!;
-    if (head <= end && end > pos + node.nodeSize) around.push({ pos, id });
-  });
-  return around;
+  return outline(state.doc).flatMap(({ id, pos, end, headingEnd }) =>
+    id !== null && pos < head && head <= end && end > headingEnd ? [{ pos, id }] : [],
+  );
 }
 
-function applyAction(folded: string[], action: FoldAction): string[] {
-  if (action.type === "set") return [...new Set(action.ids)];
-  return folded.includes(action.id)
-    ? folded.filter((id) => id !== action.id)
+function applyAction({ folded, outlineOpening }: Folds, action: FoldAction): Folds {
+  if (action.type === "set") return { folded: [...new Set(action.ids)], outlineOpening: action.outlineOpening ?? outlineOpening };
+  const next = folded.includes(action.id)
+    ? folded.filter(id => id !== action.id)
     : [...folded, action.id];
+  return { folded: next, outlineOpening };
 }
 
 function foldTransaction(state: EditorState, action: FoldAction): Transaction {
   const tr = state.tr.setMeta(headingFoldKey, action);
-  const next = applyAction(headingFoldKey.getState(state)?.folded ?? [], action);
+  const next = applyAction(headingFoldKey.getState(state) ?? { folded: [] }, action);
 
   // A caret inside content that is about to be hidden moves up to its heading.
   const { head } = state.selection;
   const covering = hiddenRanges(state.doc, next).find(
-    (range) => head > range.from && head < range.to,
+    (range) => (range.from === 0 || head > range.from) && head < range.to,
   );
   if (covering) {
     const heading = state.doc.nodeAt(covering.heading)!;
@@ -227,6 +208,14 @@ export const HeadingFold = Extension.create({
         (headingIds) =>
         ({ state, dispatch }) => {
           dispatch?.(foldTransaction(state, { type: "set", ids: headingIds }));
+          return true;
+        },
+      foldToOutline:
+        () =>
+        ({ state, dispatch }) => {
+          const ids = outlineFoldIds(state.doc);
+          if (!ids.length) return false;
+          dispatch?.(foldTransaction(state, { type: "set", ids, outlineOpening: true }));
           return true;
         },
       foldCurrentSection:
@@ -269,13 +258,13 @@ export const HeadingFold = Extension.create({
       new Plugin<HeadingFoldState>({
         key: headingFoldKey,
         state: {
-          init: (_, state) => buildState(state.doc, []),
+          init: (_, state) => buildState(state.doc, { folded: [] }),
           apply(tr, value) {
             const action = tr.getMeta(headingFoldKey) as FoldAction | undefined;
             if (!action && !tr.docChanged) return value;
 
-            const folded = action ? applyAction(value.folded, action) : value.folded;
-            const layout = foldLayout(tr.doc, folded);
+            const folds = action ? applyAction(value, action) : value;
+            const layout = foldLayout(tr.doc, folds);
             if (layout === value.layout) {
               // The Yjs binding replaces the whole document when it renders,
               // which drops mapped decorations; rebuild if any went missing.
@@ -283,10 +272,10 @@ export const HeadingFold = Extension.create({
               const toggles = value.toggles.map(tr.mapping, tr.doc);
               const expected = layout ? layout.split(" ").length : 0;
               if (hidden.find().length + toggles.find().length === expected) {
-                return { folded, hidden, toggles, layout };
+                return { folded: folds.folded, outlineOpening: folds.outlineOpening, hidden, toggles, layout };
               }
             }
-            return buildState(tr.doc, folded);
+            return buildState(tr.doc, folds);
           },
         },
         props: {
@@ -308,8 +297,8 @@ export const HeadingFold = Extension.create({
           }
           const { folded } = headingFoldKey.getState(newState)!;
           const { head } = newState.selection;
-          const revealed = hiddenRanges(newState.doc, folded)
-            .filter((range) => head > range.from && head < range.to)
+          const revealed = getFoldedRanges(newState)
+            .filter((range) => (range.from === 0 || head > range.from) && head < range.to)
             .map((range) => range.id);
           if (!revealed.length) return null;
 

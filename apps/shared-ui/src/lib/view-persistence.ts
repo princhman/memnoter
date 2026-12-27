@@ -1,3 +1,4 @@
+import { isTauri } from "./backend";
 import { editorHost } from "@/lib/editor-host";
 import { outline } from "./outline.ts";
 import { useEffect, useLayoutEffect } from "react";
@@ -175,7 +176,9 @@ export function restoreView(editor: Editor, moduleId: string) {
   };
 
   try {
-    if (saved) {
+    if (isTauri() && appStore.state.openNotesAsOutline && editor.commands.foldToOutline()) {
+      container.scrollTop = 0;
+    } else if (saved) {
       const { doc } = editor.state;
       const position = (value: number) => Number.isInteger(value) && value >= 0 && value <= doc.content.size;
       const headingIds = new Set(outline(doc).map(heading => heading.id));
@@ -237,6 +240,8 @@ export function usePersistedView(
       saveTimeout = undefined;
       // The editor DOM may already be gone while the module is switching.
       if (editor.isDestroyed || !editor.view.dom.isConnected) return;
+      // Keep the ordinary reading view for when the Lab is turned off.
+      if (headingFoldKey.getState(editor.state)?.outlineOpening) return;
 
       const { anchor, head } = editor.state.selection;
       saveModuleView(moduleId, {

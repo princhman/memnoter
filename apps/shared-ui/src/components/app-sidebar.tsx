@@ -171,7 +171,7 @@ function useNotePreparation(moduleId: string, isActive: boolean) {
 function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }) {
   const prepare = useNotePreparation(module.id, isActive);
   const [expanded, setExpanded] = useState(isActive);
-  const { sections, focusedKey, canReorder, loading, error } = useSidebarSections(module.id, expanded);
+  const { sections, focusedKey, canReorder, loading, error, depth } = useSidebarSections(module.id, expanded);
   const router = useRouter();
   const sectionsId = `sidebar-sections-${module.id}`;
 
@@ -200,12 +200,12 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
       onPointerDown={event => event.stopPropagation()}>
       {loading && <li className="px-2 py-1 text-xs text-muted-foreground" role="status">Loading sections…</li>}
       {error && <li className="px-2 py-1 text-xs text-muted-foreground" role="alert">Could not load sections.</li>}
-      {!loading && !error && !sections.length && <li className="px-2 py-1 text-xs text-muted-foreground">No level 1 headings</li>}
+      {!loading && !error && !sections.length && <li className="px-2 py-1 text-xs text-muted-foreground">{depth === 1 ? "No level 1 headings" : "No headings to show"}</li>}
       {sections.map(section => <SidebarSectionRow key={section.key}
           moduleId={module.id} headingId={section.key}
-          title={section.title}
+          title={section.title} level={section.level}
           number={module.heading_numbering ? section.number : undefined}
-          selected={isActive && focusedKey === section.key} canReorder={canReorder}
+          selected={isActive && focusedKey === section.key} canReorder={canReorder && section.level === 1}
           onClick={() => openSidebarSection(module.id, section.target, router)}
         />)}
     </ul>}

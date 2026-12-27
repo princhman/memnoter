@@ -14,6 +14,10 @@ function setting(id: string, label: string, description?: string, keywords?: str
 const syncActions = "Sign in Sign out Email Send code Send new code Forgot your passphrase Turn on sync Retry Delete cloud data Delete account Delete sync account Enable PDF moves between modules Resume PDF move upgrade";
 
 export const settingsCopy = {
+  noteOutline: setting("note-outline", "Open notes as an outline",
+    "Show headings when you open a note. Unfold a section to read it.", "table of contents fold"),
+  sidebarHeadingDepth: setting("sidebar-heading-depth", "Headings shown in the sidebar",
+    "Choose how many heading levels to show under an expanded note.", "top level 2 levels 3 levels all headings"),
   lecture: setting("lecture", "Lecture recording",
     "Record lectures from a note and transcribe them on this computer.", "audio transcript transcription microphone speech model"),
   lectureName: setting("lecture-name", "Recording name", undefined, "lecture title template date time number"),
