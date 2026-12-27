@@ -54,6 +54,8 @@ struct RootView: View {
     @State private var todoPdf: TodoPdfDestination?
     @State private var search = ""
     @State private var hits: [SearchHit] = []
+    /// The review bar's own back button replaces the breadcrumb: in a study, Statistics or Cards.
+    @State private var reviewHidesBreadcrumb = false
     @State private var showSettings = false
     @State private var editingName = false
     @State private var rename: NoteModule?
@@ -778,7 +780,7 @@ struct RootView: View {
                                    return
                                }
                                navigate(destination)
-                           })
+                           }, hidesBreadcrumb: $reviewHidesBreadcrumb)
                     .id(reviewModule ?? "all")
             } else if selected == "files", let client = store.client {
                 library(client)
@@ -930,7 +932,10 @@ struct RootView: View {
                     }
                     if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
                 }
-                ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
+                // A study, Statistics and Cards have their own bar, led by back.
+                if !(selected == "review" && reviewHidesBreadcrumb) {
+                    ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
+                }
             }
             // While recording, the stop button follows you around the app.
             if let recorder = store.lecture, showsLectureControl, !lectureJoinsNoteMenu, !lectureJoinsNoteTools {

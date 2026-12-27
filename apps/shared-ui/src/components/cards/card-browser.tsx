@@ -52,14 +52,36 @@ function isTyping() {
   return !!document.activeElement?.closest("input, textarea, [contenteditable], [role='dialog'], [role='menu'], [role='listbox']");
 }
 
-export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
+/** Where the browser leads; the desktop routes, or a host's own screens. */
+export interface CardBrowserActions {
+  openNote: (moduleId: string, cardId: string) => Promise<void> | void;
+  study: (cardStudy: string, moduleId?: string) => void;
+  goToNotes: (moduleId: string) => void;
+}
+
+type CardBrowserProps = {
   moduleId?: string;
   scope?: string;
   cardIds?: string[];
   showAll: () => void;
-}) {
+};
+
+export function CardBrowser(props: CardBrowserProps) {
   const router = useRouter();
   const navigateSection = useModuleSectionNavigation();
+  const actions = useMemo<CardBrowserActions>(() => ({
+    openNote: async moduleId => {
+      await router.navigate({ to: "/$moduleId", params: { moduleId }, state: { returnTo: "cards" } });
+    },
+    study: (cardStudy, moduleId) => void router.navigate({
+      to: "/review", search: { module: moduleId, cardStudy }, state: { reviewHome: reviewHomeState(router.state.location) },
+    }),
+    goToNotes: moduleId => void navigateSection("notes", moduleId),
+  }), [router, navigateSection]);
+  return <CardBrowserView {...props} actions={actions} />;
+}
+
+export function CardBrowserView({ moduleId, scope, cardIds, showAll, actions: go }: CardBrowserProps & { actions: CardBrowserActions }) {
   const { data: modules = [] } = useModules();
   const noteModule = moduleId ?? modules[0]?.id;
   const [initial] = useState(() => getCardBrowserView(scope));
@@ -224,7 +246,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
       persistCardBrowserView(scope);
       setModulePage(card.moduleId, "notes");
       requestCardReveal({ moduleId: card.moduleId, cardId: card.id, caret: true });
-      await router.navigate({ to: "/$moduleId", params: { moduleId: card.moduleId }, state: { returnTo: "cards" } });
+      await go.openNote(card.moduleId, card.id);
     } catch {
       toast.error("Could not open the card’s note");
     }
@@ -317,7 +339,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
         // The queue always respects suspensions and active burials.
         persistCardBrowserView(scope);
         const cardStudy = stageCardStudy([...selected], moduleId);
-        void router.navigate({ to: "/review", search: { module: moduleId, cardStudy }, state: { reviewHome: reviewHomeState(router.state.location) } });
+        go.study(cardStudy, moduleId);
         break;
       }
       case "tags":
@@ -420,7 +442,7 @@ export function CardBrowser({ moduleId, scope, cardIds, showAll }: {
         <p>Cards could not be loaded</p><Button variant="secondary" size="sm" onClick={() => void snapshot.refetch()}>Try again</Button>
       </div>}
       {empty && (noCards ? <NoCards action={noteModule ? "Go to notes" : "New module"}
-        onAction={() => { if (noteModule) void navigateSection("notes", noteModule); else requestApp(NEW_MODULE_EVENT); }} /> : <div className="cards-empty">
+        onAction={() => { if (noteModule) go.goToNotes(noteModule); else requestApp(NEW_MODULE_EVENT); }} /> : <div className="cards-empty">
         <p>No cards match your filters</p>
         <Button variant="secondary" size="sm" onClick={() => { updateSearch(""); updateFilters({ states: [] }); }}>Clear filters</Button>
       </div>)}
