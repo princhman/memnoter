@@ -61,6 +61,7 @@ const tourReview = "[data-onboarding-review]";
 const nameDialog = '[data-slot="dialog-content"]';
 const noteLine = "The cell membrane controls what gets in and out.";
 const organelles = "Organelles";
+const lectureTitle = "Lecture 3: The cell";
 // Pasted from lecture slides, the way most notes start.
 const structurePaste = `<p>Every cell has a membrane, cytoplasm and genetic material.</p>
 <h3>Two kinds of cell</h3>
@@ -539,7 +540,7 @@ export async function runWalkthrough({
       // step must keep their existing positions and the note beneath them.
       if (session.done.has("headings")) return;
       await click(() => activeNote().commands.focus("start"));
-      await heading("Lecture 3: The cell", 1);
+      await heading(lectureTitle, 1);
       await heading("Cell structure");
       await type(noteLine, insert);
       activeNote().commands.enter();
@@ -802,8 +803,13 @@ export async function runWalkthrough({
     },
     practiceSection: async () => {
       await activate(await sidebar("Review"), () => navigate("review", moduleId()));
-      const section = await until(() => [...document.querySelectorAll<HTMLButtonElement>('section[aria-labelledby="review-one-part"] button:not(:disabled)')]
-        .find(row => row.textContent?.includes(organelles) && row.getClientRects().length), organelles);
+      const part = 'section[aria-labelledby="review-one-part"]';
+      const row = () => [...document.querySelectorAll<HTMLButtonElement>(`${part} button:not(:disabled)`)]
+        .find(button => !button.getAttribute("aria-label")?.startsWith("Show sections") && button.textContent?.includes(organelles) && button.getClientRects().length);
+      // Organelles sits inside the lecture's heading, which starts folded.
+      const unfold = await until(() => row() ?? visible<HTMLButtonElement>(`${part} button[aria-label="Show sections in ${lectureTitle}"]`), organelles);
+      if (unfold !== row()) await activate(unfold);
+      const section = await until(row, organelles);
       await activate(section);
       await activate(await until(showButton, "the section's first card"));
     },
