@@ -2,6 +2,7 @@ import { browserHarness } from "./support/browser.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as Y from "yjs";
 
 const { createServer, webkit } = browserHarness(import.meta.url);
 
@@ -125,5 +126,121 @@ test("group editing, hover and dot focus preserve geometry while exposing syntax
         assert.deepEqual(hovered.content, resting.content, "focus and hover do not edit saved syntax or identities");
       }
     }
+  } finally { await browser?.close(); await server.close(); }
+});
+
+function clozeNote() {
+  const doc = new Y.Doc();
+  const node = (name, ...parts) => {
+    const element = new Y.XmlElement(name);
+    element.insert(0, parts.map(part => {
+      if (typeof part !== "string") return part;
+      const text = new Y.XmlText();
+      text.insert(0, part);
+      return text;
+    }));
+    return element;
+  };
+  const formula = node("mathBlock", "a^2 + b^2 = c^2");
+  formula.setAttribute("cloze", true);
+  doc.getXmlFragment("default").insert(0, [
+    node("paragraph", "Plants make {{glucose}} in the leaves"),
+    node("paragraph", "Energy is {{equal to ", node("inlineMath", "mc^2"), "}} at rest"),
+    formula,
+    node("paragraph", "Plain line"),
+  ]);
+  return Array.from(Y.encodeStateAsUpdate(doc));
+}
+
+test("the desktop setting hides cloze highlights except on the caret's line, and survives a reload", async () => {
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+    await page.addInitScript(state => {
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Biology", heading_numbering: false }];
+        if (command === "get_content") return { state, updates: [], files: [] };
+        if (command === "add_update") return { id: 1, bytes: args.bytes };
+        return [];
+      } } });
+    }, clozeNote());
+    const origin = `http://localhost:${server.httpServer.address().port}`;
+    const line = text => page.locator(".tiptap > p", { hasText: text });
+    const openNote = async () => {
+      await page.goto(`${origin}/m1`);
+      await page.locator(".tiptap .cloze-math-block .katex-display").waitFor();
+      await line("Energy").locator(".cloze-math .katex").waitFor();
+    };
+    // Which clozes are marked, in note order, and where every line sits.
+    const read = () => page.evaluate(async () => {
+      await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})));
+      const marked = selector => [...document.querySelectorAll(selector)].map(element => {
+        const { backgroundColor, boxShadow } = getComputedStyle(element);
+        const clear = "rgba(0, 0, 0, 0)";
+        const parts = [backgroundColor !== clear, boxShadow !== "none" && !boxShadow.includes(clear)];
+        if (parts[0] !== parts[1]) throw new Error(`Half-hidden highlight: ${backgroundColor}, ${boxShadow}`);
+        return parts[0];
+      });
+      const every = selector => {
+        const found = marked(selector);
+        if (!found.length || new Set(found).size !== 1) throw new Error(`Mixed highlights for ${selector}: ${found}`);
+        return found[0];
+      };
+      return {
+        text: every(".tiptap > p:nth-of-type(1) .cloze-text"),
+        mathText: every(".tiptap > p:nth-of-type(2) .cloze-text"),
+        math: every(".tiptap > p:nth-of-type(2) .cloze-math"),
+        formula: every(".tiptap .cloze-math-block .katex-display"),
+        lines: [...document.querySelectorAll(".tiptap > p")].slice(0, 2).map(p => {
+          const { x, y, width, height } = p.getBoundingClientRect();
+          return [x, y, width, height];
+        }),
+      };
+    });
+    const clickLine = async text => {
+      // The far end of the line, clear of its formula and its card dot.
+      const box = await line(text).boundingBox();
+      await line(text).click({ position: { x: box.width - 5, y: box.height / 2 } });
+      await page.waitForFunction(text => {
+        const { anchorNode } = getSelection();
+        return (anchorNode?.nodeType === 1 ? anchorNode : anchorNode?.parentElement)?.closest(".tiptap > p")?.textContent.includes(text);
+      }, text);
+    };
+    const setHidden = async hidden => {
+      await page.goto(`${origin}/settings`);
+      await page.getByRole("searchbox", { name: "Search settings" }).fill("cloze highlights");
+      const toggle = checked => page.getByRole("switch", { name: "Hide cloze highlights", checked });
+      await toggle(!hidden).click();
+      await toggle(hidden).waitFor();
+    };
+
+    await openNote();
+    await clickLine("Plain line");
+    const shown = await read();
+    assert.deepEqual({ ...shown, lines: null }, { text: true, mathText: true, math: true, formula: true, lines: null }, "highlights show by default");
+
+    await setHidden(true);
+    await openNote();
+    await clickLine("Plain line");
+    const hidden = { text: false, mathText: false, math: false, formula: false, lines: shown.lines };
+    assert.deepEqual(await read(), hidden);
+    await clickLine("Plants");
+    assert.deepEqual(await read(), { ...hidden, text: true });
+    await clickLine("Energy");
+    assert.deepEqual(await read(), { ...hidden, mathText: true, math: true });
+    // Editing a block formula shows its source, so only its own mark matters.
+    await page.locator(".tiptap .cloze-math-block .katex-display").click();
+    await page.locator(".tiptap .cloze-math-block.is-editing").waitFor();
+    const { lines: _, ...editing } = await read();
+    assert.deepEqual(editing, { text: false, mathText: false, math: false, formula: true });
+
+    await setHidden(false);
+    await openNote();
+    await clickLine("Plain line");
+    assert.deepEqual(await read(), shown);
   } finally { await browser?.close(); await server.close(); }
 });
