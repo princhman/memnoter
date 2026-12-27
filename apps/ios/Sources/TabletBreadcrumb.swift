@@ -203,13 +203,14 @@ struct TabletFilesToggle: View {
     private var open: Bool { closePreview != nil || session.filesOpen }
 
     var body: some View {
+        // A Files preview closes like any other preview, with an X.
         Button(action: closePreview ?? session.toggleFiles) {
-            Image(systemName: "sidebar.right")
+            Image(systemName: closePreview != nil ? "xmark" : "sidebar.right")
                 .frame(width: 32, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(open ? "Hide files" : "Show files")
-        .accessibilityValue(open ? "Open" : "Closed")
+        .accessibilityLabel(closePreview != nil ? "Close preview" : open ? "Hide files" : "Show files")
+        .accessibilityValue(closePreview != nil ? "" : open ? "Open" : "Closed")
         .keyboardShortcut("d", modifiers: [.command, .shift])
         .disabled(busy || (closePreview == nil && !session.ready))
     }
@@ -262,6 +263,7 @@ struct TabletTrailingControls: View {
     let noteTools: AnyView
     let pdfTools: AnyView
     var closePreview: (() -> Void)? = nil
+    var showsFilesToggle = true
 
     var body: some View {
         TabletGlassRow {
@@ -271,7 +273,7 @@ struct TabletTrailingControls: View {
             if session.pdfReader != nil {
                 pdfTools.modifier(TabletGlassPill())
             }
-            if !session.questionsOpen || session.questionsModuleId != nil {
+            if showsFilesToggle && (!session.questionsOpen || session.questionsModuleId != nil) {
                 TabletFilesToggle(session: session, busy: busy, closePreview: closePreview)
                     .buttonStyle(.plain)
                     .padding(.horizontal, 6)

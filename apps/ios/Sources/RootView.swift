@@ -1153,7 +1153,7 @@ struct RootView: View {
                     .padding(.horizontal, 4)
                     .disabled(preview != nil && (shownBusy || !previewLoaded))
                 }
-            }), closePreview: previewExpanded ? nil : preview?.close)
+            }), closePreview: previewExpanded ? nil : preview?.close, showsFilesToggle: preview == nil || !previewExpanded)
     }
 
     private func tabletNoteTools(_ session: WebSession) -> some View {
