@@ -69,6 +69,7 @@ function Tour({ onClose }: { onClose: () => void }) {
   const closing = useRef(false);
   // Set when the person uses the app mid-tour; playing again rebuilds the current step.
   const touched = useRef(false);
+  const reached = useRef(0);
   const session = useRef<TourSession>({ done: new Set() });
   const returnView = useRef({
     href: router.state.location.href,
@@ -190,7 +191,7 @@ function Tour({ onClose }: { onClose: () => void }) {
         signal,
         cursor: arrow,
         subtitle: line,
-        step: index => { setStep(index); setVeiled(false); },
+        step: index => { reached.current = index; setStep(index); setVeiled(false); },
         startAt: request.step,
         session: session.current,
         returnHref: returnView.current.href,
@@ -213,7 +214,7 @@ function Tour({ onClose }: { onClose: () => void }) {
     })().catch(reason => {
       if (signal.aborted) return;
       console.error("Onboarding walkthrough stopped:", reason);
-      setError("The tour stopped early. You can watch again or start writing.");
+      setError(`It got stuck at “${steps[reached.current]?.title}”. Watch again, or start writing.`);
       setPhase("closing");
     });
     return () => {
@@ -238,7 +239,7 @@ function Tour({ onClose }: { onClose: () => void }) {
         if (original.about) visible("#settings-nav-about")?.click();
       } catch (reason) {
         console.error("Could not clean up the tour:", reason);
-        setError("The tour module couldn’t be removed. Try again to finish cleanup.");
+        setError("The tour’s demo module couldn’t be removed.");
         setCleanupFailed(true);
         return;
       } finally {
@@ -262,9 +263,10 @@ function Tour({ onClose }: { onClose: () => void }) {
       const inside = overlay.current?.contains(event.target as Node);
       // In the tour the app keeps its keys; shortcuts apply only from the panel or with nothing focused.
       const ours = inside || event.target === document.body;
-      if (phase === "tour" && !ours) return;
+      const passive = phase === "tour" || phase === "end";
+      if (passive && !ours) return;
       if (event.key === "Tab") {
-        if (phase === "tour") return;
+        if (passive) return;
         const buttons = overlay.current?.querySelectorAll<HTMLElement>("button:not(:disabled)");
         if (!buttons?.length) return;
         const index = [...buttons].findIndex(element => element === document.activeElement);
@@ -289,7 +291,7 @@ function Tour({ onClose }: { onClose: () => void }) {
         event.stopImmediatePropagation();
         if (phase === "end") finish();
         else setPhase("closing");
-      } else if (!inside && phase !== "tour") {
+      } else if (!inside && !passive) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -322,15 +324,23 @@ function Tour({ onClose }: { onClose: () => void }) {
           onSkip={() => setPhase("closing")} />
       </div>
     </>}
-    {phase === "closing" && cleanupFailed && <div className={`tour-end ${surfaceClass}`}>
-      <p role="alert">{error}</p>
-      <Button onClick={() => { setError(""); setCleanupFailed(false); }}>Retry cleanup</Button>
+    {phase === "closing" && cleanupFailed && <div className={`tour-end ${surfaceClass}`} role="alert">
+      <div>
+        <h2>Couldn’t finish cleaning up</h2>
+        <p>{error}</p>
+      </div>
+      <div className="flex justify-end">
+        <Button size="sm" onClick={() => { setError(""); setCleanupFailed(false); }}>Retry cleanup</Button>
+      </div>
     </div>}
-    {phase === "end" && <div className={`tour-end ${surfaceClass}`}>
-      {error && <p role="status">{error}</p>}
-      <div className="flex justify-center gap-2">
-        <Button variant="secondary" onClick={startTour}><RotateCcw />Watch again</Button>
-        <Button ref={start} onClick={finish}>Start writing</Button>
+    {phase === "end" && <div className={`tour-end ${surfaceClass}`} role="status">
+      <div>
+        <h2>{error ? "The tour stopped early" : "That’s the tour"}</h2>
+        <p>{error || "Take it again any time from Help."}</p>
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" size="sm" onClick={startTour}><RotateCcw />Watch again</Button>
+        <Button ref={start} size="sm" onClick={finish}>Start writing</Button>
       </div>
     </div>}
   </div>, document.body);

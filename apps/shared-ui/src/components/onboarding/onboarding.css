@@ -68,14 +68,6 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
 @keyframes tour-icon { from { opacity: 0; transform: scale(0.55) rotate(-10deg); filter: blur(6px); } }
 @keyframes tour-leave { to { opacity: 0; transform: scale(1.02); filter: blur(4px); } }
 
-.tour-end {
-  position: absolute;
-  bottom: 22px;
-  left: 50%;
-  width: max-content;
-  max-width: calc(100% - 24px);
-  translate: -50% 0;
-}
 
 .tour-panel {
   position: absolute;
@@ -144,14 +136,22 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
 .tour-subtitle:empty { visibility: hidden; }
 .tour-subtitle[data-top] { top: 14px; bottom: auto; }
 
+/* Sits where toasts do, and leaves the app usable. */
+.tour-overlay[data-phase="end"] { pointer-events: none; }
 .tour-end {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
   display: grid;
-  gap: 8px;
-  padding: 8px;
-  text-align: center;
-  font-size: 14px;
+  gap: 12px;
+  width: min(340px, calc(100% - 32px));
+  padding: 14px 14px 12px;
+  font-size: 0.875rem;
+  pointer-events: auto;
   animation: tour-enter 240ms var(--tour-ease) both;
 }
+.tour-end h2 { margin: 0; font-size: 0.875rem; font-weight: 600; }
+.tour-end p { margin: 2px 0 0; color: var(--muted-foreground); }
 
 .tour-cursor {
   position: absolute;
