@@ -18,8 +18,8 @@
 }
 
 :root {
-    /* A note's width, which every page shares: the 760px text column plus room for fold toggles. */
-    --page-width: calc(760px + 0.8rem);
+    /* The width every page shares, a note's included: 48rem, the text column plus room for fold toggles. */
+    --page-width: 48rem;
     --background: oklch(1 0 0);
     --ghost-hover: var(--muted);
     --cloze: color-mix(in oklch, var(--primary) 70%, transparent);
@@ -249,7 +249,7 @@ body {
     display: flow-root;
     /* Fold toggles need 1.4rem left of the text. The scroll container's 1rem
        padding covers most of it, so only the rest is added, on both sides to
-       stay centred. The text column stays 760px. */
+       stay centred. The text column is the page width less that. */
     max-width: var(--page-width);
     margin: 0 auto;
     padding-inline: 0.4rem;
