@@ -214,7 +214,16 @@ function Tour({ onClose }: { onClose: () => void }) {
     })().catch(reason => {
       if (signal.aborted) return;
       console.error("Onboarding walkthrough stopped:", reason);
-      setError(`It got stuck at “${steps[reached.current]?.title}”. Watch again, or start writing.`);
+      const message = reason instanceof Error ? reason.message : String(reason);
+      if (import.meta.env.DEV) {
+        // Debug builds keep the last failures, for fixing steps.
+        try {
+          const log = JSON.parse(localStorage.getItem("memnoter:tour-failures") ?? "[]") as unknown[];
+          log.push({ at: new Date().toISOString(), step: steps[reached.current]?.id, message, stack: reason instanceof Error ? reason.stack : undefined, path: location.pathname + location.search });
+          localStorage.setItem("memnoter:tour-failures", JSON.stringify(log.slice(-20)));
+        } catch { /* Storage is optional. */ }
+      }
+      setError(`It got stuck at “${steps[reached.current]?.title}”.${import.meta.env.DEV ? ` (${message})` : ""} Watch again, or start writing.`);
       setPhase("closing");
     });
     return () => {
