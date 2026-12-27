@@ -80,7 +80,8 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
   flex-direction: column;
   gap: 4px;
   width: 196px;
-  max-height: min(420px, calc(100% - 140px));
+  /* Tall enough for an open section; only a short window scrolls the list. */
+  max-height: calc(100% - 32px - var(--tour-toasts, 0px));
   padding: 4px;
   pointer-events: auto;
 }
@@ -92,10 +93,14 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
   gap: 2px;
   min-height: 0;
   overflow-y: auto;
-  /* No scrollbar over the rows; faded edges show there is more. */
+  /* No scrollbar over the rows; a faded edge shows there is more that way. */
   scrollbar-width: none;
-  mask-image: linear-gradient(transparent, #000 10px, #000 calc(100% - 14px), transparent);
+  --fade-top: #000;
+  --fade-bottom: #000;
+  mask-image: linear-gradient(var(--fade-top), #000 12px, #000 calc(100% - 14px), var(--fade-bottom));
 }
+.tour-sections[data-more-above] { --fade-top: transparent; }
+.tour-sections[data-more-below] { --fade-bottom: transparent; }
 .tour-sections::-webkit-scrollbar { display: none; }
 
 .tour-pointer-layer {

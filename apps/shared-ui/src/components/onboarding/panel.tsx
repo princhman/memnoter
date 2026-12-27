@@ -51,6 +51,21 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
   useEffect(() => {
     list.current?.querySelector('[aria-current="step"]')?.scrollIntoView({ block: "nearest" });
   }, [step]);
+  // Fade an edge only while there are rows past it.
+  useEffect(() => {
+    const nav = list.current;
+    if (!nav) return;
+    const update = () => {
+      nav.toggleAttribute("data-more-above", nav.scrollTop > 1);
+      nav.toggleAttribute("data-more-below", nav.scrollTop + nav.clientHeight < nav.scrollHeight - 1);
+    };
+    const resize = new ResizeObserver(update);
+    resize.observe(nav);
+    for (const child of nav.children) resize.observe(child);
+    nav.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => { resize.disconnect(); nav.removeEventListener("scroll", update); };
+  }, [opened]);
 
   return <div className={`tour-panel ${surfaceClass}`} ref={panel}>
     <div className="flex items-center justify-between">
