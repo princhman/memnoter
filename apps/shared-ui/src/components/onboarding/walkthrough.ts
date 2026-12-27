@@ -537,6 +537,10 @@ export async function runWalkthrough({
         .find(heading => heading.textContent?.trim() === organelles), organelles);
       target.scrollIntoView({ block: "center" });
       await move(target, false, 0.15);
+      // The heading's actions follow the caret's heading on every editor change
+      // while the note is focused, so put the caret in the hovered heading too.
+      const section = outline(note.state.doc).find(heading => heading.title === organelles);
+      if (section) note.chain().setTextSelection(section.pos + 1).run();
       target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
       const toggle = (label: string) => until(() => visible(`[data-heading-action] button[aria-label="${label}"]`), label);
       await activate(await toggle("Focus on this section"));
