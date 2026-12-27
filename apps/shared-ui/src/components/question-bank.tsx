@@ -261,6 +261,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
   const deleteWorksheet = useDeleteWorksheet(moduleId);
   const marks = useMarks(moduleId);
   const [deletingWorksheet, setDeletingWorksheet] = useState<{ id: string; title: string } | null>(null);
+  const [deletingSource, setDeletingSource] = useState<{ name: string; ids: string[] } | null>(null);
   const [picking, setPicking] = useState(false);
   const [selectedQuestions, setSelectedQuestions] = useState<Set<string>>(new Set());
   const [worksheetTitle, setWorksheetTitle] = useState("");
@@ -493,6 +494,24 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
     } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
     finally { saving.current = false; setBusy(false); }
   };
+  // Every question cropped from one file, one deletion at a time; each receipt carries the next revision.
+  const confirmDeleteSource = async () => {
+    if (!deletingSource || !bank || busy || saving.current) return;
+    saving.current = true;
+    setBusy(true); setFailure("");
+    try {
+      let current = bank;
+      for (const questionId of deletingSource.ids) {
+        const question = current.questions[questionId];
+        if (!question || question.deleted) continue;
+        current = (await edit({ kind: "deleteQuestion", questionId, expectedRevisionId: question.revisionId })).bank;
+      }
+      setDeletingSource(null);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+      await refetch();
+    } finally { saving.current = false; setBusy(false); }
+  };
   if (activeAttempt?.moduleId === moduleId) {
     if (!savedBank) return <section className="space-y-3"><Button variant="ghost" onClick={() => setActiveAttempt(null)}>Back to questions</Button><p role={error ? "alert" : "status"}>{error ? `Could not load worksheet: ${error.message}` : "Loading worksheet…"}</p></section>;
     return <WorksheetAttempt key={`${moduleId}:${activeAttempt.id}`} moduleId={moduleId} attemptId={activeAttempt.id} bank={savedBank} nativeToolbar={nativeWorksheetToolbar} onBack={() => { closeWorksheet(); onCloseWorksheetReference?.(); }} />;
@@ -650,6 +669,18 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <Dialog open={deletingSource !== null} onOpenChange={open => { if (!open && !busy) { setDeletingSource(null); setFailure(""); } }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Delete {deletingSource?.ids.length === 1 ? "1 question" : `${deletingSource?.ids.length} questions`}?</DialogTitle>
+          <DialogDescription>Every question from “{deletingSource?.name}” will be removed from every device. The file stays in Files. This cannot be undone.</DialogDescription>
+        </DialogHeader>
+        {failure && deletingSource && <p role="alert" className="text-sm text-destructive">{failure}</p>}
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={() => { setDeletingSource(null); setFailure(""); }}>Cancel</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => void confirmDeleteSource()}>{busy ? "Deleting…" : "Delete questions"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     {!picking && worksheets.length > 0 && <section aria-label="Worksheets" className="bank-worksheet-list @container/worksheets mb-3">
       {(showAllWorksheets ? worksheets : worksheets.slice(0, 3)).map(([id, attempt]) => {
         const score = attempt.finished && savedBank ? worksheetScore(savedBank, marks, id) : null;
@@ -672,7 +703,7 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
       })}
       {worksheets.length > 3 && <button type="button" className="min-h-7 rounded-sm text-xs text-muted-foreground hover:text-foreground hover:underline" aria-expanded={showAllWorksheets} onClick={() => setShowAllWorksheets(open => !open)}>{showAllWorksheets ? "Show fewer" : `Show all ${worksheets.length} worksheets`}</button>}
     </section>}
-    {((failure && !deletingWorksheet) || error) && <p role="alert" className="mb-4 text-sm text-destructive">{failure || error?.message}</p>}
+    {((failure && !deletingWorksheet && !deletingSource) || error) && <p role="alert" className="mb-4 text-sm text-destructive">{failure || error?.message}</p>}
     {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
     {!isLoading && !questions.length && <p className="text-sm text-muted-foreground">Open a PDF and choose <span className="text-foreground">Crop question</span> to add questions.</p>}
     <div className="bank-question-list space-y-2">{shownQuestions.map(([qid, question]) => {
@@ -696,10 +727,16 @@ export function QuestionBank({ moduleId, onOpenSource, nativeToolbar = false, na
                 <span className="min-w-0 truncate" title={name}>{name}</span>
               </button>
             </h3>
-            {!picking && <ToolButton label={`Create worksheet from ${name}`} disabled={worksheetDisabled} className="shrink-0" onClick={() => {
+            {!picking && <ToolButton label={`Create worksheet from ${name}`} disabled={worksheetDisabled} className="ml-auto shrink-0" onClick={() => {
               const title = Array.from((sourceName ?? "").replace(/\.pdf$/i, "").trim()).slice(0, 120).join("");
               void startWorksheet(title, group.map(([id]) => id));
             }}><FilePlus2 /></ToolButton>}
+            {!picking && <DropdownMenu>
+              <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" className="-ml-2 shrink-0 text-muted-foreground" aria-label={`Actions for ${name}`} />}><Ellipsis /></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => { setFailure(""); setDeletingSource({ name, ids: group.map(([id]) => id) }); }}><Trash2 />Delete questions from this file</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>}
           </div>;
         } else if (questionsBySource.size > 1) {
           header = <h3 className={cn("bank-file-heading", headingClass)}><FileText size={14} className="shrink-0" />No source file</h3>;
