@@ -104,11 +104,13 @@ syncHeaderDownload();
 
 const controls = document.querySelector(".deck-controls");
 if (controls) {
-  const cards = document.querySelectorAll(".cards article");
+  const deck = document.querySelector(".cards");
+  const cards = deck.querySelectorAll("article");
   const [previous, next] = controls.querySelectorAll("button");
   let index = 0;
 
   function showCard(offset) {
+    deck.dataset.direction = offset < 0 ? "previous" : "next";
     cards[index].querySelector("details").open = false;
     index = (index + offset + cards.length) % cards.length;
     cards.forEach((card, i) => { card.hidden = i !== index; });
@@ -119,4 +121,29 @@ if (controls) {
   next.addEventListener("click", () => showCard(1));
   showCard(0);
   controls.hidden = false;
+}
+
+const flip = document.querySelector(".flip");
+if (flip) {
+  flip.disabled = false;
+  flip.addEventListener("click", () => {
+    const showAnswer = flip.getAttribute("aria-pressed") !== "true";
+    flip.setAttribute("aria-pressed", String(showAnswer));
+    flip.setAttribute("aria-label", showAnswer
+      ? "Saturn. Flip back to the question."
+      : "Name this planet. Flip to reveal the answer.");
+  });
+
+  const stack = flip.closest(".stack");
+  const tilt = window.matchMedia("(hover: hover) and (prefers-reduced-motion: no-preference)");
+  stack.addEventListener("pointermove", (event) => {
+    if (!tilt.matches) return;
+    const bounds = stack.getBoundingClientRect();
+    stack.style.setProperty("--yaw", (event.clientX - bounds.left) / bounds.width * 24 - 12 + "deg");
+    stack.style.setProperty("--pitch", 10 - (event.clientY - bounds.top) / bounds.height * 20 + "deg");
+  });
+  stack.addEventListener("pointerleave", () => {
+    stack.style.removeProperty("--yaw");
+    stack.style.removeProperty("--pitch");
+  });
 }

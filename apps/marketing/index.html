@@ -76,7 +76,50 @@
           <a hidden data-platform="linux" href="{{linux}}"></a>
         </div>
       </div>
-      <img class="runner" src="runner.webp" width="1254" height="1254" fetchpriority="high" alt="A grinning stack of flashcards racing along with a giant pencil.">
+      <div class="stack">
+        <div class="fan">
+          <button class="flip" type="button" disabled aria-label="Name this planet. Flip to reveal the answer." aria-pressed="false">
+            <span class="turn">
+              <span class="face front" aria-hidden="true">
+                <svg viewBox="0 0 400 210" fill="none">
+                  <defs>
+                    <clipPath id="planet"><circle r="73"/></clipPath>
+                    <path id="star" d="M0 -18Q1 -1 14 0Q1 1 0 18Q-1 1 -14 0Q-1 -1 0 -18" fill="currentColor"/>
+                  </defs>
+                  <g transform="translate(200 106) rotate(-22)" stroke="currentColor" stroke-width="3">
+                    <ellipse rx="158" ry="26"/>
+                    <ellipse rx="145" ry="20" stroke-width="6"/>
+                    <circle r="73" fill="var(--accent)"/>
+                    <g clip-path="url(#planet)">
+                      <path d="M-75 -53Q0 -32 75 -53M-75 -45Q0 -24 75 -45M-76 -8Q0 11 76 -8M-70 47Q0 63 70 47"/>
+                      <path d="M-76 -29Q0 -10 76 -29M-70 35Q0 51 70 35" stroke-width="10"/>
+                      <path d="M-60 57Q0 73 60 57" stroke-width="5"/>
+                    </g>
+                    <path d="M-158 0A158 26 0 0 0 158 0"/>
+                    <path d="M-145 0A145 20 0 0 0 145 0" stroke-width="6"/>
+                  </g>
+                  <use href="#star" x="78" y="54"/>
+                  <use href="#star" x="325" y="144"/>
+                  <use href="#star" transform="translate(104 82) scale(.55)"/>
+                  <use href="#star" transform="translate(300 172) scale(.55)"/>
+                  <g fill="currentColor">
+                    <circle cx="51" cy="100" r="3"/><circle cx="124" cy="26" r="3"/>
+                    <circle cx="361" cy="105" r="3"/><circle cx="268" cy="190" r="3"/>
+                  </g>
+                </svg>
+                Name this planet
+              </span>
+              <span class="face back" aria-hidden="true">Saturn</span>
+            </span>
+          </button>
+        </div>
+        <span class="hint" aria-hidden="true">
+          <svg viewBox="0 0 76 52" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M72 44Q19 55 9 6M3 20L9 5 24 15"/>
+          </svg>
+          Flip me
+        </span>
+      </div>
     </section>
 
     <section class="desk" id="try" aria-labelledby="demo-title" data-demo="writing">
