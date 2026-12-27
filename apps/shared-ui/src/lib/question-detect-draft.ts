@@ -85,13 +85,18 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
       const extent = col === 0 ? document : own;
       if (!extent) continue;
       const labels = page.parts.filter(p => p.col === col);
+      // Where to cut above a line: PAD clear of it, or halfway to the line before when they are set close.
+      const above = (y: number) => {
+        const before = Math.max(0, ...page.rows.filter(r => r.col === col && r.y0 < y - 0.002).map(r => r.y1));
+        return y - Math.min(PAD, Math.max(0, (y - before) / 2));
+      };
 
       // What precedes the first label here continues the question from before.
       let lead = rows.filter(r => !labels.length || r.y0 < labels[0].s - 0.002);
-      let stop = labels.length ? labels[0].s - PAD : floor;
+      let stop = labels.length ? above(labels[0].s) : floor;
       let ended = false;
       const end = lead.find(r => ENDS.test(r.t.trim()));
-      if (end) { stop = Math.min(stop, end.y0 - PAD); ended = true; }
+      if (end) { stop = Math.min(stop, above(end.y0)); ended = true; }
       const total = page.totals.find(t => t.col === col && t.y0 < stop);
       if (total) { stop = Math.min(stop, total.y1 + PAD); ended = true; }
       lead = lead.filter(r => r.y0 < stop);
@@ -108,7 +113,7 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
         // "1 (a) Find" opens both on one row: the row is the part's, not the question's.
         const shared = later.some(q => q.s <= label.s + PAD && q.depth > label.depth);
         const next = later.find(q => q.s > label.s + PAD);
-        const bottom = Math.min(label.e, next ? next.s - PAD : floor);
+        const bottom = Math.min(label.e, next ? above(next.s) : floor);
         // Parts set out in columns share a row: each takes its own stretch of it.
         let across = extent;
         const beside = labels.filter(q => q !== label && Math.abs(q.s - label.s) <= PAD && q.depth === label.depth);
@@ -124,7 +129,7 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
             .replace(/^\s*(question|exercise|problem|topic|stage|q)\.?/i, "").replace(/[^\p{L}\p{N}]/gu, "");
           // So is a lone "8. (continued)" at the top of a page.
           const header = bottom - label.s < 0.035 && inside.every(r => BOILERPLATE.test(r.t));
-          if (!header && (!leadsToPart || words.length > 4)) addBox(node, pageIndex, across, label.s - PAD, bottom);
+          if (!header && (!leadsToPart || words.length > 4)) addBox(node, pageIndex, across, above(label.s), bottom);
         }
         running = n === labels.length - 1 && label.e >= page.bottom - 0.001 ? node : null;
       });
