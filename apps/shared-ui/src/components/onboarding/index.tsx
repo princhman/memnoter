@@ -8,7 +8,7 @@ import { useActiveEditor } from "@/lib/active-editor-context";
 import { useBankGate } from "@/lib/question-bank";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import { cleanUpOnboardingModule, isOnboardingModule, ONBOARDING_SEEN, prepareOnboardingCleanup, REPLAY_ONBOARDING } from "@/lib/onboarding";
-import { call, isOnboardingSandbox } from "@/lib/backend";
+import { call, isOnboardingSandbox, isTauri } from "@/lib/backend";
 import { toast } from "sonner";
 import { flushAll } from "@/lib/write-lifecycle";
 import { OnboardingIntro } from "./intro";
@@ -46,7 +46,15 @@ function shouldOpen() {
 }
 
 export function Onboarding() {
-  const [open, setOpen] = useState(shouldOpen);
+  const [open, setOpen] = useState(() => shouldOpen() && (!isTauri() || isOnboardingSandbox()));
+  useEffect(() => {
+    // A debug desktop build opens the tour by itself only on an offline
+    // preview vault; on a copy of real notes it would stop at the first step.
+    if (!isTauri() || isOnboardingSandbox() || !shouldOpen()) return;
+    void call<{ offlinePreview: boolean }>("sync_status")
+      .then(status => { if (status.offlinePreview) setOpen(true); })
+      .catch(() => { /* Leave the tour closed. */ });
+  }, []);
   useEffect(() => {
     const replay = () => setOpen(true);
     window.addEventListener(REPLAY_ONBOARDING, replay);
