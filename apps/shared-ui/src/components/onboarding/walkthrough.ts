@@ -217,6 +217,13 @@ export async function runWalkthrough({
     throw new Error(`Could not open ${missing}.`);
   }
 
+  // Whether the subtitle's column (centered, see .tour-subtitle) is over this
+  // box's columns. A target beside it, like the sidebar, never needs clearing.
+  function besideSubtitle(rect: DOMRect) {
+    const width = Math.min(760, window.innerWidth - 2 * (196 + 32));
+    const left = (window.innerWidth - width) / 2;
+    return rect.right > left - 12 && rect.left < left + width + 12;
+  }
   // A hand reaching for a target: longer for farther ones, along a slight arc,
   // picking up speed and settling gently.
   async function move(
@@ -226,7 +233,7 @@ export async function runWalkthrough({
     let rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
     // A target taller than half the window (a whole page) is pointed at in
     // its middle: the subtitle may cover its lower part.
-    if (rect && target instanceof HTMLElement && !drag && rect.height < window.innerHeight / 2) {
+    if (rect && target instanceof HTMLElement && !drag && rect.height < window.innerHeight / 2 && besideSubtitle(rect)) {
       lower();
       await scrollClear(target, rect.bottom);
       rect = target.getBoundingClientRect();
