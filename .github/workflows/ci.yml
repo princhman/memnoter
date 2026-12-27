@@ -123,6 +123,17 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # No pip cache: it needs lsb_release, which the image lacks.
+      - uses: actions/setup-python@v5
+        if: matrix.shard != 'benchmark'
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install -r scripts/proof-requirements.txt
+        if: matrix.shard != 'benchmark'
+      - name: Normalize Ubuntu cloud mirrors
+        if: matrix.shard != 'benchmark'
+        # Runner cloud mirrors can stall dependency installation before tests start.
+        run: python3 scripts/ci/normalize-ubuntu-mirrors.py
       # Anki dialog coverage uses the real Rust command harness, which links C.
       - name: Install a C toolchain
         if: matrix.shard != 'benchmark'
@@ -137,14 +148,6 @@ jobs:
         if: matrix.shard != 'benchmark'
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - run: pnpm install --frozen-lockfile
-      - uses: actions/setup-python@v5
-        if: matrix.shard != 'benchmark'
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: scripts/proof-requirements.txt
-      - run: python3 -m pip install -r scripts/proof-requirements.txt
-        if: matrix.shard != 'benchmark'
       - run: pnpm --filter memnoter-shared-ui test:ci --skip-benchmark --test-shard=${{ matrix.shard }}/16
         if: matrix.shard != 'benchmark'
       - name: Run the benchmark
