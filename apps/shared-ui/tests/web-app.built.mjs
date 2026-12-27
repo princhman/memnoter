@@ -525,7 +525,9 @@ test("an Anki deck with an image imports, counts the local study day and exports
       const { day, midnight } = await page.evaluate(() => ({ day: window.studyDays[0], midnight: new Date().setHours(0, 0, 0, 0) }));
       assert.equal((typeof day === "string" ? JSON.parse(day) : day).start, midnight);
 
-      await page.evaluate(() => window.dispatchEvent(new CustomEvent("memnoter:export-cards", { detail: {} })));
+      await page.keyboard.press("Control+k");
+      await page.getByRole("combobox", { name: "Search modules and commands" }).fill("export cards");
+      await page.getByRole("option", { name: /^Export cards/ }).click();
       await page.getByRole("dialog", { name: "Export cards" }).waitFor();
       await capture(page, "card-export");
       const [download] = await Promise.all([page.waitForEvent("download"), button(page, "Export").click()]);

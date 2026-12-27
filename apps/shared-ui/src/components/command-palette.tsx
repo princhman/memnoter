@@ -42,6 +42,7 @@ import {
   type Command,
 } from "@/lib/commands";
 import { exportCardsLabel, requestCardExport } from "@/lib/card-export";
+import { hasWebShell } from "@/lib/web-shell";
 import { FIND_EVENT, requestApp } from "@/lib/app-events";
 import { requestFind } from "@/lib/find-request";
 import { getRecentModuleIds } from "@/lib/recent-modules";
@@ -179,7 +180,7 @@ function useBuiltinCommands(cardScope?: string) {
   }, [currentModule]);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() && !hasWebShell()) return;
     return registerCommand({
       id: "cards.export", title: exportCardsLabel, icon: Download,
       keywords: ["Anki", "CSV"],
