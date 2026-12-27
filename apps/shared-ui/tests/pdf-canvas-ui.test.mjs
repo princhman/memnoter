@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright';
 import * as Y from 'yjs';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
+import { zoomPdfOut } from './support/pdf-view.mjs';
 import { textPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
 import { readPdfCanvasMarks, createPdfCanvasMark, updatePdfTextBox } from '../src/lib/pdf-canvas-marks.ts';
 
@@ -19,7 +20,6 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
       if (command === 'save_annotation_update') { Y.applyUpdate(disk, new Uint8Array(args.bytes)); saves++; }
       return { state: Array.from(Y.encodeStateAsUpdate(disk)), revision: saves, generation: 'test' };
     });
-    await page.addInitScript(() => { if (!localStorage.getItem('pdf-view:workspace')) localStorage.setItem('pdf-view:workspace', JSON.stringify({ zoom: 1 })); });
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async (command, args) => {
       if (command === 'modules') return [{ id: 'note', name: 'Research' }];
       if (command === 'add_update') return { id: 1, bytes: args.bytes };
@@ -34,6 +34,8 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await page.goto(url);
     await page.locator('[data-pdf-page="1"] .textLayer span').first().waitFor();
     const button = name => page.getByRole('button', { name, exact: true });
+    // Writing space beside the page needs a page narrower than the pane.
+    await zoomPdfOut(page);
     await button('Draw on PDF').click();
     await button('Colour and thickness').click();
     await button('Red').click();
@@ -95,11 +97,15 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     const moved = await button('Move text box').boundingBox();
     assert.ok(Math.abs(moved.x - handle.x - 30) < 1, JSON.stringify({ box, handle, moved }));
     await button('Undo').click();
-    const restored = await button('Move text box').boundingBox();
-    assert.ok(Math.abs(restored.x - handle.x) < 1 && Math.abs(restored.y - handle.y) < 1);
+    // The viewer moves the box a render after the click.
+    const boxAt = target => page.waitForFunction(({ x, y }) => {
+      const at = document.querySelector('button[aria-label="Move text box"]')?.getBoundingClientRect();
+      return at && Math.abs(at.x - x) < 1 && (y === undefined || Math.abs(at.y - y) < 1);
+    }, target, { timeout: 5000 });
+    await boxAt(handle);
     assert.equal(await text.inputValue(), 'Outside the page');
     await button('Redo').click();
-    assert.ok(Math.abs((await button('Move text box').boundingBox()).x - moved.x) < 1);
+    await boxAt({ x: moved.x });
     await button('Pan PDF').click();
     await page.mouse.move(box.x + 180, box.y + 90); await page.mouse.down();
     await page.mouse.move(box.x + 40, box.y + 90, { steps: 15 }); await page.mouse.up();
@@ -108,13 +114,12 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     assert.equal(expected.length, 2);
     assert.equal(expected.find(mark => mark.kind === 'text').body, 'Outside the page');
     assert.ok(expected.find(mark => mark.kind === 'text').x > 1.1);
-    const left = await page.locator('[data-pdf-page="1"]').evaluate(el => el.getBoundingClientRect().left);
     await page.goto(`http://localhost:${server.httpServer.address().port}/files`);
     await page.goto(url);
     await text.waitFor();
     assert.equal(await text.inputValue(), 'Outside the page');
     assert.deepEqual(readPdfCanvasMarks(disk), expected);
-    assert.ok(Math.abs(left - await page.locator('[data-pdf-page="1"]').evaluate(el => el.getBoundingClientRect().left)) < 1);
+    await zoomPdfOut(page);
     const percent = parseInt(await page.getByLabel('Zoom level').textContent(), 10);
     await button('Zoom in').click();
     await page.getByLabel('Zoom level').filter({ hasText: `${percent + 10}%` }).waitFor();
@@ -218,8 +223,12 @@ for (const engineName of ['webkit', 'chromium']) test(`Desktop PDF stops at half
     assert.ok(await text.evaluate(el => el.getBoundingClientRect().right <= el.closest('.pdf-viewport').getBoundingClientRect().right));
   }, false, engine);
 });
-for (const [platform, ios] of [['desktop', false], ['iPad', true], ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)']]) {
-  test(`PDF fits the pane only without saved zoom (${platform})`, async () => {
+for (const [platform, ios, name] of [
+  ['desktop', false, 'PDF opens at the full pane width even with a saved zoom'],
+  ['iPad', true, 'PDF fits the pane only without saved zoom'],
+  ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 'PDF fits the pane only without saved zoom'],
+]) {
+  test(`${name} (${platform})`, async () => {
     await regression(async ({page, url}) => {
       // Unmount the viewer without starting a second Files router while
       // seeding localStorage for the next open.
@@ -240,7 +249,7 @@ for (const [platform, ios] of [['desktop', false], ['iPad', true], ['iPhone', 'M
       await page.evaluate(() => localStorage.setItem('pdf-view:workspace', JSON.stringify({page: 2, zoom: 1})));
       await page.goto(url);
       await sheet.waitFor();
-      assert.equal((await sheet.boundingBox()).width, 400);
+      assert.equal((await sheet.boundingBox()).width, ios ? 400 : 560);
     }, ios, browserHarness(import.meta.url).webkit);
   });
 }

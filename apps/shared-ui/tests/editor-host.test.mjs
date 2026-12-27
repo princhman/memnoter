@@ -1512,16 +1512,19 @@ test('native Files opens a module Word document and a standalone presentation in
     });
     await page.locator('.word-editor .layout-page').first().waitFor();
     const row = page.getByRole('toolbar', { name: 'Document formatting' });
-    const editing = row.getByRole('button', { name: 'Editing', exact: true });
+    // The document's controls have their own row above the formatting tools.
+    const editing = page.getByRole('button', { name: 'Editing', exact: true });
+    const table = row.getByRole('button', { name: 'Table', exact: true });
     const bold = row.getByRole('button', { name: 'Bold', exact: true });
     await editing.waitFor();
     const paragraph = page.locator('.word-editor .layout-page .layout-paragraph').first();
     await paragraph.tap({ position: { x: 10, y: 8 } });
     const dismiss = page.getByRole('button', { name: 'Hide keyboard' });
     await dismiss.waitFor({ timeout: 5000 });
-    await bold.scrollIntoViewIfNeeded();
+    const controls = await editing.boundingBox();
+    assert.ok(controls.y + controls.height <= (await bold.boundingBox()).y, 'formatting sits below the document controls');
+    await table.scrollIntoViewIfNeeded();
     assert.ok(await row.evaluate(element => element.scrollLeft > 0), 'formatting scrolls into reach on the phone');
-    assert.equal((await editing.boundingBox()).y, (await bold.boundingBox()).y);
     await dismiss.tap();
     await dismiss.waitFor({ state: 'hidden', timeout: 3000 });
     assert.equal(await page.evaluate(() => document.activeElement.isContentEditable), false);

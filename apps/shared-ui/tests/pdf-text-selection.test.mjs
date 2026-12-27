@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
+import { zoomPdfOut } from './support/pdf-view.mjs';
 import { formulaPage, inlineMathPdfBytes, mathPdfBytes, textPdfBytes, twoColumnPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
 
 test('PDF text selections quote only on demand, with per-page sources and reader lifecycle guards', async () => {
@@ -112,7 +113,6 @@ test('PDF text menu stays in view on a zoomed PDF panned to the right', async ()
     await server.listen();
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 300, height: 800 } });
-    await page.addInitScript(() => localStorage.setItem('pdf-view:pan', JSON.stringify({ zoom: 1 })));
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
       if (command === 'list_documents') return [{ kind: 'pdf', id: 'pan', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';
@@ -124,8 +124,9 @@ test('PDF text menu stays in view on a zoomed PDF panned to the right', async ()
     const first = page.locator('[data-pdf-page="1"] .textLayer span').filter({ hasText: 'Page 1 first line' });
     await first.waitFor();
     const zoomIn = page.getByRole('button', { name: 'Zoom in' });
-    for (let step = 0; step < 15; step++) await zoomIn.click();
-    await page.getByLabel('Zoom level').filter({ hasText: '250%' }).waitFor();
+    // It opens at the pane's width, 75%.
+    for (let step = 0; step < 18; step++) await zoomIn.click();
+    await page.getByLabel('Zoom level').filter({ hasText: '255%' }).waitFor();
     const viewport = page.locator('.pdf-viewport');
     await page.waitForFunction(() => { const v = document.querySelector('.pdf-viewport'); return v.scrollWidth > v.clientWidth + 100; });
     // Pan right so the first line's end sits near the viewport's right edge.
@@ -157,8 +158,6 @@ test('PDF text menu stays anchored during selection and scrolling', async () => 
     await server.listen();
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
-    // The drag spans two pages, so both must be visible at once.
-    await page.addInitScript(() => localStorage.setItem('pdf-view:drag', JSON.stringify({ zoom: 1.375 })));
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
       if (command === 'list_documents') return [{ kind: 'pdf', id: 'drag', moduleId: 'note', name: 'Reading.pdf', size: 1000, pageCount: 3, available: true }];
       if (command === 'document_path') return '/reading.pdf';
@@ -169,6 +168,8 @@ test('PDF text menu stays anchored during selection and scrolling', async () => 
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/drag`);
     const first = page.locator('[data-pdf-page="1"] .textLayer span').filter({ hasText: 'Page 1 first line' });
     await first.waitFor();
+    // The drag spans two pages, so both must be visible at once.
+    await zoomPdfOut(page);
     const box = await first.boundingBox();
     const y = box.y + box.height / 2;
     const menu = page.getByRole('button', { name: 'Quote text', exact: true });
