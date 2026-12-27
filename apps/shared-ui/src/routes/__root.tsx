@@ -311,7 +311,7 @@ const NormalRootLayout = () => {
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
             <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}
-              style={dockedPanel ? { paddingRight: dockedPanel } : undefined}>
+              style={dockedPanel ? { paddingRight: dockedPanel, "--docked-panel-width": `${dockedPanel}px` } as CSSProperties : undefined}>
               <div className={`app-header-path flex items-center ${compactPdfHeader ? "min-w-0" : "h-8 flex-1"}`}>
                 <FileBreadcrumb />
               </div>

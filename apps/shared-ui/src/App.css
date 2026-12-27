@@ -170,9 +170,10 @@ body {
 
 .app-header-path {
     /* The inset ends at the wrapper's right edge, so the difference in widths
-       is its left offset, including every frame of the sidebar transition. */
+       is its left offset, including every frame of the sidebar transition.
+       A docked side panel takes its width off the header's right. */
     --navigation-space: max(8px, calc(
-        100% - 100vw + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)
+        100% + var(--docked-panel-width, 0px) - 100vw + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)
         + var(--app-toolbar-controls-width, 6.5rem) + var(--app-traffic-lights-width, 0px) + 12px
     ));
     padding-left: var(--navigation-space);
