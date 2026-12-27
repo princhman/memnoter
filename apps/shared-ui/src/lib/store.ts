@@ -3,6 +3,8 @@ import { capabilities, postNativeEvent, isSecondaryWindow, isTauri, listen, wind
 import { createStore, useSelector } from "@tanstack/react-store";
 
 export type SidebarHeadingDepth = 1 | 2 | 3 | "all";
+export const paragraphSpacings = { compact: 0.6, normal: 1, relaxed: 1.5, spacious: 2 } as const;
+export type ParagraphSpacing = keyof typeof paragraphSpacings;
 
 export type ModulePage = "notes" | "questions";
 
@@ -44,6 +46,7 @@ type appState = {
   swipeToNavigate: boolean;
   openNotesAsOutline: boolean;
   sidebarHeadingDepth: SidebarHeadingDepth;
+  paragraphSpacing: ParagraphSpacing;
 };
 
 declare global {
@@ -54,6 +57,7 @@ const RECENT_LIMIT = 20;
 
 const STORAGE_KEY = "app-state";
 const SIDEBAR_HEADING_DEPTH_KEY = "app-preference:sidebarHeadingDepth";
+const PARAGRAPH_SPACING_KEY = "app-preference:paragraphSpacing";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
 const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline"] as const;
@@ -77,7 +81,12 @@ const defaultState: appState = {
   swipeToNavigate: true,
   openNotesAsOutline: false,
   sidebarHeadingDepth: 1,
+  paragraphSpacing: "normal",
 };
+
+function parseParagraphSpacing(value: unknown): ParagraphSpacing {
+  return typeof value === "string" && value in paragraphSpacings ? value as ParagraphSpacing : "normal";
+}
 
 function parseSidebarHeadingDepth(value: unknown): SidebarHeadingDepth {
   if (value === "all") return value;
@@ -90,6 +99,7 @@ function normalizeState(value: Partial<appState> | null): appState {
   const state = { ...defaultState, ...value };
   state.autoCorrectPastedImages = state.autoCorrectPastedImages === true;
   state.sidebarHeadingDepth = parseSidebarHeadingDepth(state.sidebarHeadingDepth);
+  state.paragraphSpacing = parseParagraphSpacing(state.paragraphSpacing);
   const pages = state.modulePageByModule;
   state.modulePageByModule = pages && typeof pages === "object" && !Array.isArray(pages)
     ? Object.fromEntries(Object.entries(pages).filter(([, page]) => page === "notes" || page === "questions"))
@@ -117,6 +127,7 @@ function loadState(): appState {
       view[name] = stored === null ? mainState[name] : stored === "true";
     }
     view.sidebarHeadingDepth = parseSidebarHeadingDepth(localStorage.getItem(SIDEBAR_HEADING_DEPTH_KEY) ?? mainState.sidebarHeadingDepth);
+    view.paragraphSpacing = parseParagraphSpacing(localStorage.getItem(PARAGRAPH_SPACING_KEY) ?? mainState.paragraphSpacing);
     const navigation = localStorage.getItem(MODULE_NAVIGATION_KEY);
     view.moduleNavigation = navigation ? JSON.parse(navigation) ?? {} : mainState.moduleNavigation;
     return view;
@@ -135,7 +146,7 @@ export function saveState() {
   window.clearTimeout(saveTimeout);
   saveTimeout = undefined;
   if (capabilities.nativeViewState) {
-    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, ...viewState } = appStore.state;
+    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, ...viewState } = appStore.state;
     postNativeEvent("viewState", viewState);
     return;
   }
@@ -230,6 +241,11 @@ if (isTauri()) {
       appStore.setState(state => ({ ...state, moduleNavigation }));
       return;
     }
+    if (event.key === PARAGRAPH_SPACING_KEY) {
+      const paragraphSpacing = parseParagraphSpacing(event.newValue);
+      appStore.setState(state => ({ ...state, paragraphSpacing }));
+      return;
+    }
     if (event.key === SIDEBAR_HEADING_DEPTH_KEY) {
       const sidebarHeadingDepth = parseSidebarHeadingDepth(event.newValue);
       appStore.setState(state => ({ ...state, sidebarHeadingDepth }));
@@ -280,6 +296,14 @@ export function setSidebarHeadingDepth(value: string) {
   appStore.setState(state => ({ ...state, sidebarHeadingDepth }));
 }
 
+export function setParagraphSpacing(value: string) {
+  const paragraphSpacing = parseParagraphSpacing(value);
+  if (isTauri()) {
+    try { localStorage.setItem(PARAGRAPH_SPACING_KEY, paragraphSpacing); } catch { /* Storage may be unavailable. */ }
+  }
+  appStore.setState(state => ({ ...state, paragraphSpacing }));
+}
+
 export function setSwipeToNavigate(enabled: boolean) {
   setPreference("swipeToNavigate", enabled);
 }
@@ -313,5 +337,17 @@ if (capabilities.nativeViewState) {
   });
   void listen<boolean>("skip-cards-created-today", ({ payload }) => {
     if (appStore.state.skipCardsCreatedToday !== payload) setSkipCardsCreatedToday(payload);
+  });
+}
+
+// The Editor setting reaches notes and agent replies through one CSS variable.
+if (typeof document !== "undefined" && isTauri()) {
+  const apply = (spacing: ParagraphSpacing) => document.documentElement.style.setProperty("--paragraph-spacing", String(paragraphSpacings[spacing]));
+  apply(appStore.state.paragraphSpacing);
+  let applied = appStore.state.paragraphSpacing;
+  appStore.subscribe(() => {
+    if (appStore.state.paragraphSpacing === applied) return;
+    applied = appStore.state.paragraphSpacing;
+    apply(applied);
   });
 }

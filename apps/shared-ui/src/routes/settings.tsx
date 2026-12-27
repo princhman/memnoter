@@ -16,6 +16,7 @@ import LocalBackupSection from "@/components/settings/local-backup-section";
 import BackupsSection from "@/components/settings/backups-section";
 import ReviewSection from "@/components/settings/review-section";
 import SpellingSection from "@/components/settings/spelling-section";
+import { ParagraphSpacingSetting } from "@/components/settings/paragraph-spacing-section";
 import LectureSection from "@/components/settings/lecture-section";
 import { canRecordLectures } from "@/lib/lecture";
 import { capabilities, isSecondaryWindow, isTauri, call } from "@/lib/backend";
@@ -58,7 +59,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(isTauri() ? [copy.sidebarHeadingDepth] : []), ...moduleSettings],
-    editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
+    editor: [...(isTauri() ? [copy.paragraphSpacing] : []), copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
@@ -218,6 +219,7 @@ function Settings() {
           <section id="settings-section-editor" aria-labelledby="settings-nav-editor" tabIndex={-1} hidden={!showSection("editor")}>
             {searchHeading("editor")}
             {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
+              {isTauri() && showSetting(settingsCopy.paragraphSpacing) && <ParagraphSpacingSetting />}
               {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
             </div>}

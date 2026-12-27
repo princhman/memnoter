@@ -40,6 +40,8 @@ export const settingsCopy = {
     "Blend compatible images into the note background when you paste or drop them."),
   adaptExistingImages: setting("adapt-existing-images", "Adapt existing images",
     "Adapt saved still images in notes across all modules."),
+  paragraphSpacing: setting("paragraph-spacing", "Space between paragraphs",
+    "In notes and agent chat replies.", "line spacing paragraph gap compact relaxed"),
   spelling: setting("spelling", "Spelling language",
     "The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter."),
   learnAhead: setting("learn-ahead", "Learn ahead",
