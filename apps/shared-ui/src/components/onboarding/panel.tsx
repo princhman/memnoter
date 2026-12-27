@@ -1,5 +1,5 @@
 import { Hand, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, SkipForward } from "lucide-react";
-import { useEffect, useRef, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { surfaceClass } from "@/components/ui/surface";
@@ -18,6 +18,17 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
 }) {
   const list = useRef<HTMLElement>(null);
   const current = steps[step];
+  const here = sections.find(section => section.steps.includes(current))?.id;
+  // Sections open and close without moving the tour; the current one opens as the tour reaches it.
+  const [opened, setOpened] = useState(() => new Set(here ? [here] : []));
+  useEffect(() => {
+    if (here) setOpened(value => value.has(here) ? value : new Set(value).add(here));
+  }, [here]);
+  const toggle = (id: NonNullable<typeof here>) => setOpened(value => {
+    const next = new Set(value);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
   const panel = useRef<HTMLDivElement>(null);
   // Toasts share the bottom-right corner: lift the panel above them.
   useEffect(() => {
@@ -57,13 +68,18 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
         <Hand aria-hidden="true" />Welcome
       </Button>
       {sections.map(({ id, title, icon: Icon, steps: inside }) => {
-        const open = inside.includes(current);
+        const open = opened.has(id);
         return <div key={id}>
-          <Button variant={open ? "pressed" : "ghost"} size="sm" className="w-full justify-start" aria-expanded={open}
-            onClick={() => onJump(steps.indexOf(inside[0]))}>
-            <Icon aria-hidden="true" />{title}
-            {open ? <ChevronDown aria-hidden="true" className="ml-auto" /> : <ChevronRight aria-hidden="true" className="ml-auto" />}
-          </Button>
+          <div className="flex items-center gap-0.5">
+            <Button variant={id === here ? "pressed" : "ghost"} size="sm" className="min-w-0 flex-1 justify-start"
+              onClick={() => onJump(steps.indexOf(inside[0]))}>
+              <Icon aria-hidden="true" /><span className="truncate">{title}</span>
+            </Button>
+            <Button variant="ghost" size="icon-sm" aria-label={`${open ? "Hide" : "Show"} ${title} steps`} aria-expanded={open}
+              onClick={() => toggle(id)}>
+              {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            </Button>
+          </div>
           {open && <div className="flex flex-col">
             {inside.map(item => <Button key={item.id} variant="ghost" size="xs"
               className="w-full justify-start pl-7 font-normal aria-[current=step]:bg-accent aria-[current=step]:text-link"

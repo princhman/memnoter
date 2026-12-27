@@ -100,7 +100,11 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
   gap: 2px;
   min-height: 0;
   overflow-y: auto;
+  /* No scrollbar over the rows; faded edges show there is more. */
+  scrollbar-width: none;
+  mask-image: linear-gradient(transparent, #000 10px, #000 calc(100% - 14px), transparent);
 }
+.tour-sections::-webkit-scrollbar { display: none; }
 
 .tour-pointer-layer {
   position: fixed;
