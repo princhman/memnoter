@@ -3,7 +3,7 @@ import test from 'node:test';
 import { detectQuestionLabels } from '../src/lib/question-detect.ts';
 import { draftQuestions } from '../src/lib/question-detect-draft.ts';
 import { pageWords } from '../src/lib/question-detect-words.ts';
-import { answerSpace, contentSpans, Ink, invisibleFonts, pageGraphics } from '../src/lib/question-detect-space.ts';
+import { answerSpace, clearCut, contentSpans, Ink, invisibleFonts, pageGraphics } from '../src/lib/question-detect-space.ts';
 
 // A page from [x, y, text] lines; every word is 0.008 wide per character.
 function page(...lines) {
@@ -205,4 +205,24 @@ test('a part named in running text is not a part of its own', () => {
   assert.deepEqual(tree([questions[0]]), [['A2', ['i', 'ii']]]);
   const ii = questions[0].children[1].boxes[0].rect;
   assert.ok(ii.x < 0.12 && ii.x + ii.width > 0.6, '(ii) keeps its whole row');
+});
+
+test('closely set parts are cut between their lines, not through them', () => {
+  const lines = ['(i) f x y := y x', '(ii) g x y := x z', '(iii) h x x := x'];
+  // 0.014 of text every 0.016 of the page, as in a list with no extra spacing.
+  const { questions } = draft([page([0.08, 0.1, `1. ${filler}`], ...lines.map((text, i) => [0.12, 0.2 + i * 0.016, text]), [0.08, 0.5, `2. ${filler}`])]);
+  questions[0].children.forEach((part, i) => {
+    const { y, height } = part.boxes[0].rect, text = 0.2 + i * 0.016;
+    assert.ok(y <= text && y + height >= text + 0.014, `(${part.label}) holds its whole line`);
+    if (i) assert.ok(y >= text - 0.002, `(${part.label}) leaves out the line above`);
+    if (i < 2) assert.ok(y + height <= text + 0.016, `(${part.label}) leaves out the line below`);
+  });
+});
+
+test('a cut that lands on letters moves to the nearest blank row', () => {
+  const cut = (rows, at) => clearCut(row => rows[row] === '#', at, 3);
+  assert.equal(cut('###..###', 4), 4);
+  assert.equal(cut('###..###', 2), 4);
+  assert.equal(cut('###..###', 6), 4);
+  assert.equal(cut('########', 4), 4);
 });
