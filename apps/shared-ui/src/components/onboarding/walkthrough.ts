@@ -230,6 +230,17 @@ export async function runWalkthrough({
     await act();
     if (settle) await wait(380);
   }
+  // WebKit can keep drawing the caret at its old place after a programmatic
+  // insert. Reapplying the unchanged selection makes it repaint (see Tiptap.tsx).
+  function redrawCaret() {
+    const editable = document.activeElement;
+    if (!(editable instanceof HTMLElement) || !editable.isContentEditable) return;
+    const selection = document.getSelection();
+    if (!selection?.isCollapsed || selection.rangeCount !== 1) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
   async function type(text: string, insert: (text: string) => void) {
     if (reduced) {
       insert(text);
@@ -239,6 +250,7 @@ export async function runWalkthrough({
     cursor.dataset.typing = "";
     for (const character of text) {
       insert(character);
+      redrawCaret();
       const caretBox = document.getSelection()?.rangeCount ? document.getSelection()!.getRangeAt(0).getBoundingClientRect() : undefined;
       if (caretBox?.height) clearSubtitle(caretBox.top, caretBox.bottom);
       await wait(55 + Math.random() * 70 + (character === " " ? 45 : 0) + (".,:?".includes(character) ? 180 : 0));
