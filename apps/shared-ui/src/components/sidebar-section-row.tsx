@@ -34,6 +34,7 @@ export function SidebarSectionRow({ moduleId, headingId, title, number, level, s
   folded?: boolean; onToggleFold?: () => void;
 }) {
   const id = `section:${moduleId}:${headingId}`;
+  const indent = 8 + (level - 1) * 10;
   const data: SectionDrag = { kind: "section", moduleId, headingId, title, number };
   const drag = useDraggable({ id, disabled: !canReorder, data });
   const drop = useDroppable({ id, disabled: !canReorder, data });
@@ -58,12 +59,13 @@ export function SidebarSectionRow({ moduleId, headingId, title, number, level, s
     )}
     {folded !== undefined && <button type="button" aria-label={`${folded ? "Expand" : "Collapse"} ${title}`} aria-expanded={!folded}
       className="absolute top-0 z-10 flex h-8 w-4 items-center justify-center rounded-sm text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
-      style={{ left: (level - 1) * 10 - 15 }}
+      style={{ left: indent - 3 }}
       onPointerDown={event => event.stopPropagation()} onClick={onToggleFold}>
       <ChevronRight aria-hidden className={`size-3 ${folded ? "" : "rotate-90"}`} />
     </button>}
     <SidebarMenuButton isActive={selected} aria-current={selected ? "location" : undefined}
-      style={level > 1 ? { paddingInlineStart: 8 + (level - 1) * 10 } : undefined}
+      // Only a row with a chevron makes room for it.
+      style={{ paddingInlineStart: indent + (folded === undefined ? 0 : 14) }}
       title={number ? `${number} ${title}` : title}
       onPointerDown={event => { if (event.pointerType !== "touch") drag.listeners?.onPointerDown?.(event); }} onClick={onClick}>
       <SidebarSectionLabel title={title} number={number} />
