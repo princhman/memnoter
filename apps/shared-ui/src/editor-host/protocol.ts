@@ -211,6 +211,8 @@ export interface NativeEvents {
   pickPdfs: { moduleId: string };
   captureTodo: NativeTodoCapture;
   openModule: { moduleId: string; reference?: MentionReference };
+  /** Opens a card in its note from the review host's card browser. */
+  editCard: { moduleId: string; cardId: string };
   pdfViewState: { documentId: string; page: number; zoom: number };
   pdfState: { moduleId: string | null; open: boolean; coveringNote: boolean; focused: boolean };
   worksheetEditorState: { active: boolean; moduleId: string; answerId?: string } & Partial<EditorState>;
@@ -256,9 +258,16 @@ export interface EditorApi {
   focus(): boolean;
 }
 export interface ReviewCountsState { new: number; learning: number; review: number; }
+export interface ReviewPeriod { id: string; name: string; }
 export interface ReviewState {
   /** The review home page is showing, not a study session. */
   home: boolean;
+  /** Statistics or the card browser is open over the home page. */
+  statistics: boolean;
+  cards: boolean;
+  /** The Statistics period, and the ones native offers in its menu. */
+  period: string;
+  periods: ReviewPeriod[];
   counts: ReviewCountsState;
   laterToday: ReviewCountsState;
   countsLabel: string;
@@ -283,6 +292,8 @@ export interface ReviewApi {
   load(scope: string | null): Promise<void>;
   /** Shows the review home page for the scope. */
   showHome(scope: string | null): Promise<void>;
+  /** Sets the Statistics period by id. */
+  setStatisticsPeriod(period: string): void;
   reveal(): void;
   showNow(): void;
   rate(grade: Grade): Promise<void>;

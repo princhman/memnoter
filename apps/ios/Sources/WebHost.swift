@@ -281,6 +281,8 @@ private struct PdfViewStateRecord: Codable {
     var noteTodoAction: (() -> Void)?
     var requestedModule: String?
     var requestedModuleReference: NoteMentionReference?
+    /** A card the review host's card browser asked to edit in its note. */
+    var requestedCard: ReviewCardRequest?
     var ready = false
     private(set) var sidebarSections: SidebarSectionSnapshot?
     func sidebarSections(for id: String) -> SidebarSectionSnapshot? {
@@ -1006,6 +1008,10 @@ private struct PdfViewStateRecord: Codable {
                     requestedModuleReference = UIDevice.current.userInterfaceIdiom == .pad
                         ? NoteMentionReference(payload["reference"] as? [String: Any]) : nil
                     requestedModule = destination
+                case .editCard:
+                    guard ready, isReviewHost, let destination = payload["moduleId"] as? String, let cardId = payload["cardId"] as? String,
+                          !destination.isEmpty else { return }
+                    requestedCard = ReviewCardRequest(moduleId: destination, cardId: cardId)
                 case .pdfState:
                     guard ready, let currentModule = questionsOpen ? questionsModuleId : moduleId, payload["moduleId"] as? String == currentModule else { return }
                     filesOpen = payload["open"] as? Bool == true
@@ -1167,4 +1173,9 @@ struct WorksheetChrome: Decodable, Equatable {
     /// The bank's question names (A1, B4…); older web bundles send none.
     var labels: [String]?
     func label(_ index: Int) -> String { labels?.indices.contains(index) == true ? labels![index] : "\(index + 1)" }
+}
+
+struct ReviewCardRequest: Equatable {
+    let moduleId: String
+    let cardId: String
 }

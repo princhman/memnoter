@@ -18,6 +18,7 @@ enum NativeEventName: String, Codable {
     case pickPdfs = "pickPdfs"
     case captureTodo = "captureTodo"
     case openModule = "openModule"
+    case editCard = "editCard"
     case pdfViewState = "pdfViewState"
     case pdfState = "pdfState"
     case worksheetEditorState = "worksheetEditorState"
@@ -149,6 +150,7 @@ enum ReviewApiMethod: String, Codable {
     case fileArrived = "fileArrived"
     case load = "load"
     case showHome = "showHome"
+    case setStatisticsPeriod = "setStatisticsPeriod"
     case reveal = "reveal"
     case showNow = "showNow"
     case rate = "rate"
@@ -231,8 +233,16 @@ struct ReviewCountsState: Codable {
     var learning: Int = 0
     var review: Int = 0
 }
+struct ReviewPeriod: Codable {
+    var id: String = ""
+    var name: String = ""
+}
 struct ReviewState: Codable {
     var home: Bool = false
+    var statistics: Bool = false
+    var cards: Bool = false
+    var period: String = ""
+    var periods: [ReviewPeriod] = []
     var counts: ReviewCountsState = ReviewCountsState()
     var laterToday: ReviewCountsState = ReviewCountsState()
     var countsLabel: String = ""

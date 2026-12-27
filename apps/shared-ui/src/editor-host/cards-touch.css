@@ -1,0 +1,14 @@
+/* The card browser in the iPad review host. Rows come from setCardRowHeight. */
+.review-cards {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  padding: 8px 12px env(safe-area-inset-bottom, 0px);
+}
+.review-cards > .card-browser { flex: 1 1 auto; min-height: 0; padding: 0; font-size: 0.9375rem; }
+.review-touch .cards-grid-row { cursor: pointer; }
+/* Buttons and fields a finger can hit. */
+.review-touch .card-browser button:not(.cards-grid-row *),
+.review-touch .card-browser [role="button"] { min-height: 44px; min-width: 44px; }
+.review-touch .card-browser input { min-height: 44px; font-size: 1rem; }
+.review-touch .cards-grid-heading { font-size: 0.875rem; }
