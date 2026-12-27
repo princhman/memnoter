@@ -34,7 +34,7 @@ export function SidebarSectionRow({ moduleId, headingId, title, number, level, s
   folded?: boolean; onToggleFold?: () => void;
 }) {
   const id = `section:${moduleId}:${headingId}`;
-  const indent = 8 + (level - 1) * 10;
+  const indent = (level - 1) * 20;
   const data: SectionDrag = { kind: "section", moduleId, headingId, title, number };
   const drag = useDraggable({ id, disabled: !canReorder, data });
   const drop = useDroppable({ id, disabled: !canReorder, data });
@@ -57,18 +57,21 @@ export function SidebarSectionRow({ moduleId, headingId, title, number, level, s
         style={{ left: rect.left + 4, width: rect.width - 8, top: (edge === "after" ? bottom ?? rect.bottom : rect.top) - 1 }} />,
       document.body,
     )}
-    {folded !== undefined && <button type="button" aria-label={`${folded ? "Expand" : "Collapse"} ${title}`} aria-expanded={!folded}
-      className="absolute top-0 z-10 flex h-8 w-4 items-center justify-center rounded-sm text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
-      style={{ left: indent - 3 }}
-      onPointerDown={event => event.stopPropagation()} onClick={onToggleFold}>
-      <ChevronRight aria-hidden className={`size-3 ${folded ? "" : "rotate-90"}`} />
-    </button>}
-    <SidebarMenuButton isActive={selected} aria-current={selected ? "location" : undefined}
-      // Only a row with a chevron makes room for it.
-      style={{ paddingInlineStart: indent + (folded === undefined ? 0 : 14) }}
-      title={number ? `${number} ${title}` : title}
-      onPointerDown={event => { if (event.pointerType !== "touch") drag.listeners?.onPointerDown?.(event); }} onClick={onClick}>
-      <SidebarSectionLabel title={title} number={number} />
-    </SidebarMenuButton>
+    {/* Nested like module rows: each level starts under its parent's title. */}
+    <div style={{ marginInlineStart: indent }}
+      className={folded === undefined ? undefined : "group/section-row relative flex rounded-md hover:bg-sidebar-accent/50 has-data-active:bg-sidebar-accent"}>
+      {/* The same split row as a module: the chevron is its own half. Only a row with one makes room for it. */}
+      {folded !== undefined && <button type="button" aria-label={`${folded ? "Expand" : "Collapse"} ${title}`} aria-expanded={!folded}
+        className="flex h-8 w-6 shrink-0 items-center justify-center rounded-l-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground group-has-data-active/section-row:hover:bg-sidebar-foreground/10 focus-visible:outline-2 focus-visible:outline-ring"
+        onPointerDown={event => event.stopPropagation()} onClick={onToggleFold}>
+        <ChevronRight aria-hidden className={`size-3.5 ${folded ? "" : "rotate-90"}`} />
+      </button>}
+      <SidebarMenuButton isActive={selected} aria-current={selected ? "location" : undefined}
+        className={folded === undefined ? undefined : "min-w-0 flex-1 rounded-l-none pl-1"}
+        title={number ? `${number} ${title}` : title}
+        onPointerDown={event => { if (event.pointerType !== "touch") drag.listeners?.onPointerDown?.(event); }} onClick={onClick}>
+        <SidebarSectionLabel title={title} number={number} />
+      </SidebarMenuButton>
+    </div>
   </SidebarMenuItem>;
 }

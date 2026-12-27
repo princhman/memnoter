@@ -99,10 +99,22 @@ function ImageAdaptationSettings({ enabled }: { enabled: boolean }) {
   );
 }
 
+const LAST_SECTION_KEY = "settings:last-section";
+
+// Settings reopens on the section the reader was last in.
+function lastSection(): SettingsSection {
+  try {
+    const stored = localStorage.getItem(LAST_SECTION_KEY);
+    const section = settingsSections.find(section => section.id === stored);
+    if (section && (section.id !== "labs" || isTauri())) return section.id;
+  } catch { /* Storage may be unavailable. */ }
+  return "sync-backups";
+}
+
 function Settings() {
-  const [activeSection, setActiveSection] = useState<SettingsSection>("sync-backups");
+  const [activeSection, setActiveSection] = useState<SettingsSection>(lastSection);
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
-    () => new Set(["sync-backups"]),
+    () => new Set([activeSection]),
   );
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<string>();
@@ -112,6 +124,7 @@ function Settings() {
     setQuery("");
     setTarget(settingId);
     setActiveSection(id);
+    try { localStorage.setItem(LAST_SECTION_KEY, id); } catch { /* Storage may be unavailable. */ }
     setVisitedSections(visited => visited.has(id) ? visited : new Set([...visited, id]));
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);

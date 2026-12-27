@@ -20,7 +20,7 @@ export type ModuleView = {
   foldedSections?: string[];
 };
 
-type ModuleNavigationPreference = "sidebarSections" | "foldableBlocksInOutline";
+type ModuleNavigationPreference = "sidebarSections" | "foldableBlocksInOutline" | "openNotesAsOutline";
 type ModuleNavigationOverrides = Record<string, Partial<Record<ModuleNavigationPreference, boolean>>>;
 
 type appState = {
@@ -261,6 +261,11 @@ export function setModuleNavigationPreference(moduleId: string, name: ModuleNavi
     } catch { /* Storage may be unavailable. */ }
   }
   saveState();
+}
+
+/** Labs: whether this module's notes open as a table of contents. The Labs switch turns it on for every module. */
+export function opensAsContents(state: appState, moduleId: string) {
+  return state.openNotesAsOutline && moduleNavigationPreference(state, moduleId, "openNotesAsOutline");
 }
 
 export function setOpenNotesAsOutline(enabled: boolean) {

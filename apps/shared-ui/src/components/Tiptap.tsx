@@ -44,7 +44,7 @@ import type { ReactNode } from "react";
 import type { WithCardTransfers } from "@/lib/cloze-clipboard";
 import type { InsertCommandOptions } from "./insert-menu";
 import { noteExtensions, type ImageTransfer } from "@/lib/editor-schema";
-import { appStore, moduleNavigationPreference } from "@/lib/store";
+import { appStore, moduleNavigationPreference, opensAsContents } from "@/lib/store";
 
 import { useCardSchedules, useCardSync } from "@/lib/card-sync";
 import { editFromCardDot } from "@/lib/card-dot-actions";
@@ -155,7 +155,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   } : {}) }), [filesContext, editor, launchDrawing]);
 
   // Labs: the whole-note view is a table of contents; a section opens on its own.
-  const contentsLab = useSelector(appStore, state => isTauri() && !host.isNative && !beside && state.openNotesAsOutline);
+  const contentsLab = useSelector(appStore, state => isTauri() && !host.isNative && !beside && opensAsContents(state, moduleId));
   const wholeNote = useEditorState({ editor, selector: ({ editor }) => !!editor && sectionFocusKey.getState(editor.state) == null }) ?? false;
   const showContents = contentsLab && wholeNote && isSuccess && !newerVersion && !!editor;
 

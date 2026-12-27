@@ -26,6 +26,8 @@ export const settingsCopy = {
   agentDefault: setting("agent-default", "Agent", undefined, "default Claude Codex"),
   agentAccount: setting("agent-account", "Account", undefined, "sign in login Claude Codex"),
   agentApproval: setting("agent-approval", "Ask before changes", "When the agent needs your approval.", "approval permission delete"),
+  contentsPage: setting("contents-page", "Table of contents",
+    "Open this module's notes as a list of their sections. Turned on in Labs."),
   numbering: setting("numbering", "Chapter numbering",
     "Number headings (1, 1.1, 2 …) in a module's notes and outline. The numbers are only shown on screen and never added to the note text."),
   sidebar: setting("sidebar", "Sections in the sidebar",
