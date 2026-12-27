@@ -512,7 +512,7 @@ export function StatisticsView({ search, update, periodSlot, leading, nativePeri
     }
   }
 
-  return <div className="statistics @container mx-auto max-w-3xl space-y-10 px-3 pb-16">
+  return <div className="statistics @container mx-auto max-w-(--page-width) space-y-10 px-3 pb-16">
     <h1 className="sr-only">Statistics</h1>
     {(() => {
       const picker = !nativePeriod && data && data.days.length > 0 && 

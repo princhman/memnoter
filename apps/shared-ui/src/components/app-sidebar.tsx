@@ -56,7 +56,7 @@ import { SidebarHelp, ShortcutsDialog, useReleaseNotice } from "./sidebar-help";
 import { useAppVersion } from "@/lib/app-version";
 import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
-import { memo, useCallback, useEffect, useState, useRef, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
 import { requestStudySettings, studySettingsLabel } from "./settings/module-study-settings";
 import { useTodoCount } from "@/lib/todos";
@@ -168,12 +168,45 @@ function useNotePreparation(moduleId: string, isActive: boolean) {
   };
 }
 
+const openedHeadingsKey = (moduleId: string) => `sidebar-opened-headings:${moduleId}`;
+function openedHeadings(moduleId: string): ReadonlySet<string> {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(openedHeadingsKey(moduleId)) ?? "[]");
+    return new Set(Array.isArray(stored) ? stored.filter((key): key is string => typeof key === "string") : []);
+  } catch { return new Set(); }
+}
+function rememberOpenedHeadings(moduleId: string, opened: ReadonlySet<string>) {
+  try {
+    if (opened.size) localStorage.setItem(openedHeadingsKey(moduleId), JSON.stringify([...opened]));
+    else localStorage.removeItem(openedHeadingsKey(moduleId));
+  } catch { /* Storage may be unavailable; the folds just reset. */ }
+}
+
 function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }) {
   const prepare = useNotePreparation(module.id, isActive);
   const [expanded, setExpanded] = useState(isActive);
-  const { sections, focusedKey, canReorder, loading, error } = useSidebarSections(module.id, expanded);
+  const { sections, focusedKey, canReorder, loading, error, depth } = useSidebarSections(module.id, expanded);
   const router = useRouter();
   const sectionsId = `sidebar-sections-${module.id}`;
+  // Heading rows start folded; the ones opened are remembered across launches. A folded row hides the deeper rows under it.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => openedHeadings(module.id));
+  const folded = (key: string) => !opened.has(key);
+  const rows = useMemo(() => {
+    let hideBelow = Infinity;
+    return sections.flatMap((section, index) => {
+      if (section.level > hideBelow) return [];
+      hideBelow = Infinity;
+      const foldable = (sections[index + 1]?.level ?? 0) > section.level;
+      if (foldable && !opened.has(section.key)) hideBelow = section.level;
+      return [{ section, foldable }];
+    });
+  }, [sections, opened]);
+  const toggleFold = (key: string) => setOpened(current => {
+    const next = new Set(current);
+    if (!next.delete(key)) next.add(key);
+    rememberOpenedHeadings(module.id, next);
+    return next;
+  });
 
   return <ModuleMenu moduleId={module.id} name={module.name}>
     {/* Two halves like the module menu in the breadcrumb, mirrored: the row lightens
@@ -200,12 +233,13 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
       onPointerDown={event => event.stopPropagation()}>
       {loading && <li className="px-2 py-1 text-xs text-muted-foreground" role="status">Loading sections…</li>}
       {error && <li className="px-2 py-1 text-xs text-muted-foreground" role="alert">Could not load sections.</li>}
-      {!loading && !error && !sections.length && <li className="px-2 py-1 text-xs text-muted-foreground">No level 1 headings</li>}
-      {sections.map(section => <SidebarSectionRow key={section.key}
+      {!loading && !error && !sections.length && <li className="px-2 py-1 text-xs text-muted-foreground">{depth === 1 ? "No level 1 headings" : "No headings to show"}</li>}
+      {rows.map(({ section, foldable }) => <SidebarSectionRow key={section.key}
+          folded={foldable ? folded(section.key) : undefined} onToggleFold={() => toggleFold(section.key)}
           moduleId={module.id} headingId={section.key}
-          title={section.title}
+          title={section.title} level={section.level}
           number={module.heading_numbering ? section.number : undefined}
-          selected={isActive && focusedKey === section.key} canReorder={canReorder}
+          selected={isActive && focusedKey === section.key} canReorder={canReorder && section.level === 1}
           onClick={() => openSidebarSection(module.id, section.target, router)}
         />)}
     </ul>}

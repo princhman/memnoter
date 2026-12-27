@@ -118,6 +118,10 @@ async function moduleOf(args: Args, host: AgentHost): Promise<Module> {
   return found;
 }
 
+async function folderLayout() {
+  return fileFolderLayout(await call<FileFolderItem[]>("file_folder_items"), await listDocuments());
+}
+
 async function documentOf(id: string): Promise<DocumentRecord> {
   const found = (await listDocuments()).find(document => document.id === id);
   if (!found) throw new Error("There is no file with that id.");
@@ -616,9 +620,48 @@ export const TOOLS: Tool[] = [
         }), { target: { moduleId: module.id, questions: true } });
     }),
 
-  tool("list_files", "Imported files: PDF, Word, slides, LaTeX.", { moduleId: text(), offset: number() }, [], async args =>
-    read("Listed files", async () => page((await listDocuments({ moduleId: args.moduleId }))
-      .map(({ id, name, kind, moduleId, moduleName, pageCount }) => ({ id, name, kind, moduleId, moduleName, pageCount })), args.offset))),
+  tool("list_files", "Imported files: PDF, Word, slides, LaTeX. folderId is the folder each is in.", { moduleId: text(), offset: number() }, [], async args =>
+    read("Listed files", async () => {
+      const { locations } = await folderLayout();
+      return page((await listDocuments({ moduleId: args.moduleId }))
+        .map(({ id, name, kind, moduleId, moduleName, pageCount }) => ({ id, name, kind, moduleId, moduleName, pageCount, folderId: locations.get(id) ?? null })), args.offset);
+    })),
+  tool("list_folders", "Folders in Files. parentId is the folder each sits in; null is the top level.", { offset: number() }, [], async args =>
+    read("Listed folders", async () => page((await folderLayout()).folders
+      .map(({ id, name, folderId, moduleId }) => ({ id, name, parentId: folderId, moduleId: moduleId ?? null })), args.offset))),
+  tool("create_folder", "Create a folder in Files, at the top level or inside parentId. Returns its id.",
+    { name: text(), parentId: text(), moduleId: text("module whose Files show it while empty") }, ["name"], async (args, host) => {
+      const name = String(args.name).trim();
+      if (!name) throw new Error("Give the folder a name.");
+      const { folders } = await folderLayout();
+      const parent = args.parentId ? folders.find(folder => folder.id === args.parentId) : undefined;
+      if (args.parentId && !parent) throw new Error("There is no folder with that id.");
+      const moduleId = args.moduleId ?? parent?.moduleId ?? host.context().moduleId ?? undefined;
+      const id = `folder-${crypto.randomUUID()}`;
+      return change("write", `Created the folder ${name}`, `Create the folder ${quote(name)}${parent ? ` in ${quote(parent.name)}` : ""}.`,
+        () => writeOperation(async permit => {
+          assertWritable(permit);
+          await call("save_file_folder_item", { item: { kind: "folder", id, name, parent_id: parent?.id ?? null, module_id: moduleId, sort_order: 0, deleted: false } });
+          await queryClient.invalidateQueries({ queryKey: documentsKey });
+          return { id };
+        }), { adds: name });
+    }),
+  tool("move_to_folder", "Move a file into a folder, or to the top level of Files when folderId is empty. It stays in its module.",
+    { documentId: text(), folderId: text() }, ["documentId"], async args => {
+      const document = await documentOf(args.documentId);
+      const { folders, locations } = await folderLayout();
+      const folder = args.folderId ? folders.find(item => item.id === args.folderId) : undefined;
+      if (args.folderId && !folder) throw new Error("There is no folder with that id.");
+      if ((locations.get(document.id) ?? null) === (folder?.id ?? null)) throw new Error("The file is already there.");
+      return change("write", `Moved ${document.name}`, `Move ${quote(document.name)} ${folder ? `into ${quote(folder.name)}` : "to the top level of Files"}.`,
+        () => writeOperation(async permit => {
+          assertWritable(permit);
+          const saved = (await call<FileFolderItem[]>("file_folder_items")).find(item => item.id === document.id);
+          await call("save_file_folder_item", { item: { kind: "placement", id: document.id, folder_id: folder?.id ?? null, sort_order: saved?.sort_order ?? 0 } });
+          await queryClient.invalidateQueries({ queryKey: documentsKey });
+          return "Moved.";
+        }), { target: { documentId: document.id } });
+    }),
   tool("read_file", "Read a file's text. PDFs come page by page. query returns only the places that mention it.",
     { documentId: text(), page: number("first PDF page"), offset: number("first character, other files"), query: text() }, ["documentId"], async args => {
       const document = await documentOf(args.documentId);

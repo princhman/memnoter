@@ -5,11 +5,14 @@
 export type Word = [x0: number, y0: number, x1: number, y1: number, text: string];
 export type BoldSpan = [x: number, y0: number, y1: number];
 export type PageWords = { words: Word[]; bold: BoldSpan[] };
-export type Row = { x: number; x1: number; y0: number; y1: number; t: string; col: number; dx: number; bold: boolean; k: number };
+export type Row = { x: number; x1: number; y0: number; y1: number; t: string; col: number; dx: number; bold: boolean; k: number;
+  /** Where each word starts on the page, to find a label set mid-row. */
+  starts?: [x0: number, x1: number, text: string][] };
 
 type Kind = "num" | "dec" | "alpha" | "roman" | "item";
 type Level = [kind: Kind, value: string];
-export type DetectedLabel = { stack: Level[]; path: string; depth: number; s: number; e: number; col: number };
+/** `x` is set for a label that starts mid-row, as in parts set out in columns: where it starts on the page. */
+export type DetectedLabel = { stack: Level[]; path: string; depth: number; s: number; e: number; col: number; x?: number };
 export type DetectedPage = {
   /** False for pages without a readable text layer (scans, screenshots). */
   usable: boolean;
@@ -57,7 +60,7 @@ export function makeRows(words: Word[], tolerance?: number): Row[] {
     group.sort((a, b) => a[0] - b[0]);
     return {
       x: group[0][0], x1: Math.max(...group.map(w => w[2])), y0: Math.min(...group.map(w => w[1])), y1: Math.max(...group.map(w => w[3])),
-      t: group.map(w => w[4]).join(" "), col: 0, dx: 0, bold: false, k: -1,
+      t: group.map(w => w[4]).join(" "), col: 0, dx: 0, bold: false, k: -1, starts: group.map(w => [w[0], w[2], w[4]]),
     };
   });
 }
@@ -303,18 +306,42 @@ function subLabels(text: string, stack: Level[], garbled: boolean): Level[] {
 const REFERS = /^(?:part|parts|in|from|using|and|or|of|to|by|with|than|as|see|\S*,)$/i;
 const CYRILLIC: Record<string, string> = { "а": "a", "с": "c", "е": "e" };
 
-/** Further part letters on the same row, when parts are set out in columns: "(a) ... (c) ... (e) ..." */
-function inlineLabels(row: Row, stack: Level[]): Level[] {
+// Columns of parts leave a wide gap before each label; words in a sentence don't.
+const COLUMN_GAP = 0.025;
+
+/** Further part letters on the same row, when parts are set out in columns: "(a) ... (c) ... (e) ...".
+ * A label after a column gap also says where its column starts. In running text only the next one counts:
+ * "(ii) ... part (v) of (a)" names a part, it does not start one. */
+function inlineLabels(row: Row, stack: Level[]): [kind: Kind, value: string, x?: number][] {
   let t = row.t.trim().replace(/[асе]/g, c => CYRILLIC[c]);
-  const found: Level[] = [];
+  const found: [Kind, string, number?][] = [];
+  let cursor = 0;
+  const place = (token: string) => {
+    const words = row.starts;
+    if (!words) return null;
+    for (let i = Math.max(1, cursor); i < words.length; i++) {
+      if (!words[i][2].startsWith(token) && !words[i][2].startsWith(token.slice(1))) continue;
+      cursor = i + 1;
+      return { x: words[i][0], column: words[i][0] - words[i - 1][1] >= COLUMN_GAP };
+    }
+    return null;
+  };
+  /** Whether a label `step` on from the last is a part, and where its column starts. */
+  const accept = (token: string, step: number): [boolean, number?] => {
+    if (step <= 0 || step > 5) return [false];
+    const at = place(token);
+    if (!at) return [true];
+    if (at.column) return [true, at.x];
+    return [step === 1];
+  };
   const levels = new Map<Kind, string>(stack);
   const first = /^\((i|ii|iii|iv)\)\s/.exec(t);
   if (first && levels.has("roman")) {
     let at = ROMAN.indexOf(first[1]);
     for (const m of t.matchAll(/(\S+)\s+\((ii|iii|iv|v|vi|vii|viii|ix|x)\)(?=\s)/g)) {
       if (REFERS.test(m[1])) continue;
-      const step = ROMAN.indexOf(m[2]) - at;
-      if (step > 0 && step <= 5) { at = ROMAN.indexOf(m[2]); found.push(["roman", m[2]]); }
+      const [ok, x] = accept(`(${m[2]})`, ROMAN.indexOf(m[2]) - at);
+      if (ok) { at = ROMAN.indexOf(m[2]); found.push(["roman", m[2], x]); }
     }
     return found;
   }
@@ -323,15 +350,15 @@ function inlineLabels(row: Row, stack: Level[]): Level[] {
   if (roman >= 0 && roman < ROMAN.length - 1 && !/^\(?[a-h]\)/.test(t)) { // the next item of the list, set mid-row in a second column
     const next = ROMAN[roman + 1];
     if (new RegExp(`[^\\s,]\\s+\\(${next}\\)\\s+[A-Z]`).test(t) && !new RegExp(`\\b(part|parts|in|from|using|and|or|of|to|by|with|than|as|see)\\s+\\(${next}\\)`, "i").test(t))
-      return [["roman", next]];
+    { const at = place(`(${next})`); return [["roman", next, at?.column ? at.x : undefined]]; }
   }
   const lead = /^\(?([a-h])\)\s/.exec(t);
   if (!lead || !levels.has("alpha")) return found;
   let current = lead[1];
   for (const m of t.matchAll(/(\S+)\s+(?:\[\s*)?\(?([a-h])\)(?=\s)/g)) {
     if (REFERS.test(m[1])) continue;
-    const step = m[2].charCodeAt(0) - current.charCodeAt(0);
-    if (step > 0 && step <= 5) { current = m[2]; found.push(["alpha", current]); }
+    const [ok, x] = accept(`(${m[2]})`, m[2].charCodeAt(0) - current.charCodeAt(0));
+    if (ok) { current = m[2]; found.push(["alpha", current, x]); }
   }
   return found;
 }
@@ -503,7 +530,7 @@ export function detectQuestionLabels(pages: PageWords[], pageCount = pages.lengt
   const head = () => JSON.stringify(stack.slice(0, 1));
   for (const page of out) {
     const { parts, totals } = page;
-    const add = (r: Row) => parts.push({ stack, path: stack.map(q => q[1]).join("."), depth: stack.length, s: r.y0, e: page.bottom, col: r.col });
+    const add = (r: Row, x?: number) => parts.push({ stack, path: stack.map(q => q[1]).join("."), depth: stack.length, s: r.y0, e: page.bottom, col: r.col, ...x !== undefined && { x } });
     for (const r of page.rows) {
       let t = r.t.trim(), isNew = false;
       let m: RegExpExecArray | null;
@@ -558,7 +585,7 @@ export function detectQuestionLabels(pages: PageWords[], pageCount = pages.lengt
           push(kind, value); add(r);
         });
         if (labels.length && items.has(r.k) && depthOf("alpha") >= 0) { stack = [...stack, ["item", items.get(r.k)!]]; add(r); }
-        for (const [kind, value] of inlineLabels(r, stack)) if (depthOf(kind) >= 0) { push(kind, value); add(r); }
+        for (const [kind, value, x] of inlineLabels(r, stack)) if (depthOf(kind) >= 0) { push(kind, value); add(r, x); }
       }
     }
     parts.forEach((p, n) => {
