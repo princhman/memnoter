@@ -2440,8 +2440,7 @@ private struct PdfViewMenu: View {
                     .disabled(!reader.canZoomOut)
                     .menuActionDismissBehavior(.disabled)
             }
-            if let library, !library.expanded {
-                Button(action: library.toggle) { Label("Open full screen", image: "Pdf-maximize-2") }
+            if library != nil {
             } else if UIDevice.current.userInterfaceIdiom != .phone, !reader.fullscreen {
                 Button { session.pdfCommand(.openFullscreen) } label: { Label("Open full screen", image: "Pdf-maximize-2") }
             }
@@ -2668,8 +2667,17 @@ private struct TabletPdfTools: View {
 
     private var controls: some View {
         HStack(spacing: 4) {
-            PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library, addTodo: addTodo)
-                .frame(minWidth: 36, minHeight: 44)
+            // A Files preview opens full screen from the bar, like other files;
+            // the list beside it switches files.
+            if let library {
+                if !library.expanded {
+                    PdfModeButton(title: "Open full screen", image: "Pdf-maximize-2", active: false, enabled: true, action: library.toggle)
+                        .frame(minWidth: 36)
+                }
+            } else {
+                PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library, addTodo: addTodo)
+                    .frame(minWidth: 36, minHeight: 44)
+            }
             if reader.supportsReaderTools {
                 if reader.pageCount > 1 {
                     PdfPageButton(session: session, reader: reader)
