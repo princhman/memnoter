@@ -41,6 +41,7 @@ struct SettingsView: View {
     @AppStorage("sidebarSectionsEnabled") private var sidebarSectionsEnabled = false
     @AppStorage("learnAhead") private var learnAhead = false
     @AppStorage("autoCorrectPastedImages") private var adaptImages = false
+    @AppStorage("todoDeadlines") private var todoDeadlines = false
     @AppStorage("lectureRecording") private var lectureRecording = false
     @AppStorage("foldableBlocksInOutline") private var defaultBlocks = false
     @AppStorage("moduleNavigation") private var navigation = ModuleNavigation()
@@ -117,6 +118,14 @@ struct SettingsView: View {
                             }.disabled(sync?.ownershipQuarantined == true)
                             Text("Applies to saved still images in notes across all modules.")
                                 .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if matches("Todo Deadlines due date task") {
+                    Section("Todo") {
+                        Toggle(isOn: $todoDeadlines) {
+                            Text("Deadlines")
+                            Text("Give a todo a deadline as well as the day you plan to do it. It appears in Today when its deadline comes.")
                         }
                     }
                 }
