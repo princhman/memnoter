@@ -271,6 +271,8 @@ main.home { width: 100%; flex: 1; }
 .stack:has(.flip:disabled) .hint { display: none; }
 .turn { display: block; height: 100%; transform-style: preserve-3d; }
 .flip[aria-pressed="true"] .turn { transform: rotateY(180deg); }
+/* WebKit can paint a mirrored back even with backface-visibility hidden. */
+.flip[aria-pressed="false"] .back, .flip[aria-pressed="true"] .front { visibility: hidden; }
 .face {
   display: flex;
   flex-direction: column;
@@ -345,6 +347,7 @@ main.home { width: 100%; flex: 1; }
   .fan::before, .fan::after { animation: unfold 750ms 220ms cubic-bezier(.22,.8,.28,1) backwards; }
   .hint { animation: nudge 1.3s 1s 3 ease-in-out; }
   .turn { transition: transform 540ms cubic-bezier(.65,0,.25,1); }
+  .face { transition: visibility 0s 270ms; }
   .footer-download span { display: inline-block; transition: transform 220ms ease-out; }
   .footer-download:hover span { transform: translate(6%, -6%); }
   @supports (animation-timeline: view()) {

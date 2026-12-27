@@ -131,7 +131,7 @@ if (flip) {
     flip.setAttribute("aria-pressed", String(showAnswer));
     flip.setAttribute("aria-label", showAnswer
       ? "Saturn. Flip back to the question."
-      : "Name this planet. Flip to reveal the answer.");
+      : "Name this planet with wide rings around its middle. Flip to reveal the answer.");
   });
 
   const stack = flip.closest(".stack");
