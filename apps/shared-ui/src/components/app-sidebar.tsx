@@ -168,27 +168,43 @@ function useNotePreparation(moduleId: string, isActive: boolean) {
   };
 }
 
+const openedHeadingsKey = (moduleId: string) => `sidebar-opened-headings:${moduleId}`;
+function openedHeadings(moduleId: string): ReadonlySet<string> {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(openedHeadingsKey(moduleId)) ?? "[]");
+    return new Set(Array.isArray(stored) ? stored.filter((key): key is string => typeof key === "string") : []);
+  } catch { return new Set(); }
+}
+function rememberOpenedHeadings(moduleId: string, opened: ReadonlySet<string>) {
+  try {
+    if (opened.size) localStorage.setItem(openedHeadingsKey(moduleId), JSON.stringify([...opened]));
+    else localStorage.removeItem(openedHeadingsKey(moduleId));
+  } catch { /* Storage may be unavailable; the folds just reset. */ }
+}
+
 function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }) {
   const prepare = useNotePreparation(module.id, isActive);
   const [expanded, setExpanded] = useState(isActive);
   const { sections, focusedKey, canReorder, loading, error, depth } = useSidebarSections(module.id, expanded);
   const router = useRouter();
   const sectionsId = `sidebar-sections-${module.id}`;
-  // Folded heading rows, for this session only. A folded row hides the deeper rows under it.
-  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  // Heading rows start folded; the ones opened are remembered across launches. A folded row hides the deeper rows under it.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => openedHeadings(module.id));
+  const folded = (key: string) => !opened.has(key);
   const rows = useMemo(() => {
     let hideBelow = Infinity;
     return sections.flatMap((section, index) => {
       if (section.level > hideBelow) return [];
       hideBelow = Infinity;
       const foldable = (sections[index + 1]?.level ?? 0) > section.level;
-      if (foldable && folded.has(section.key)) hideBelow = section.level;
+      if (foldable && !opened.has(section.key)) hideBelow = section.level;
       return [{ section, foldable }];
     });
-  }, [sections, folded]);
-  const toggleFold = (key: string) => setFolded(current => {
+  }, [sections, opened]);
+  const toggleFold = (key: string) => setOpened(current => {
     const next = new Set(current);
     if (!next.delete(key)) next.add(key);
+    rememberOpenedHeadings(module.id, next);
     return next;
   });
 
@@ -219,7 +235,7 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
       {error && <li className="px-2 py-1 text-xs text-muted-foreground" role="alert">Could not load sections.</li>}
       {!loading && !error && !sections.length && <li className="px-2 py-1 text-xs text-muted-foreground">{depth === 1 ? "No level 1 headings" : "No headings to show"}</li>}
       {rows.map(({ section, foldable }) => <SidebarSectionRow key={section.key}
-          folded={foldable ? folded.has(section.key) : undefined} onToggleFold={() => toggleFold(section.key)}
+          folded={foldable ? folded(section.key) : undefined} onToggleFold={() => toggleFold(section.key)}
           moduleId={module.id} headingId={section.key}
           title={section.title} level={section.level}
           number={module.heading_numbering ? section.number : undefined}
