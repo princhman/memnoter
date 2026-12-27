@@ -7,7 +7,9 @@
   isolation: isolate;
 }
 
-body:has(.tour-controls) [aria-label="Add module"] { opacity: 1; }
+/* During the tour the panel and subtitles float over the app, which stays usable. */
+.tour-overlay[data-phase="tour"] { pointer-events: none; }
+body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
 
 .tour-intro-wrap {
   position: absolute;
@@ -245,9 +247,7 @@ body:has(.tour-controls) [aria-label="Add module"] { opacity: 1; }
   animation: tour-enter 500ms var(--tour-ease) 1.6s both;
 }
 
-[data-onboarding-review] { padding-bottom: 124px; }
-
-.tour-bar, .tour-end {
+.tour-end {
   position: absolute;
   bottom: 22px;
   left: 50%;
@@ -256,30 +256,30 @@ body:has(.tour-controls) [aria-label="Add module"] { opacity: 1; }
   translate: -50% 0;
 }
 
-.tour-controls {
+.tour-panel {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  /* Lifted above toasts, which share the bottom-right corner. */
+  translate: 0 calc(-1 * var(--tour-toasts, 0px));
+  transition: translate 300ms var(--tour-ease);
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 4px;
+  width: 196px;
+  max-height: min(420px, calc(100% - 140px));
   padding: 4px;
+  pointer-events: auto;
 }
 
-.tour-controls progress {
-  width: clamp(36px, 9vw, 120px);
-  height: 3px;
-  margin-inline: 6px;
-  overflow: hidden;
-  border: 0;
-  border-radius: 2px;
-  appearance: none;
-  background: var(--muted);
-  color: var(--foreground);
+.tour-sections {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
 }
-.tour-controls progress::-webkit-progress-bar { background: var(--muted); }
-.tour-controls progress::-webkit-progress-value { background: var(--foreground); }
-.tour-controls progress::-moz-progress-bar { background: var(--foreground); }
-
-.tour-bar { pointer-events: none; }
-.tour-controls { pointer-events: auto; }
 
 .tour-pointer-layer {
   position: fixed;
@@ -296,18 +296,27 @@ body:has(.tour-controls) [aria-label="Add module"] { opacity: 1; }
   pointer-events: none;
 }
 
-.tour-caption {
+.tour-subtitle {
   position: absolute;
-  top: 0;
+  bottom: 14px;
   left: 0;
-  width: max-content;
-  max-width: min(260px, calc(100vw - 24px));
-  padding: 6px 10px;
-  font-size: 13px;
-  visibility: hidden;
+  right: 0;
+  /* Centered by margins, so the fade-in translate never moves it sideways.
+     A fixed box, so lines of different length never resize it; it stays clear of the panel. */
+  margin-inline: auto;
+  width: min(760px, calc(100% - 2 * (196px + 32px)));
+  min-height: calc(2 * 1.35em + 16px);
+  display: grid;
+  place-items: center;
+  padding: 8px 18px;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  text-wrap: balance;
 }
 
-.tour-caption[data-positioned]:not(:empty) { visibility: visible; }
+.tour-subtitle:empty { visibility: hidden; }
 
 .tour-end {
   display: grid;
@@ -334,7 +343,8 @@ body:has(.tour-controls) [aria-label="Add module"] { opacity: 1; }
 }
 
 .tour-cursor[data-visible] { display: block; }
-.tour-cursor svg { position: absolute; inset: 0; }
+.tour-cursor svg { position: absolute; inset: 0; transform-origin: 4px 3px; transition: scale 120ms var(--tour-ease); }
+.tour-cursor[data-pressed] svg { scale: 0.84; }
 .tour-beam, .tour-cursor[data-beam="true"] .tour-arrow { display: none; }
 .tour-cursor[data-beam="true"] .tour-beam { display: block; }
 
@@ -375,3 +385,17 @@ body:has(.tour-controls) [aria-label="Add module"] { opacity: 1; }
   .tour-flip-inner { animation: none; }
   .tour-face-back { display: none; }
 }
+
+/* Hides the app while a jump replays earlier steps. */
+.tour-veil {
+  position: absolute;
+  inset: 0;
+  background: var(--background);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease-out;
+}
+.tour-veil[data-on] { opacity: 1; transition-duration: 120ms; }
+
+.tour-cursor { transition: opacity 180ms ease-out; }
+.tour-cursor[data-typing] { opacity: 0; transition-duration: 260ms; }

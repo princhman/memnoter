@@ -1,4 +1,4 @@
-import { Pause, Play, RotateCcw, SkipForward } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "@tanstack/react-router";
@@ -7,9 +7,19 @@ import { surfaceClass } from "@/components/ui/surface";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import { cleanUpOnboardingModule, isOnboardingModule, ONBOARDING_SEEN, prepareOnboardingCleanup, REPLAY_ONBOARDING } from "@/lib/onboarding";
+import { flushAll } from "@/lib/write-lifecycle";
 import { OnboardingIntro } from "./intro";
-import { runWalkthrough, tourClock, visible } from "./walkthrough";
+import { TourPanel } from "./panel";
+import { steps } from "./script";
+import { runWalkthrough, sendTourKey, tourClock, tourKeys, visible, type TourSession } from "./walkthrough";
 import "./onboarding.css";
+
+// Page changes crossfade instead of cutting, where the engine supports it.
+async function softly(change: () => Promise<void>) {
+  const start = (document as Document & { startViewTransition?: (update: () => Promise<void>) => { finished: Promise<void> } }).startViewTransition;
+  if (!start || matchMedia("(prefers-reduced-motion: reduce)").matches) return change();
+  await start.call(document, change).finished.catch(() => {});
+}
 
 const playbackSpeeds = [1, 1.5, 2] as const;
 
@@ -42,7 +52,11 @@ function Tour({ onClose }: { onClose: () => void }) {
   const [paused, setPaused] = useState(false);
   const [speedIndex, setSpeedIndex] = useState(0);
   const speed = playbackSpeeds[speedIndex];
-  const [{ progress, caption }, setStep] = useState({ progress: 0, caption: "" });
+  const [step, setStep] = useState(0);
+  // Covers the app while a jump rebuilds earlier steps, so that replay never flashes by.
+  const [veiled, setVeiled] = useState(false);
+  const [request, setRequest] = useState({ step: 0, jump: false });
+  const running = useRef<Promise<void>>(Promise.resolve());
   const [error, setError] = useState("");
   const [cleanupFailed, setCleanupFailed] = useState(false);
   const playback = useRef({ paused, speed });
@@ -50,10 +64,13 @@ function Tour({ onClose }: { onClose: () => void }) {
   const overlay = useRef<HTMLDivElement>(null);
   const pointerLayer = useRef<HTMLDivElement>(null);
   const cursor = useRef<HTMLDivElement>(null);
-  const captionBox = useRef<HTMLParagraphElement>(null);
+  const subtitle = useRef<HTMLParagraphElement>(null);
   const ripple = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
   const closing = useRef(false);
+  // Set when the person uses the app mid-tour; playing again rebuilds the current step.
+  const touched = useRef(false);
+  const session = useRef<TourSession>({ done: new Set() });
   const returnView = useRef({
     href: router.state.location.href,
     state: router.state.location.state,
@@ -63,16 +80,83 @@ function Tour({ onClose }: { onClose: () => void }) {
   });
   const startTour = useCallback(() => {
     setError("");
-    setStep({ progress: 0, caption: "" });
+    setStep(0);
+    setRequest({ step: 0, jump: false });
     setPaused(false);
     setPhase("tour");
   }, []);
 
+  // Closes what an interrupted step left open.
+  const closeTransient = useCallback(() => {
+    const dialog = visible('[data-slot="dialog-content"][data-open]');
+    const title = dialog?.querySelector('[data-slot="dialog-title"]')?.textContent;
+    if (dialog && (title === "New module" || title === "Image occlusion")) {
+      [...dialog.querySelectorAll("button")].find(button => button.textContent === "Cancel")?.click();
+    }
+    if ((title === "Add todo" || title === "Search modules and commands") && dialog) sendTourKey(dialog, "Escape");
+    const expanded = visible('button[aria-expanded="true"][aria-label="Create or add files"], button[aria-expanded="true"][aria-label="Add module"]');
+    if (expanded) expanded.click();
+  }, []);
+
+  const reset = useCallback(async () => {
+    const original = returnView.current;
+    closeTransient();
+    session.current = { done: new Set() };
+    if (prepareOnboardingCleanup()) {
+      // Drain admitted image, note, todo and review writes, then leave the
+      // temporary editor before deleting the module and its files.
+      await flushAll({ navigation: true });
+      if (router.state.location.pathname !== "/settings") {
+        await router.navigate({ to: "/settings", replace: true });
+      }
+      await cleanUpOnboardingModule();
+    }
+    if (router.state.location.href !== original.href) {
+      await router.navigate({ href: original.href, replace: true, state: original.state });
+    }
+  }, [router, closeTransient]);
+
+  const jumpTo = useCallback((index: number) => {
+    if (index < 0 || index >= steps.length) return;
+    touched.current = false;
+    setStep(index);
+    setRequest({ step: index, jump: true });
+  }, []);
+
+  const togglePause = useCallback(() => {
+    if (paused && touched.current) {
+      jumpTo(step);
+      setPaused(false);
+    } else setPaused(value => !value);
+  }, [paused, step, jumpTo]);
+
+  // The app stays usable during the tour: a real click or key press in it pauses
+  // the cursor, so it never fights the person for the editor.
+  useEffect(() => {
+    if (phase !== "tour") return;
+    function onUse(event: Event) {
+      if (!event.isTrusted || (event instanceof KeyboardEvent && tourKeys.has(event))) return;
+      const target = event.target as Node;
+      if (pointerLayer.current?.contains(target) || overlay.current?.contains(target)) return;
+      if (event instanceof KeyboardEvent && (event.target === document.body)) return;
+      touched.current = true;
+      setPaused(true);
+    }
+    window.addEventListener("pointerdown", onUse, true);
+    window.addEventListener("keydown", onUse, true);
+    return () => {
+      window.removeEventListener("pointerdown", onUse, true);
+      window.removeEventListener("keydown", onUse, true);
+    };
+  }, [phase]);
+
   useEffect(() => {
     const layer = pointerLayer.current;
-    if (phase !== "tour" || !layer || !cursor.current || !ripple.current || !captionBox.current) return;
+    const elements = { cursor: cursor.current, ripple: ripple.current, subtitle: subtitle.current };
+    if (phase !== "tour" || !layer || !elements.cursor || !elements.ripple || !elements.subtitle) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const { cursor: arrow, ripple: pulse, subtitle: line } = elements;
     layer.showPopover?.();
     // Native popovers join the top layer in opening order.
     document.addEventListener("beforetoggle", event => {
@@ -83,29 +167,50 @@ function Tour({ onClose }: { onClose: () => void }) {
         layer.showPopover();
       });
     }, { capture: true, signal });
-    setSidebarOpen(true);
-    void runWalkthrough({
-      wait: tourClock(signal, () => playback.current),
-      signal,
-      cursor: cursor.current,
-      ripple: ripple.current,
-      caption: captionBox.current,
-      step: (progress, caption) => setStep({ progress, caption }),
-      returnHref: returnView.current.href,
-      sidebarOpen: returnView.current.sidebar,
-      reduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-      editor: () => {
-        const active = readyEditor.current;
-        return active?.isReady && !active.editor.isDestroyed && isOnboardingModule(active.moduleId)
-          ? { editor: active.editor, id: active.moduleId } : undefined;
-      },
-      navigate: (where, module) => where === "settings"
-        ? router.navigate({ to: "/settings", replace: true })
-        : router.navigate({ to: "/review", search: { module }, replace: true }),
-    }).then(() => {
-      if (!controller.signal.aborted) setPhase("closing");
-    }).catch(reason => {
-      if (controller.signal.aborted) return;
+    const previous = running.current;
+    running.current = (async () => {
+      await previous;
+      signal.throwIfAborted();
+      if (request.jump) {
+        // Jumps continue in the same module; only going back to the start rebuilds it.
+        const module = session.current.module;
+        if (request.step === 0 || !module || !isOnboardingModule(module)) {
+          setVeiled(true);
+          line.textContent = "";
+          arrow.removeAttribute("data-visible");
+          await reset();
+        } else closeTransient();
+      }
+      signal.throwIfAborted();
+      setSidebarOpen(true);
+      await runWalkthrough({
+        wait: tourClock(signal, () => playback.current),
+        signal,
+        cursor: arrow,
+        ripple: pulse,
+        subtitle: line,
+        step: index => { setStep(index); setVeiled(false); },
+        startAt: request.step,
+        session: session.current,
+        returnHref: returnView.current.href,
+        sidebarOpen: returnView.current.sidebar,
+        reduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+        editor: () => {
+          const active = readyEditor.current;
+          return active?.isReady && !active.editor.isDestroyed && isOnboardingModule(active.moduleId)
+            ? { editor: active.editor, id: active.moduleId } : undefined;
+        },
+        navigate: (where, module) => softly(() => where === "settings"
+          ? router.navigate({ to: "/settings", replace: true })
+          : where === "note"
+            ? router.navigate({ to: "/$moduleId", params: { moduleId: module! }, replace: true })
+          : where === "files"
+            ? router.navigate({ to: "/files", search: { module }, replace: true })
+            : router.navigate({ to: "/review", search: { module }, replace: true })),
+      });
+      if (!signal.aborted) setPhase("closing");
+    })().catch(reason => {
+      if (signal.aborted) return;
       console.error("Onboarding walkthrough stopped:", reason);
       setError("The tour stopped early. You can watch again or start writing.");
       setPhase("closing");
@@ -114,7 +219,7 @@ function Tour({ onClose }: { onClose: () => void }) {
       controller.abort();
       if (layer.isConnected) layer.hidePopover?.();
     };
-  }, [phase, router]);
+  }, [phase, request, reset, closeTransient, router]);
 
   useEffect(() => {
     if (phase === "intro") overlay.current?.focus({ preventScroll: true });
@@ -127,20 +232,8 @@ function Tour({ onClose }: { onClose: () => void }) {
     void (async () => {
       const original = returnView.current;
       try {
-        const dialog = visible('[data-slot="dialog-content"]');
-        if (dialog?.querySelector('[data-slot="dialog-title"]')?.textContent === "New module") {
-          dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click();
-        }
-        const hadDemo = prepareOnboardingCleanup();
-        if (hadDemo && router.state.location.pathname !== "/settings") {
-          // Leave the active editor or review before deleting its data. Loading
-          // the original home first would see the temporary module and redirect.
-          await router.navigate({ to: "/settings", replace: true });
-        }
-        await cleanUpOnboardingModule();
-        if (router.state.location.href !== original.href) {
-          await router.navigate({ href: original.href, replace: true, state: original.state });
-        }
+        await running.current;
+        await reset();
         if (original.about) visible("#settings-nav-about")?.click();
       } catch (reason) {
         console.error("Could not clean up the tour:", reason);
@@ -153,7 +246,7 @@ function Tour({ onClose }: { onClose: () => void }) {
       }
       setPhase("end");
     })();
-  }, [phase, cleanupFailed, router]);
+  }, [phase, cleanupFailed, reset]);
 
   const finish = useCallback(() => {
     try { localStorage.setItem(ONBOARDING_SEEN, "true"); } catch { /* Storage is optional. */ }
@@ -164,8 +257,13 @@ function Tour({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (tourKeys.has(event)) return;
       const inside = overlay.current?.contains(event.target as Node);
+      // In the tour the app keeps its keys; shortcuts apply only from the panel or with nothing focused.
+      const ours = inside || event.target === document.body;
+      if (phase === "tour" && !ours) return;
       if (event.key === "Tab") {
+        if (phase === "tour") return;
         const buttons = overlay.current?.querySelectorAll<HTMLElement>("button:not(:disabled)");
         if (!buttons?.length) return;
         const index = [...buttons].findIndex(element => element === document.activeElement);
@@ -176,31 +274,36 @@ function Tour({ onClose }: { onClose: () => void }) {
         buttons[next].focus({ preventScroll: true });
         return;
       }
-      if (phase === "tour" && event.code === "Space" &&
+      if (phase === "tour" && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) jumpTo(step + (event.key === "ArrowLeft" ? -1 : 1));
+      } else if (phase === "tour" && event.code === "Space" &&
         !(inside && (event.target as HTMLElement).closest("button"))) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (!event.repeat) setPaused(value => !value);
+        if (!event.repeat) togglePause();
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (phase === "end") finish();
         else setPhase("closing");
-      } else if (!inside) {
+      } else if (!inside && phase !== "tour") {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [phase, finish]);
+  }, [phase, finish, jumpTo, step, togglePause]);
 
-  return createPortal(<div className="tour-overlay" ref={overlay} role="dialog" aria-label="Memnoter onboarding tour" tabIndex={-1}
+  return createPortal(<div className="tour-overlay" ref={overlay} role="dialog" aria-label="Memnoter onboarding tour" tabIndex={-1} data-phase={phase}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
     onKeyDown={event => event.stopPropagation()}>
     {phase === "intro" && <OnboardingIntro onDone={startTour} />}
     {phase === "tour" && <>
       <div className="tour-pointer-layer" ref={pointerLayer} popover="manual">
+        <div className="tour-veil" data-on={veiled || undefined} aria-hidden="true" />
         <div className="tour-cursor" ref={cursor} aria-hidden="true">
           <svg className="tour-arrow" viewBox="0 0 22 22"><path d="M4 2.5v15.2l4.1-3.9 2.7 6.1 2.6-1.1-2.7-6h5.8Z" fill="#111" stroke="#fff" strokeWidth="1.4" strokeLinejoin="round" /></svg>
           <svg className="tour-beam" viewBox="0 0 22 22">
@@ -210,20 +313,12 @@ function Tour({ onClose }: { onClose: () => void }) {
         </div>
         <div className="tour-ripple" ref={ripple} aria-hidden="true" />
         <div className="dark">
-          <p className={`tour-caption ${surfaceClass}`} ref={captionBox} aria-live="polite">{caption}</p>
+          <p className={`tour-subtitle ${surfaceClass}`} ref={subtitle} aria-live="polite" />
         </div>
-      </div>
-      <div className="tour-bar">
-        <div className={`tour-controls ${surfaceClass}`}>
-          <Button variant="ghost" size="icon" aria-label={paused ? "Play" : "Pause"}
-            aria-keyshortcuts="Space" onClick={() => setPaused(value => !value)}>
-            {paused ? <Play /> : <Pause />}
-          </Button>
-          <progress aria-label="Tour progress" max={7} value={progress} />
-          <Button variant="ghost" size="sm" title="Playback speed" aria-label={`Playback speed ${speed}×. Cycle speed`}
-            onClick={() => setSpeedIndex(index => (index + 1) % playbackSpeeds.length)}>{speed}×</Button>
-          <Button variant="ghost" size="icon" aria-label="Skip tour" onClick={() => setPhase("closing")}><SkipForward /></Button>
-        </div>
+        <TourPanel step={step} paused={paused} speed={speed} container={pointerLayer} onJump={jumpTo}
+          onPause={togglePause}
+          onSpeed={() => setSpeedIndex(index => (index + 1) % playbackSpeeds.length)}
+          onSkip={() => setPhase("closing")} />
       </div>
     </>}
     {phase === "closing" && cleanupFailed && <div className={`tour-end ${surfaceClass}`}>

@@ -1,11 +1,15 @@
+import { agentPanel, agentSettings, setAgentPanel, setAgentSettings } from "./agent/settings";
 import { call, isSecondaryWindow, isTauri } from "./backend";
 import { cardsChanged } from "./card-events";
 import { contentKey } from "./content";
 import { modulesCache } from "./modules";
 import { IS_IOS } from "./platform";
 import { queryClient } from "./query-client";
+import { clearParkedReview } from "./review-resume";
 import { saveQueue } from "./saves";
 import { appStore, forgetModule, saveState } from "./store";
+import { forgetModuleTodos } from "./todos";
+import { documentsKey } from "./use-documents";
 import type { Module } from "./types";
 
 declare global {
@@ -31,14 +35,22 @@ type Journal = {
   openedModuleId: string | null;
   recentModuleIds: string[];
   sidebarOpen: boolean;
+  offline?: boolean;
+  agent?: { enabled: boolean; open: boolean };
 };
 
 let creating: { journal: Journal; task?: Promise<string>; closing?: boolean } | undefined;
 
-export function beginOnboardingModule(returnHref: string, sidebarOpen: boolean) {
+export async function beginOnboardingModule(returnHref: string, sidebarOpen: boolean, signal: AbortSignal) {
+  const offline = isTauri();
+  if (offline && !(await call<{ offlinePreview: boolean }>("sync_status")).offlinePreview) {
+    throw new Error("The walkthrough requires a permanently offline preview vault.");
+  }
+  signal.throwIfAborted();
   if (localStorage.getItem(journalKey)) throw new Error("A previous tour still needs to be cleaned up.");
   const { openedModuleId, recentModuleIds } = appStore.state;
-  const journal = { name: `Biology (tour ${crypto.randomUUID()})`, returnHref, openedModuleId, recentModuleIds, sidebarOpen };
+  const journal = { name: `Biology (tour ${crypto.randomUUID()})`, returnHref, openedModuleId, recentModuleIds, sidebarOpen, offline,
+    agent: { enabled: agentSettings.state.enabled, open: agentPanel.state.open } };
   localStorage.setItem(journalKey, JSON.stringify(journal));
   creating = { journal };
 }
@@ -71,17 +83,29 @@ export function prepareOnboardingCleanup() {
   return true;
 }
 
+// The tour turns the agent chat on to show it, so put the user's choice back.
+export function restoreTourAgent(journal = creating?.journal) {
+  const agent = journal?.agent;
+  if (!agent) return;
+  if (agentSettings.state.enabled !== agent.enabled) setAgentSettings({ enabled: agent.enabled });
+  if (agentPanel.state.open !== agent.open) setAgentPanel({ open: agent.open });
+}
+
 export async function cleanUpOnboardingModule() {
   const request = creating;
   await request?.task?.catch(() => undefined);
   const stored = localStorage.getItem(journalKey);
   if (!stored) return;
   const journal = JSON.parse(stored) as Journal;
+  restoreTourAgent(journal);
   const modules = await call<Module[]>("modules");
   const module = modules.find(candidate => journal.id ? candidate.id === journal.id : candidate.name === journal.name);
   if (module) {
     saveQueue.drop(module.id);
-    await call("delete_module", { moduleId: module.id });
+    await call(journal.offline ? "delete_onboarding_module" : "delete_module", { moduleId: module.id });
+    await forgetModuleTodos(module.id);
+    await queryClient.invalidateQueries({ queryKey: documentsKey });
+    clearParkedReview({ module: module.id });
     forgetModule(module.id);
     await queryClient.cancelQueries({ queryKey: contentKey(module.id) });
     queryClient.removeQueries({ queryKey: contentKey(module.id) });

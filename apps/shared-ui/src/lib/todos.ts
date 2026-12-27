@@ -246,6 +246,16 @@ export async function refreshTodos() {
   await queryClient.invalidateQueries(filters);
 }
 
+export async function forgetModuleTodos(moduleId: string) {
+  const filters = { queryKey: todosKey, exact: true };
+  await queryClient.cancelQueries(filters);
+  const keep = ({ edit }: HistoryEntry) => edit.create?.moduleId !== moduleId;
+  history = { undo: history.undo.filter(keep), redo: history.redo.filter(keep) };
+  base = (queryClient.getQueryData<Todo[]>(todosKey) ?? empty).filter(todo => todo.moduleId !== moduleId);
+  publish();
+  await queryClient.invalidateQueries(filters);
+}
+
 function enqueue(action: Action): boolean {
   if (!isWriteAdmitted()) {
     reportFailure(action);
