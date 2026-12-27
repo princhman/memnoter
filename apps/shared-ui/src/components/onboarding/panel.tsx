@@ -37,16 +37,19 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
     const measure = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const tops = [...document.querySelectorAll("[data-sonner-toast]")]
-          .map(toast => toast.getBoundingClientRect()).filter(box => box.height).map(box => box.top);
+        // Also the PDF viewer's quote bar, when it reaches under the panel.
+        const left = panel.current?.getBoundingClientRect().left ?? window.innerWidth;
+        const tops = [...document.querySelectorAll("[data-sonner-toast], .pdf-hint")]
+          .map(toast => toast.getBoundingClientRect()).filter(box => box.height && box.right > left - 8).map(box => box.top);
         const lift = tops.length ? Math.max(0, window.innerHeight - Math.min(...tops) - 4) : 0;
         panel.current?.style.setProperty("--tour-toasts", `${lift}px`);
       });
     };
     const observer = new MutationObserver(measure);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-expanded", "data-removed", "style"] });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-expanded", "data-removed", "style", "class"] });
+    window.addEventListener("resize", measure);
     measure();
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); cancelAnimationFrame(frame); };
   }, []);
   useEffect(() => {
     list.current?.querySelector('[aria-current="step"]')?.scrollIntoView({ block: "nearest" });
