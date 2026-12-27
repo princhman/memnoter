@@ -66,6 +66,11 @@ export function closeOpenWorksheet(moduleId?: string) {
 export function useAnyWorksheetOpen() { return useSelector(worksheetModules, list => list[0]?.moduleId ?? null); }
 // Root header slots a desktop worksheet portals its back/title and controls into.
 export const WORKSHEET_CRUMB_SLOT = "worksheet-crumb-slot";
+// The breadcrumb can be redrawn while a worksheet stays open, so the worksheet follows the live slot.
+export const worksheetCrumbSlot = createStore<HTMLElement | null>(null);
+export const setWorksheetCrumbSlot = (element: HTMLElement | null) => {
+  if (element || worksheetCrumbSlot.state) worksheetCrumbSlot.setState(() => element);
+};
 export const WORKSHEET_ACTIONS_SLOT = "worksheet-actions-slot";
 export function useWorksheetOpen(moduleId: string) { return useSelector(worksheetModules, list => list.some(entry => entry.moduleId === moduleId)); }
 export function usePdfPane(moduleId: string, { worksheetSurfaceVisible = true } = {}) {

@@ -4,7 +4,7 @@ import { reviewActionsStore } from "@/lib/review-actions";
 import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
 import { RenameDocumentDialog } from "./document-actions";
 import { MiddleTruncate } from "./middle-truncate";
-import { closeOpenWorksheet, useAnyWorksheetOpen, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
+import { closeOpenWorksheet, setWorksheetCrumbSlot, useAnyWorksheetOpen, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
 import { useModules } from "@/lib/modules";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
@@ -103,7 +103,7 @@ export function FileBreadcrumb() {
 
   return (
     <>
-      {!desktop && <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />}
+      {!desktop && <div id={WORKSHEET_CRUMB_SLOT} ref={setWorksheetCrumbSlot} className="flex min-w-0 items-center empty:hidden" />}
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
           <FileBreadcrumbList>
@@ -157,7 +157,7 @@ export function FileBreadcrumb() {
               {worksheet && <BreadcrumbSeparator>›</BreadcrumbSeparator>}
               <BreadcrumbItem className={cn(!worksheet && "hidden")}>
                 {/* The Questions label performs the back action on desktop. */}
-                <div id={WORKSHEET_CRUMB_SLOT} className="[&_button]:hidden" />
+                <div id={WORKSHEET_CRUMB_SLOT} ref={setWorksheetCrumbSlot} className="[&_button]:hidden" />
               </BreadcrumbItem>
             </>}
           </FileBreadcrumbList>
