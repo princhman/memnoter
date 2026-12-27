@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#050509">
+  <meta name="theme-color" content="#fff7e5">
   <link rel="preload" href="assets/modak.woff2" as="font" type="font/woff2" crossorigin>
   <title>Memnoter: notes, flashcards and PDF question banks</title>
   <meta name="description" content="Free, open-source study app for students. Write flashcards in your notes, crop questions from PDFs, and review with FSRS. Available for Mac, Windows, Linux, iPhone and iPad.">
@@ -47,6 +47,7 @@
       <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
       <nav class="home-nav" aria-label="Main">
         <a href="#try">Try it</a>
+        <a href="#deck">Flashcards</a>
         <a href="#questions">Worksheets</a>
         <a href="#features">Features</a>
         <a href="/changelog">Changelog</a>
@@ -58,20 +59,22 @@
 
   <main id="main" class="home">
     <section class="hero" aria-labelledby="headline">
-      <img class="horizon" src="horizon.webp" width="2021" height="778" fetchpriority="high" alt="">
-      <h1 id="headline">Write it down.<br><em>Remember it.</em></h1>
-      <p>Turn your notes into flashcards and review them<br> with spaced repetition. Free and open source.</p>
-      <div class="download" id="download">
-        <div class="download-buttons">
-          <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
-          <a class="button secondary app-store-button" data-platform="ios" href="https://apps.apple.com/app/id6830285669"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.05 12.54c.03 3.63 3.18 4.84 3.22 4.85-.03.08-.51 1.72-1.67 3.42-1 1.47-2.04 2.93-3.67 2.96-1.61.03-2.13-.95-3.97-.95-1.85 0-2.42.92-3.95.98-1.58.06-2.78-1.59-3.79-3.06C1.16 17.74-.42 12.27 1.7 8.58c1.05-1.83 2.94-2.99 4.99-3.02 1.56-.03 3.03 1.05 3.98 1.05.95 0 2.74-1.3 4.62-1.11.79.03 2.99.32 4.41 2.39-.11.07-2.64 1.54-2.61 4.65ZM14.03 3.52c.84-1.02 1.41-2.43 1.25-3.83-1.21.05-2.67.81-3.54 1.83-.78.9-1.47 2.34-1.29 3.72 1.35.1 2.74-.69 3.58-1.72Z" transform="translate(2 .5) scale(.96)"/></svg><span class="app-store-label">iPhone &amp; iPad<small>App Store</small></span></a>
+      <div class="pitch">
+        <h1 id="headline">Notes that<br><em>stick.</em></h1>
+        <p>Write your notes, turn a line into a flashcard, and practise it just before you forget. Free and open source.</p>
+        <div class="download" id="download">
+          <div class="download-buttons">
+            <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
+            <a class="button secondary app-store-button" data-platform="ios" href="https://apps.apple.com/app/id6830285669"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.05 12.54c.03 3.63 3.18 4.84 3.22 4.85-.03.08-.51 1.72-1.67 3.42-1 1.47-2.04 2.93-3.67 2.96-1.61.03-2.13-.95-3.97-.95-1.85 0-2.42.92-3.95.98-1.58.06-2.78-1.59-3.79-3.06C1.16 17.74-.42 12.27 1.7 8.58c1.05-1.83 2.94-2.99 4.99-3.02 1.56-.03 3.03 1.05 3.98 1.05.95 0 2.74-1.3 4.62-1.11.79.03 2.99.32 4.41 2.39-.11.07-2.64 1.54-2.61 4.65ZM14.03 3.52c.84-1.02 1.41-2.43 1.25-3.83-1.21.05-2.67.81-3.54 1.83-.78.9-1.47 2.34-1.29 3.72 1.35.1 2.74-.69 3.58-1.72Z" transform="translate(2 .5) scale(.96)"/></svg><span class="app-store-label">iPhone &amp; iPad<small>App Store</small></span></a>
+          </div>
+          <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
+          <a hidden data-platform="mac-arm" href="{{mac-arm}}"></a>
+          <a hidden data-platform="mac-intel" href="{{mac-intel}}"></a>
+          <a hidden data-platform="windows" href="{{windows}}"></a>
+          <a hidden data-platform="linux" href="{{linux}}"></a>
         </div>
-        <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
-        <a hidden data-platform="mac-arm" href="{{mac-arm}}"></a>
-        <a hidden data-platform="mac-intel" href="{{mac-intel}}"></a>
-        <a hidden data-platform="windows" href="{{windows}}"></a>
-        <a hidden data-platform="linux" href="{{linux}}"></a>
       </div>
+      <img class="runner" src="runner.webp" width="1254" height="1254" fetchpriority="high" alt="A grinning stack of flashcards racing along with a giant pencil.">
     </section>
 
     <section class="desk" id="try" aria-labelledby="demo-title" data-demo="writing">
@@ -102,6 +105,48 @@
             </div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section class="spread deck" id="deck" aria-labelledby="deck-title">
+      <div>
+        <h2 id="deck-title">Three ways to<br> <em>test yourself.</em></h2>
+        <p>Try a card, then peek at the line that made it. You can use the same punctuation in your own notes.</p>
+        <div class="deck-controls" hidden>
+          <button type="button" aria-label="Previous card">←</button>
+          <span aria-live="polite"></span>
+          <button type="button" aria-label="Next card">→</button>
+        </div>
+      </div>
+      <div class="cards">
+        <article>
+          <h3>Question and answer</h3>
+          <p>Which planet has the shortest day?</p>
+          <details>
+            <summary><span class="reveal">Reveal answer</span><span class="hide">Hide answer</span></summary>
+            <strong>Jupiter</strong>
+            <p>Which planet has the shortest day? <b>::</b> Jupiter</p>
+          </details>
+        </article>
+        <article>
+          <h3>Both directions</h3>
+          <p>What’s Spanish for “moon”?</p>
+          <details>
+            <summary><span class="reveal">Reveal answer</span><span class="hide">Hide answer</span></summary>
+            <strong>Luna</strong>
+            <p>Moon <b>:::</b> Luna</p>
+            <small>Three colons also make a card that asks for the English word.</small>
+          </details>
+        </article>
+        <article>
+          <h3>Fill in the blank</h3>
+          <p>The first person in space was ____.</p>
+          <details>
+            <summary><span class="reveal">Reveal answer</span><span class="hide">Hide answer</span></summary>
+            <strong>Yuri Gagarin</strong>
+            <p>The first person in space was <b>{{</b>Yuri Gagarin<b>}}</b>.</p>
+          </details>
+        </article>
       </div>
     </section>
 
@@ -222,6 +267,7 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
+      <a class="footer-download" href="/download">Get Memnoter <span aria-hidden="true">↗</span></a>
       <div class="footer-brand">
         <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
         <p>Notes on your device.</p>

@@ -101,3 +101,22 @@ function syncHeaderDownload() {
 window.addEventListener("scroll", syncHeaderDownload, { passive: true });
 window.addEventListener("resize", syncHeaderDownload);
 syncHeaderDownload();
+
+const controls = document.querySelector(".deck-controls");
+if (controls) {
+  const cards = document.querySelectorAll(".cards article");
+  const [previous, next] = controls.querySelectorAll("button");
+  let index = 0;
+
+  function showCard(offset) {
+    cards[index].querySelector("details").open = false;
+    index = (index + offset + cards.length) % cards.length;
+    cards.forEach((card, i) => { card.hidden = i !== index; });
+    controls.querySelector("span").textContent = `${index + 1} of ${cards.length}`;
+  }
+
+  previous.addEventListener("click", () => showCard(-1));
+  next.addEventListener("click", () => showCard(1));
+  showCard(0);
+  controls.hidden = false;
+}
