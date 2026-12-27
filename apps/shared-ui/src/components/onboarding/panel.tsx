@@ -19,10 +19,11 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
   const list = useRef<HTMLElement>(null);
   const current = steps[step];
   const here = sections.find(section => section.steps.includes(current))?.id;
-  // Sections open and close without moving the tour; the current one opens as the tour reaches it.
+  // Sections open and close without moving the tour. Reaching a section opens
+  // it and folds the others, including the one just finished.
   const [opened, setOpened] = useState(() => new Set(here ? [here] : []));
   useEffect(() => {
-    if (here) setOpened(value => value.has(here) ? value : new Set(value).add(here));
+    if (here) setOpened(new Set([here]));
   }, [here]);
   const toggle = (id: NonNullable<typeof here>) => setOpened(value => {
     const next = new Set(value);
