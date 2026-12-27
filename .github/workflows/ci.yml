@@ -135,9 +135,20 @@ jobs:
         # Runner cloud mirrors can stall dependency installation before tests start.
         run: python3 scripts/ci/normalize-ubuntu-mirrors.py
       # Anki dialog coverage uses the real Rust command harness, which links C.
-      - name: Install a C toolchain
+      # DejaVu is the runner's default sans-serif; other metrics move the caret.
+      - name: Install a C toolchain and the default font
         if: matrix.shard != 'benchmark'
-        run: apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc libc6-dev fonts-dejavu-core
+          fc-match sans-serif
+      # Docker also names ::1 localhost, so a server and its client can pick
+      # different addresses. The runner itself has only 127.0.0.1.
+      - name: Resolve localhost to IPv4 only
+        run: |
+          hosts=$(sed '/^::1/s/[[:space:]]localhost\b//' /etc/hosts)
+          echo "$hosts" > /etc/hosts
+          cat /etc/hosts
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.shard != 'benchmark'
       - uses: swatinem/rust-cache@v2
