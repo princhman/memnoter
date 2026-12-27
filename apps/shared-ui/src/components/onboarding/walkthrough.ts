@@ -63,12 +63,14 @@ const nameDialog = '[data-slot="dialog-content"]';
 const noteLine = "The cell membrane controls what gets in and out.";
 const organelles = "Organelles";
 // Pasted from lecture slides, the way most notes start.
-const structurePaste = `<p>Every cell has a membrane, cytoplasm and genetic material. There are two kinds:</p>
+const structurePaste = `<p>Every cell has a membrane, cytoplasm and genetic material.</p>
+<h3>Two kinds of cell</h3>
 <ul>
 <li><p><strong>Prokaryotic</strong>: no nucleus, the DNA floats in the cytoplasm. Bacteria and archaea, usually 1–10 µm.</p></li>
 <li><p><strong>Eukaryotic</strong>: DNA sits inside a nucleus, with membrane-bound organelles. Plants, animals and fungi, usually 10–100 µm.</p></li>
 </ul>
-<p><strong>Cell theory</strong> (Schleiden and Schwann, 1839): all living things are made of cells, and new cells only come from existing ones.</p>`;
+<h3>Cell theory</h3>
+<p>Schleiden and Schwann (1839): all living things are made of cells, and new cells only come from existing ones.</p>`;
 const organellesPaste = `<ul>
 <li><p><strong>Ribosomes</strong> build proteins from amino acids, following instructions copied from DNA.</p></li>
 <li><p><strong>Endoplasmic reticulum</strong>: the rough ER is studded with ribosomes and folds proteins; the smooth ER makes lipids.</p></li>
@@ -137,7 +139,7 @@ type Walkthrough = {
 export type TourSession = { module?: string; done: Set<StepId> };
 
 // Steps that work in the open note.
-const inNote = new Set<StepId>(["headings", "focus", "format", "insert", "code", "image", "card", "cloze", "group", "latex", "occlusion"]);
+const inNote = new Set<StepId>(["headings", "contents", "focus", "format", "insert", "code", "image", "card", "cloze", "group", "latex", "occlusion"]);
 
 export async function runWalkthrough({
   wait: play, signal, step, startAt, session, cursor, subtitle, returnHref, sidebarOpen,
@@ -329,8 +331,8 @@ export async function runWalkthrough({
     await caret();
     await wait(1400);
   }
-  async function heading(title: string) {
-    activeNote().commands.setHeading({ level: 1 });
+  async function heading(title: string, level: 1 | 2 | 3 = 2) {
+    activeNote().commands.setHeading({ level });
     await type(title, insert);
     activeNote().commands.enter();
     await caret();
@@ -437,6 +439,7 @@ export async function runWalkthrough({
       // step must keep their existing positions and the note beneath them.
       if (session.done.has("headings")) return;
       await click(() => activeNote().commands.focus("start"));
+      await heading("Lecture 3: The cell", 1);
       await heading("Cell structure");
       await type(noteLine, insert);
       activeNote().commands.enter();
@@ -447,9 +450,30 @@ export async function runWalkthrough({
       activeNote().commands.enter();
       await paste(organellesPaste);
     },
+    contents: async () => {
+      // Hovering the rail of dashes beside the note opens its contents; a row jumps there.
+      const hover = (element: HTMLElement) => {
+        const box = element.getBoundingClientRect();
+        const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, pointerType: "mouse", bubbles: true };
+        element.dispatchEvent(new PointerEvent("pointerover", at));
+        element.dispatchEvent(new PointerEvent("pointermove", at));
+      };
+      const nav = await until(() => visible<HTMLElement>('nav[aria-label="Table of contents"]'), "the table of contents");
+      const dash = await until(() => [...nav.querySelectorAll<HTMLButtonElement>(".toc-dash")].find(item => item.getClientRects().length), "the contents rail");
+      await move(dash);
+      hover(dash);
+      const row = await until(() => [...document.querySelectorAll<HTMLButtonElement>(".toc-popup .toc-item")]
+        .find(item => item.textContent?.includes(organelles) && item.getClientRects().length), "the contents panel");
+      await wait(1100);
+      await move(row);
+      hover(row);
+      await click(() => row.click());
+      await wait(900);
+      nav.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: document.body }));
+    },
     focus: async () => {
       const note = activeNote();
-      const target = await until(() => [...note.view.dom.querySelectorAll<HTMLElement>("h1")]
+      const target = await until(() => [...note.view.dom.querySelectorAll<HTMLElement>("h1, h2, h3")]
         .find(heading => heading.textContent?.trim() === organelles), organelles);
       target.scrollIntoView({ block: "center" });
       await move(target, false, 0.15);
