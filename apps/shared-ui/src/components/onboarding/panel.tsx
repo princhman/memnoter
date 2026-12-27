@@ -1,5 +1,5 @@
 import { Hand, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, SkipForward } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type PointerEvent as ReactPointerEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { surfaceClass } from "@/components/ui/surface";
@@ -70,7 +70,38 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
     return () => { resize.disconnect(); nav.removeEventListener("scroll", update); };
   }, [opened]);
 
-  return <div className={`tour-panel ${surfaceClass}`} ref={panel}>
+  // Drag the panel by any spot that is not a control, to uncover what is
+  // under it. It stays inside the window.
+  const drag = useRef<{ x: number; y: number; dx: number; dy: number; pointer: number } | undefined>(undefined);
+  const offset = useRef({ dx: 0, dy: 0 });
+  const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || (event.target as Element).closest("button, a, input")) return;
+    drag.current = { x: event.clientX, y: event.clientY, ...offset.current, pointer: event.pointerId };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.dataset.dragging = "";
+    event.preventDefault();
+  };
+  const moveDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const from = drag.current, element = event.currentTarget;
+    if (!from || from.pointer !== event.pointerId) return;
+    let dx = from.dx + event.clientX - from.x, dy = from.dy + event.clientY - from.y;
+    const box = element.getBoundingClientRect();
+    const left = box.left - offset.current.dx, top = box.top - offset.current.dy;
+    dx = Math.min(Math.max(dx, 8 - left), window.innerWidth - 8 - box.width - left);
+    dy = Math.min(Math.max(dy, 8 - top), window.innerHeight - 8 - box.height - top);
+    offset.current = { dx, dy };
+    element.style.setProperty("--tour-drag-x", `${dx}px`);
+    element.style.setProperty("--tour-drag-y", `${dy}px`);
+  };
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (drag.current?.pointer !== event.pointerId) return;
+    drag.current = undefined;
+    delete event.currentTarget.dataset.dragging;
+  };
+
+  return <div className={`tour-panel ${surfaceClass}`} ref={panel}
+    onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
+    <div className="tour-grip" aria-hidden="true" />
     <div className="flex items-center justify-between">
       <ToolButton container={container} label="Previous step" hint="←" aria-keyshortcuts="ArrowLeft" disabled={step === 0}
         onClick={() => onJump(step - 1)}><ChevronLeft /></ToolButton>

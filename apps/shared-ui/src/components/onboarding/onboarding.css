@@ -77,8 +77,10 @@ body:has(.tour-panel) :is([data-pdf-quote-controls], :has(> .pdf-hint)) { paddin
   right: 16px;
   bottom: 16px;
   /* Lifted above toasts, which share the bottom-right corner. */
-  translate: 0 calc(-1 * var(--tour-toasts, 0px));
+  translate: var(--tour-drag-x, 0px) calc(var(--tour-drag-y, 0px) - var(--tour-toasts, 0px));
   transition: translate 300ms var(--tour-ease);
+  cursor: grab;
+  touch-action: none;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -87,6 +89,18 @@ body:has(.tour-panel) :is([data-pdf-quote-controls], :has(> .pdf-hint)) { paddin
   max-height: calc(100% - 32px - var(--tour-toasts, 0px));
   padding: 4px;
   pointer-events: auto;
+}
+
+.tour-panel[data-dragging] { cursor: grabbing; transition: none; user-select: none; }
+.tour-panel button { cursor: default; }
+/* A small bar on top says the panel can be dragged. */
+.tour-grip {
+  align-self: center;
+  width: 28px;
+  height: 4px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--foreground) 18%, transparent);
 }
 
 .tour-sections {
