@@ -1,4 +1,5 @@
-import { readWebFile } from "./client";
+// The marketing demo build replaces "web-core/client" by this path.
+import { readWebFile } from "../web-core/client";
 import { appFilePath } from "./protocol";
 
 function appUrl(path: string) {

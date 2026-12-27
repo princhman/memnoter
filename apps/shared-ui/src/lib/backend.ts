@@ -39,7 +39,8 @@ export const isOnboardingSandbox = () => isTauri() && window.__MEMNOTER_ONBOARDI
 export const isSecondaryWindow = () => desktopWindowLabel()?.startsWith("note-") ?? false;
 export const windowViewStorage = () => isSecondaryWindow() ? sessionStorage : localStorage;
 export const isNativeHost = () => typeof window !== "undefined" && !isTauri() && !!window.webkit?.messageHandlers?.memnoter;
-export const isWebHost = () => typeof window !== "undefined" && !isTauri() && !isNativeHost();
+export const isWebHost = () => typeof window !== "undefined" && !isTauri() && !isNativeHost()
+  && !import.meta.env?.VITE_MARKETING_DEMO;
 if (isWebHost()) setWebShellCoreCall(webCoreCall, writeWebFile, webCoreBinaryCall);
 let sequence = 0;
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
