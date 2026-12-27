@@ -101,6 +101,9 @@ struct RootView: View {
     @State private var detailWidth: CGFloat = 0
     @State private var inkAnchor: CGRect?
     @State private var pdfToolsContentWidth: CGFloat = 0
+    // Rebuilds the trailing bar item once a PDF's tools have grown in, so the
+    // bar measures them again instead of pushing them off screen.
+    @State private var trailingRelayout = 0
     @State private var primaryLibraryDocumentId: String?
     @State private var standaloneLibraryDocument: LibraryDocument?
     var module: NoteModule? { store.modules.first { $0.id == selected } }
@@ -392,6 +395,10 @@ struct RootView: View {
             if isPhone || immersive || previewExpanded { return }
             if visibility == .all { sidebarVisible = true }
             else if visibility == .detailOnly { sidebarVisible = false }
+        }
+        .onChange(of: session?.pdfReader != nil) { _, open in
+            guard open, !isPhone else { return }
+            Task { try? await Task.sleep(for: .milliseconds(300)); trailingRelayout += 1 }
         }
         .onChange(of: showingFind) { _, shown in findFocused = shown }
         .onChange(of: store.modules.map(\.id), initial: true) { previous, ids in
@@ -1135,10 +1142,10 @@ struct RootView: View {
     @ToolbarContentBuilder private func tabletPaneToolbar(_ session: WebSession) -> some ToolbarContent {
         // One stable item prevents native glass groups from morphing when a PDF opens.
         if #available(iOS 26.0, *) {
-            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
+            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session).id(trailingRelayout) }
                 .sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
+            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session).id(trailingRelayout) }
         }
     }
 
@@ -2592,15 +2599,17 @@ private struct TabletPdfTools: View {
     private var expanded: Bool { library?.expanded ?? reader.fullscreen }
     // A full-screen Files preview leaves full screen with its back button.
     private var exitButton: Bool { reader.supportsReaderTools && expanded && library == nil }
-    // Stay compact until measured so the system doesn't overflow the whole group first.
-    @State private var controlsWidth: CGFloat = 36
+    // Stay compact until first measured so the system doesn't overflow the whole group
+    // first; later, start at the last width, since the bar doesn't follow a group that grows.
+    @MainActor private static var lastControlsWidth: CGFloat = 36
+    @State private var controlsWidth: CGFloat = TabletPdfTools.lastControlsWidth
 
     var body: some View {
         HStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     controls.fixedSize(horizontal: true, vertical: false)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0; TabletPdfTools.lastControlsWidth = $0 }
                 }
                     .frame(width: min(controlsWidth, max(0, maximumWidth - (exitButton ? 44 : 0))))
                     .scrollIndicators(.hidden)
