@@ -49,7 +49,7 @@ export function ModulePicker() {
         <SettingColumn setting={settingsCopy.numbering} label="Chapter numbering" />
         <SettingColumn setting={settingsCopy.sidebar} label="Sidebar sections" />
         <SettingColumn setting={settingsCopy.foldable} label="Outline blocks" />
-        {contents && <SettingColumn setting={settingsCopy.contentsPage} label="Table of contents" />}
+        {contents && <SettingColumn setting={settingsCopy.contentsPage} label="Open as contents" />}
       </div>
       {modules?.map(module => (
         <div key={module.id} className={`${row} min-h-8 justify-items-center`}>
