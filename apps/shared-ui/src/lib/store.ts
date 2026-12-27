@@ -47,6 +47,8 @@ type appState = {
   openNotesAsOutline: boolean;
   sidebarHeadingDepth: SidebarHeadingDepth;
   paragraphSpacing: ParagraphSpacing;
+  // Todos can have a deadline as well as the day they are planned for.
+  todoDeadlines: boolean;
 };
 
 declare global {
@@ -60,7 +62,7 @@ const SIDEBAR_HEADING_DEPTH_KEY = "app-preference:sidebarHeadingDepth";
 const PARAGRAPH_SPACING_KEY = "app-preference:paragraphSpacing";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline", "todoDeadlines"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -82,6 +84,7 @@ const defaultState: appState = {
   openNotesAsOutline: false,
   sidebarHeadingDepth: 1,
   paragraphSpacing: "normal",
+  todoDeadlines: false,
 };
 
 function parseParagraphSpacing(value: unknown): ParagraphSpacing {
@@ -146,7 +149,7 @@ export function saveState() {
   window.clearTimeout(saveTimeout);
   saveTimeout = undefined;
   if (capabilities.nativeViewState) {
-    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, ...viewState } = appStore.state;
+    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, todoDeadlines: _deadlines, ...viewState } = appStore.state;
     postNativeEvent("viewState", viewState);
     return;
   }
@@ -310,6 +313,10 @@ export function setSwipeToNavigate(enabled: boolean) {
 
 export function setAutoCorrectPastedImages(autoCorrectPastedImages: boolean) {
   appStore.setState(state => ({ ...state, autoCorrectPastedImages }));
+}
+
+export function setTodoDeadlines(enabled: boolean) {
+  setPreference("todoDeadlines", enabled);
 }
 
 export function setAutoplayAudio(autoplayAudio: boolean) {

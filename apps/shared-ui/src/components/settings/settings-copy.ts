@@ -42,6 +42,8 @@ export const settingsCopy = {
     "Adapt saved still images in notes across all modules."),
   paragraphSpacing: setting("paragraph-spacing", "Space between paragraphs",
     "In notes and agent chat replies.", "line spacing paragraph gap compact relaxed"),
+  todoDeadlines: setting("todo-deadlines", "Deadlines",
+    "Give a todo a deadline as well as the day you plan to do it. It appears in Today when its deadline comes.", "todo due date task"),
   spelling: setting("spelling", "Spelling language",
     "The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter."),
   learnAhead: setting("learn-ahead", "Learn ahead",

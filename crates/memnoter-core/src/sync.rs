@@ -4118,6 +4118,16 @@ mod tests {
                 json!({"due_on": "2026-12-27", "module_id": "m"}),
             ),
             (
+                json!({"due_on": "2026-12-27"}),
+                json!({"deadline_on": "2026-12-30"}),
+                json!({"due_on": "2026-12-27", "deadline_on": "2026-12-30"}),
+            ),
+            (
+                json!({"deadline_on": null}),
+                json!({"title": "No deadline"}),
+                json!({"deadline_on": null, "title": "No deadline"}),
+            ),
+            (
                 json!({"deleted": true}),
                 json!({"title": "Edited while deleted"}),
                 json!({"deleted": true, "title": "Edited while deleted"}),
@@ -4139,6 +4149,9 @@ mod tests {
                 let mut original = original.clone();
                 if left.get("completed_at") == Some(&serde_json::Value::Null) {
                     original["completed_at"] = json!(2);
+                }
+                if left.get("deadline_on") == Some(&serde_json::Value::Null) {
+                    original["deadline_on"] = json!("2026-12-29");
                 }
                 save_todo(&a, &original);
                 transfer_todos(&a, &b, &mut seq);

@@ -6,9 +6,9 @@ import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
-import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
+import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate, setTodoDeadlines } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowDownUp, Compass, FlaskConical, Info, Layers, PencilLine, RefreshCw, Search } from "lucide-react";
+import { ArrowDownUp, Compass, FlaskConical, Info, Layers, ListTodo, PencilLine, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import AboutSection from "@/components/settings/about-section";
@@ -34,6 +34,7 @@ const settingsSections = [
   { id: "sync-backups", label: "Sync & backups", icon: RefreshCw },
   { id: "navigation", label: "Navigation", icon: Compass },
   { id: "editor", label: "Editor", icon: PencilLine },
+  { id: "todo", label: "Todo", icon: ListTodo },
   { id: "review", label: "Review", icon: Layers },
   { id: "import-export", label: "Import and export", icon: ArrowDownUp },
   { id: "labs", label: "Labs", icon: FlaskConical },
@@ -60,6 +61,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(isTauri() ? [copy.sidebarHeadingDepth] : []), ...moduleSettings],
     editor: [...(isTauri() ? [copy.paragraphSpacing] : []), copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
+    todo: [copy.todoDeadlines],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
@@ -130,6 +132,7 @@ function Settings() {
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
+  const todoDeadlines = useSelector(appStore, state => state.todoDeadlines);
   const secondary = isSecondaryWindow();
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
@@ -223,6 +226,10 @@ function Settings() {
               {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
             </div>}
+          </section>
+          <section id="settings-section-todo" aria-labelledby="settings-nav-todo" tabIndex={-1} hidden={!showSection("todo")}>
+            {searchHeading("todo")}
+            <SettingSwitch setting={settingsCopy.todoDeadlines} checked={todoDeadlines} onCheckedChange={setTodoDeadlines} />
           </section>
           <section id="settings-section-review" aria-labelledby="settings-nav-review" tabIndex={-1} hidden={!showSection("review")}>
             {searchHeading("review")}

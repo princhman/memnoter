@@ -1,6 +1,8 @@
-import { Calendar, Plus } from "lucide-react";
-import { useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useSelector } from "@tanstack/react-store";
+import { Calendar, Flag, Plus } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { isComposingKey } from "@/lib/shortcuts";
+import { appStore } from "@/lib/store";
 import { parseTrailingDate } from "@/lib/todo-date";
 import { cn } from "@/lib/utils";
 import { DateControl } from "./date-control";
@@ -8,7 +10,10 @@ import { dueLong } from "./due-label";
 import { HighlightField } from "./highlight-field";
 import { ModuleControl } from "./module-control";
 
-export type ComposedTodo = { title: string; dueOn?: string; moduleId?: string };
+export type ComposedTodo = { title: string; dueOn?: string; deadlineOn?: string; moduleId?: string };
+
+// As long as the controls' opacity transition.
+const FADE_MS = 120;
 
 // The add row, shared by the page and quick capture.
 export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = false, large = false, initialTitle = "", inputRef, onSubmit, onArrowDown }: {
@@ -31,24 +36,39 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
   const [picked, setPicked] = useState<string | null>();
   const [chosenModule, setChosenModule] = useState<string>();
   const [dateOpen, setDateOpen] = useState(false);
+  const deadlines = useSelector(appStore, state => state.todoDeadlines);
+  const [pickedDeadline, setPickedDeadline] = useState<string>();
+  const [deadlineOpen, setDeadlineOpen] = useState(false);
+  const deadlineOn = deadlines ? pickedDeadline : undefined;
   const parsed = picked === undefined ? parseTrailingDate(value, today) : null;
   const dueOn = picked === undefined ? parsed?.dueOn ?? defaultDueOn : picked ?? undefined;
   // On the page the controls stay out of the way until there is a todo to date.
   const shown = large || !!value;
   // While they fade out they keep what they showed.
-  const held = useRef({ dueOn, moduleId: chosenModule, typed: !!parsed });
-  if (shown) held.current = { dueOn, moduleId: chosenModule, typed: !!parsed };
+  const held = useRef({ dueOn, deadlineOn, moduleId: chosenModule, typed: !!parsed });
+  if (shown) held.current = { dueOn, deadlineOn, moduleId: chosenModule, typed: !!parsed };
   const view = held.current;
+  // Then a deadline lets go of its width, which the field needs in a narrow window.
+  const [, setFaded] = useState(0);
+  useEffect(() => {
+    if (shown || !held.current.deadlineOn) return;
+    const timer = window.setTimeout(() => {
+      held.current = { ...held.current, deadlineOn: undefined };
+      setFaded(count => count + 1);
+    }, FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [shown]);
 
   // An emptied field starts over, for this todo and the next.
   const reset = () => {
     setPicked(undefined);
+    setPickedDeadline(undefined);
     setChosenModule(undefined);
   };
   const submit = () => {
     const title = (parsed?.title ?? value).trim();
     if (!title) return;
-    onSubmit({ title, dueOn, moduleId: moduleId ?? (chooseModule ? chosenModule : undefined) });
+    onSubmit({ title, dueOn, deadlineOn, moduleId: moduleId ?? (chooseModule ? chosenModule : undefined) });
     setValue("");
     reset();
   };
@@ -72,6 +92,13 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
       <div data-todo-controls inert={!shown}
         className={cn("flex shrink-0 items-center gap-2.5 transition-opacity duration-[120ms] ease-out motion-reduce:transition-none",
           large && "-mr-[5px] [&_button]:min-w-0", !shown && "opacity-0")}>
+        {/* First, so that a deadline grows into the free space and moves no other control. */}
+        {deadlines && (
+          <DateControl kind="deadline" value={view.deadlineOn} today={today} open={deadlineOpen} onOpenChange={setDeadlineOpen}
+            onChange={deadlineOn => setPickedDeadline(deadlineOn ?? undefined)} finalFocus={input}>
+            {view.deadlineOn ? <><Flag className="size-3.5" />{dueLong(view.deadlineOn, today)}</> : undefined}
+          </DateControl>
+        )}
         {!large && moduleControl}
         {/* Wide enough for any date this year, so the module beside it stays put. */}
         <div className={cn("flex justify-end", large ? "min-w-22" : "min-w-26")}>

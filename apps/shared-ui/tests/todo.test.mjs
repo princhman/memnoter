@@ -684,3 +684,60 @@ test("adding from the note's menus leaves nothing in the note", async () => {
   await closed();
   assert.deepEqual(await note(), selected);
 });
+
+test("deadlines wait for their setting, bring a todo into Today and never move its date", async () => {
+  await seed({ title: "Hand in essay", due_on: dateKey(5), deadline_on: dateKey(-1) });
+  await open("/todo");
+  await row("Hand in essay").waitFor();
+  await page.getByRole("heading", { name: "Upcoming" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Deadline/ }).count(), 0);
+  const count = page.getByLabel("1 due", { exact: true });
+  assert.equal(await count.count(), 0);
+
+  const setDeadlines = async on => {
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Todo" }).click();
+    const toggle = page.getByRole("switch", { name: "Deadlines" });
+    assert.equal(await toggle.getAttribute("aria-checked"), String(!on));
+    await toggle.click();
+    await page.getByRole("switch", { name: "Deadlines", checked: on }).waitFor();
+    await page.locator('[data-sidebar="menu-button"]', { hasText: "Todo" }).click();
+  };
+  await setDeadlines(true);
+  await row("Hand in essay").waitFor();
+  await page.getByRole("heading", { name: "Today" }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Upcoming" }).count(), 0);
+  assert.match(await row("Hand in essay").getByRole("button", { name: /^Deadline: / }).getAttribute("class"), /text-destructive/);
+  // It is still planned for the later day, and says so.
+  assert.equal(await row("Hand in essay").getByRole("button", { name: /^Date: / }).evaluate(button => getComputedStyle(button).opacity), "1");
+  assert.equal((await saved("Hand in essay")).due_on, dateKey(5));
+  await count.waitFor();
+
+  // A new todo takes both.
+  await composer().pressSequentially("Register for exam");
+  const module = page.locator("[data-todo-composer]").getByRole("button", { name: "Module" });
+  const moduleBox = await module.boundingBox();
+  await page.locator("[data-todo-composer]").getByRole("button", { name: "Deadline" }).click();
+  await page.getByRole("dialog", { name: "Deadline" }).getByRole("button", { name: /^Tomorrow/ }).click();
+  await page.locator("[data-todo-composer]").getByRole("button", { name: /^Deadline: / }).waitFor();
+  assert.deepEqual(await module.boundingBox(), moduleBox);
+  await composer().press("Enter");
+  const added = await until(() => saved("Register for exam"));
+  assert.deepEqual([added.due_on, added.deadline_on], [undefined, dateKey(1)]);
+
+  // The menu opens the same picker, and undo puts the deadline back.
+  await row("Register for exam").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Deadline" }).click();
+  await page.getByRole("dialog", { name: "Deadline" }).getByRole("button", { name: "No deadline" }).click();
+  await until(async () => !(await saved("Register for exam")).deadline_on);
+  // The keys belong to the picker until it has closed.
+  await page.getByRole("dialog", { name: "Deadline" }).waitFor({ state: "detached" });
+  await row("Register for exam").focus();
+  await page.keyboard.press("Control+z");
+  await until(async () => (await saved("Register for exam")).deadline_on === dateKey(1));
+
+  await setDeadlines(false);
+  await page.getByRole("heading", { name: "Upcoming" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Deadline/ }).count(), 0);
+  assert.equal((await saved("Hand in essay")).deadline_on, dateKey(-1));
+});
