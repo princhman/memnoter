@@ -44,12 +44,10 @@ export function prepareViewer(kind: DocumentKind) {
   if (kind === "pdf") void pdf.load().catch(() => {});
   if (kind === "markdown") void markdown.load().catch(() => {});
   if (kind === "docx") void word.load().catch(() => {});
+  if (kind === "handwriting") void handwriting.load().catch(() => {});
 }
 
-function HandwritingPlaceholder({ trailing }: ComponentProps<typeof PdfViewer>) {
-  return createElement("div", { className: "flex flex-1 flex-col items-center justify-center gap-3 p-8 text-sm text-muted-foreground" },
-    "Open on iPad", trailing);
-}
+const handwriting = fileViewer(() => import("@/components/handwriting-document").then(m => m.HandwritingDocument));
 
 export const documentKinds = {
   pdf: { kind: "pdf", label: "PDF", subject: "PDF", extensions: ["pdf"], mime: "application/pdf", icon: FileText, editable: false, viewer: pdf.FileViewer },
@@ -57,7 +55,7 @@ export const documentKinds = {
   latex: { kind: "latex", label: "LaTeX", subject: "LaTeX document", extensions: ["tex"], mime: "application/vnd.memnoter.latex+zip", icon: SquareSigma, editable: true, viewer: lazy(() => import("@/components/latex-editor/document").then(m => ({ default: m.LatexDocument }))) },
   markdown: { kind: "markdown", label: "Markdown", subject: "Markdown file", extensions: ["md", "markdown"], mime: "text/markdown", icon: FileType2, editable: true, viewer: markdown.FileViewer },
   pptx: { kind: "pptx", label: "Presentation", subject: "presentation", extensions: ["pptx"], mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: Presentation, editable: true, viewer: PresentationViewer },
-  handwriting: { kind: "handwriting", label: "Handwriting", subject: "handwriting document", extensions: ["memink"], mime: "application/vnd.memnoter.handwriting", icon: PenLine, editable: false, viewer: HandwritingPlaceholder },
+  handwriting: { kind: "handwriting", label: "Handwriting", subject: "handwriting document", extensions: ["memink"], mime: "application/vnd.memnoter.handwriting", icon: PenLine, editable: true, viewer: handwriting.FileViewer },
   recording: { kind: "recording", label: "Recording", subject: "recording", extensions: ["m4a"], mime: "audio/mp4", icon: AudioLines, editable: false, viewer: lazy(() => import("@/components/recording-viewer").then(m => ({ default: m.RecordingViewer }))) },
 } satisfies Record<string, { kind: string; label: string; subject: string; extensions: string[]; mime: string; icon: typeof FileText; editable: boolean; viewer: Viewer }>;
 export type DocumentKind = keyof typeof documentKinds;
