@@ -23,6 +23,6 @@ export function OnboardingIntro({ onDone }: { onDone: () => void }) {
       <span className="tour-welcome-to">Welcome to</span>{" "}
       <span className="tour-welcome-name"><img src={icon} alt="" />Memnoter</span>
     </h1>
-    <p>Let your notes be your flashcards.</p>
+    <p>Write notes, study your files and lectures, and remember all of it.</p>
   </div>;
 }

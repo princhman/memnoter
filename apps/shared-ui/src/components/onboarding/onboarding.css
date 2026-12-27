@@ -138,6 +138,7 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
 }
 
 .tour-subtitle:empty { visibility: hidden; }
+.tour-subtitle[data-top] { top: 14px; bottom: auto; }
 
 .tour-end {
   display: grid;

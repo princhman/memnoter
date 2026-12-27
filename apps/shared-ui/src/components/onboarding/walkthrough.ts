@@ -136,6 +136,24 @@ export async function runWalkthrough({
     cursor.style.transform = `translate(${at.x - 4}px, ${at.y - 3}px)`;
   }
 
+  // Subtitles never cover the action: they move to the top edge while it happens
+  // near the bottom, and back once it is near the top.
+  const subtitleZone = 150;
+  function clearSubtitle(top: number, bottom: number) {
+    const atTop = "top" in subtitle.dataset;
+    const covers = atTop ? top < subtitleZone : bottom > window.innerHeight - subtitleZone;
+    if (!covers || (atTop ? bottom > window.innerHeight - subtitleZone : top < subtitleZone)) return;
+    const flip = () => { if (atTop) delete subtitle.dataset.top; else subtitle.dataset.top = ""; };
+    if (reduced || !subtitle.textContent) return flip();
+    subtitle.getAnimations().forEach(animation => animation.finish());
+    const out = subtitle.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: "ease-out", fill: "forwards" });
+    out.onfinish = () => {
+      flip();
+      out.cancel();
+      subtitle.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
+    };
+  }
+
   async function until<T>(read: () => T | undefined | false, missing: string, finishAction = false): Promise<T> {
     for (let tries = 0; tries < 250; tries++) {
       if (!finishAction) signal.throwIfAborted();
@@ -157,6 +175,7 @@ export async function runWalkthrough({
   ) {
     const rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
     const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : target as Point;
+    clearSubtitle(rect ? rect.top : end.y - 12, rect ? rect.bottom : end.y + 12);
     const start = point;
     const dx = end.x - start.x;
     const dy = end.y - start.y;
@@ -195,6 +214,8 @@ export async function runWalkthrough({
     cursor.dataset.typing = "";
     for (const character of text) {
       insert(character);
+      const caretBox = document.getSelection()?.rangeCount ? document.getSelection()!.getRangeAt(0).getBoundingClientRect() : undefined;
+      if (caretBox?.height) clearSubtitle(caretBox.top, caretBox.bottom);
       await wait(55 + Math.random() * 70 + (character === " " ? 45 : 0) + (".,:?".includes(character) ? 180 : 0));
     }
   }
@@ -576,6 +597,7 @@ export async function runWalkthrough({
 
   cursor.removeAttribute("data-visible");
   subtitle.textContent = "";
+  delete subtitle.dataset.top;
   const replayed = replayFor(startAt);
   for (const [index, { id, subtitle: line }] of steps.entries()) {
     replaying = index < startAt;
