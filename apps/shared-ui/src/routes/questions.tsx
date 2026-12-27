@@ -29,7 +29,7 @@ function Questions() {
       onCloseWorksheetReference={() => { if (worksheet) void navigate({ to: "/questions", search: { module: moduleId }, replace: true }); }}
       onOpenSource={documentId => updatePdfPane(moduleId, { open: true, active: documentId })} />
   </NoteWithPdfs>;
-  return <div className="app-scroll-container h-full overflow-y-auto"><div className="questions-all mx-auto w-full max-w-3xl space-y-8 px-4 py-4">
+  return <div className="app-scroll-container h-full overflow-y-auto"><div className="questions-all mx-auto w-full max-w-(--page-width) space-y-8 px-4 py-4">
     {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
     {isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
     {!isPending && !error && !scopedModules.length && <p className="text-sm text-muted-foreground">{moduleId ? "Module not found." : "Create a module to start collecting questions."}</p>}

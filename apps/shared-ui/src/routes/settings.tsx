@@ -159,7 +159,7 @@ function Settings() {
   }, [activeSection, target]);
 
   return (
-    <div className="@container mx-auto h-full w-full max-w-3xl sm:px-4">
+    <div className="@container mx-auto h-full w-full max-w-(--page-width) sm:px-4">
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 @min-[36rem]:h-full @min-[36rem]:grid-cols-[11rem_minmax(0,1fr)] @min-[36rem]:grid-rows-[minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-2 @min-[36rem]:-m-1 @min-[36rem]:max-h-full @min-[36rem]:overflow-y-auto @min-[36rem]:p-1">
           <div className="relative w-full @min-[36rem]:max-w-44">

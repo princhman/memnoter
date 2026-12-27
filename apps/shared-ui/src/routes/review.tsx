@@ -324,7 +324,7 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
   </div>;
 
   return (
-    <div data-onboarding-review={isOnboardingModule(moduleId) || undefined} className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
+    <div data-onboarding-review={isOnboardingModule(moduleId) || undefined} className="mx-auto flex min-h-full w-full max-w-(--page-width) flex-col gap-5 pb-2 pt-2 sm:pt-8">
       {headerActions && createPortal(cardActions, headerActions)}
       <div className="flex flex-col gap-5">
         {!selection && unindexed.length > 0 && (

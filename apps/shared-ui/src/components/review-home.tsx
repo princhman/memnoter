@@ -260,7 +260,7 @@ export function ReviewHomeView({ moduleId, actions, inlineHeader }: { moduleId?:
     </p>}
   </div>;
 
-  return <div ref={home} tabIndex={-1} className="mx-auto w-full max-w-[44rem] space-y-7 outline-hidden">
+  return <div ref={home} tabIndex={-1} className="mx-auto w-full max-w-(--page-width) space-y-7 outline-hidden">
     {inlineHeader ? touchHeader : headerActions && createPortal(
       <div className="flex shrink-0 items-center gap-2">
         {needsStudyMore && <span className="whitespace-nowrap text-xs text-muted-foreground">
