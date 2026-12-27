@@ -47,7 +47,14 @@ export async function beginOnboardingModule(returnHref: string, sidebarOpen: boo
     throw new Error("The walkthrough requires a permanently offline preview vault.");
   }
   signal.throwIfAborted();
-  if (localStorage.getItem(journalKey)) throw new Error("A previous tour still needs to be cleaned up.");
+  if (localStorage.getItem(journalKey)) {
+    // A reload or code reload can leave the journal of a tour this page no
+    // longer runs. Clean that up first; only a tour still running here blocks.
+    if (creating && !creating.closing) throw new Error("A previous tour still needs to be cleaned up.");
+    creating = undefined;
+    await cleanUpOnboardingModule();
+    signal.throwIfAborted();
+  }
   const { openedModuleId, recentModuleIds } = appStore.state;
   const journal = { name: `Biology (tour ${crypto.randomUUID()})`, returnHref, openedModuleId, recentModuleIds, sidebarOpen, offline,
     agent: { enabled: agentSettings.state.enabled, open: agentPanel.state.open } };

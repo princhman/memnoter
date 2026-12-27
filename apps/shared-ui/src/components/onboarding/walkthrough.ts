@@ -817,7 +817,10 @@ export async function runWalkthrough({
         return;
       }
       await settings("editor");
-      await show(`#${settingsCopy.lecture.id}`, "the lecture recording setting");
+      // The setting only appears where recording is available; otherwise show the section.
+      for (let tries = 0; tries < 40 && !visible(`#${settingsCopy.lecture.id}`); tries++) await new Promise(resolve => setTimeout(resolve, 40));
+      if (visible(`#${settingsCopy.lecture.id}`)) await show(`#${settingsCopy.lecture.id}`, "the lecture recording setting");
+      else await show("#settings-section-editor", "the editor settings");
     },
     todo: async () => {
       await openNote();
