@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import { DockedPaneContext, setDockedPanel } from "@/lib/side-panel";
 import { useChatShowing } from "@/lib/agent/settings";
 import { useOverlayPanel } from "./side-panel-tabs";
 import { cn } from "@/lib/utils";
@@ -7,6 +8,11 @@ import { cn } from "@/lib/utils";
 const MIN_MAIN = 360;
 const clampWidth = (width: number) => Math.max(320, Math.min(4000, width));
 const paneWidth = (width: number) => `min(${width}px, max(320px, calc(100% - ${MIN_MAIN}px)))`;
+
+function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
+  if (typeof ref === "function") ref(value);
+  else if (ref) (ref as { current: T | null }).current = value;
+}
 
 export function ResizablePdfPane({ width, onWidthChange, label, dividerLabel, paneRef, chat, panel = chat, hidden, children }: {
   width: number;
@@ -25,11 +31,28 @@ export function ResizablePdfPane({ width, onWidthChange, label, dividerLabel, pa
   // Kept at its size and mounted, so scroll positions and open files stay.
   const concealed = hidden || covered;
   const overlay = useOverlayPanel() && panel;
+  const docked = !!panel && !concealed && !overlay;
+  const aside = useRef<HTMLElement | null>(null);
+  const id = useId();
+  useLayoutEffect(() => {
+    const element = aside.current;
+    if (!docked || !element) return;
+    const measure = () => {
+      const inset = element.closest<HTMLElement>("[data-slot=sidebar-inset]") ?? document.documentElement;
+      const divider = element.previousElementSibling?.getAttribute("role") === "separator" ? element.previousElementSibling.getBoundingClientRect().width : 0;
+      setDockedPanel(id, Math.round(inset.getBoundingClientRect().right - element.getBoundingClientRect().left + divider));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener("resize", measure);
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); setDockedPanel(id, null); };
+  }, [docked, id]);
   if (overlay) return <aside ref={paneRef} aria-label={label} data-side-panel className={cn("fixed inset-y-0 right-0 z-[60] flex w-[min(400px,100%)] flex-col bg-background pt-1 shadow-2xl", concealed && "pointer-events-none invisible **:transition-none!")}>{children}</aside>;
   return <>
     {!concealed && <PdfPaneDivider label={dividerLabel} width={width} onWidthChange={onWidthChange} />}
-    <aside ref={paneRef} aria-label={label} data-side-panel={panel || undefined} className={cn("flex min-h-0 shrink-0 flex-col bg-background", concealed && "pointer-events-none invisible absolute inset-y-0 right-0 -z-10 opacity-0 **:transition-none!")} style={{ width: paneWidth(width) }}>
-      {children}
+    <aside ref={element => { aside.current = element; assignRef(paneRef, element); }} aria-label={label} data-side-panel={panel || undefined} className={cn("flex min-h-0 shrink-0 flex-col bg-background", concealed && "pointer-events-none invisible absolute inset-y-0 right-0 -z-10 opacity-0 **:transition-none!")} style={{ width: paneWidth(width) }}>
+      <DockedPaneContext.Provider value={docked}>{children}</DockedPaneContext.Provider>
     </aside>
   </>;
 }

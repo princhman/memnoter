@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useSelector } from "@tanstack/react-store";
 import { Eye, Files, MessageSquare, NotebookText, PanelRight, X } from "lucide-react";
 import { agentPanel, agentSettings, useChatShowing } from "@/lib/agent/settings";
 import { isTauri } from "@/lib/backend";
-import { closePanel, openTab, togglePanel, usePageSide, type SideTab } from "@/lib/side-panel";
+import { closePanel, DockedPaneContext, openTab, sidePanelHeaderSlot, togglePanel, usePageSide, type SideTab } from "@/lib/side-panel";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs";
 import { ToolButton } from "./ui/tool-button";
@@ -63,8 +64,10 @@ export function SidePanelTabs({ tab, controls }: { tab: "page" | "chat"; control
   const overlay = useOverlayPanel();
   // Each box keeps its own tab selected while it is hidden behind the other.
   const value = tab === "chat" ? "chat" : side?.view;
+  const docked = useContext(DockedPaneContext);
+  const slot = useSelector(sidePanelHeaderSlot, element => element);
   if (tabs.length < 2 && !controls && !overlay) return null;
-  return <div data-side-tabs className="flex h-9 shrink-0 items-center gap-1 px-2">
+  const row = <div data-side-tabs className={docked && slot ? "flex h-full min-w-0 flex-1 items-center gap-1 px-2" : "flex h-9 shrink-0 items-center gap-1 px-2"}>
     {tabs.length > 1 && <Tabs value={value} onValueChange={next => {
       const keyboard = document.activeElement?.matches("[role=tab]:focus-visible");
       openTab(next as SideTab);
@@ -86,6 +89,8 @@ export function SidePanelTabs({ tab, controls }: { tab: "page" | "chat"; control
       {overlay && <ToolButton label="Close side panel" onClick={closePanel}><X /></ToolButton>}
     </div>
   </div>;
+  // Docked, the row sits in the header above the panel, beside the panel's button.
+  return docked && slot ? createPortal(row, slot) : row;
 }
 
 /** The header's one button for the panel. */
