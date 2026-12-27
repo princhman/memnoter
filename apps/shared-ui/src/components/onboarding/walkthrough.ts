@@ -914,8 +914,14 @@ export async function runWalkthrough({
         await move(record);
         return;
       }
+      // Off by default: its switch is in Labs.
+      await openSettings();
+      if (visible("#settings-nav-labs")) {
+        await settings("labs");
+        await show('#settings-section-labs section[aria-label="Lecture recording"]', "the lecture recording switch");
+        return;
+      }
       await settings("editor");
-      // The setting only appears where recording is available; otherwise show the section.
       for (let tries = 0; tries < 40 && !visible(`#${settingsCopy.lecture.id}`); tries++) await new Promise(resolve => setTimeout(resolve, 40));
       if (visible(`#${settingsCopy.lecture.id}`)) await show(`#${settingsCopy.lecture.id}`, "the lecture recording setting");
       else await show("#settings-section-editor", "the editor settings");
@@ -968,7 +974,10 @@ export async function runWalkthrough({
     agent: async () => {
       // Chat is an opt-in feature in Labs.
       await openSettings();
-      await settings(visible("#settings-nav-labs") ? "labs" : "agents");
+      if (visible("#settings-nav-labs")) {
+        await settings("labs");
+        await show('#settings-section-labs section[aria-label="Agent chat"]', "the Agent chat switch");
+      } else await settings("agents");
       await wait(1200);
       await openNote();
       // Restored by the next step, and by cleanup after a reload.
