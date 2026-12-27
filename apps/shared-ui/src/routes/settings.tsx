@@ -1,4 +1,4 @@
-import { NoteOutlineLabs } from "@/components/settings/note-outline-section";
+import { NoteOutlineLabs, SidebarHeadingDepthSetting } from "@/components/settings/note-outline-section";
 import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
@@ -57,12 +57,12 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(capabilities.localBackup ? [copy.localBackup, copy.automaticBackup, copy.splitBackup, copy.checkBackup] : []),
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
-    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...moduleSettings],
+    navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(isTauri() ? [copy.sidebarHeadingDepth] : []), ...moduleSettings],
     editor: [copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
-      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval, copy.noteOutline, copy.sidebarHeadingDepth] : []),
+      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval, copy.noteOutline] : []),
       ...(canRecordLectures() ? lectureSettings : []),
     ],
     about: [copy.about],
@@ -211,6 +211,7 @@ function Settings() {
             {(visitedSections.has("navigation") || (searching && showSection("navigation"))) && <div className="flex flex-col gap-8">
               {hasSwipeSetting && showSetting(settingsCopy.swipe) && <SettingSwitch setting={settingsCopy.swipe} checked={swipeToNavigate}
                 onCheckedChange={setSwipeToNavigate} />}
+              {isTauri() && showSetting(settingsCopy.sidebarHeadingDepth) && <SidebarHeadingDepthSetting />}
               {showSetting(...moduleSettings) && <ModulePicker />}
             </div>}
           </section>
@@ -241,7 +242,7 @@ function Settings() {
             {searchHeading("labs")}
             <div className="flex flex-col gap-4">
               {!searching && <p className="text-sm text-muted-foreground">New features you can try early. They are off until you turn them on, and may change.</p>}
-              <NoteOutlineLabs showOutline={showSetting(settingsCopy.noteOutline)} showSidebarDepth={showSetting(settingsCopy.sidebarHeadingDepth)} />
+              {showSetting(settingsCopy.noteOutline) && <NoteOutlineLabs />}
               <AgentsSection visible={setting => showSetting(setting)} shown={showSection("labs")} />
               {canRecordLectures() && (visitedSections.has("labs") || searching) && showSetting(...lectureSettings) && <LectureSection />}
             </div>
