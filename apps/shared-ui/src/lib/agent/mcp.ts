@@ -16,7 +16,6 @@ export type StepEnd = { failed?: string; target?: OpenTarget };
 
 export type ToolHooks = {
   host: () => AgentHost;
-  allowTool?: (name: string, args: Record<string, unknown>) => boolean;
   level: () => ApprovalLevel;
   /** The running turn; aborted when the user stops it. Undefined between turns. */
   turn: () => AbortSignal | undefined;
@@ -45,7 +44,7 @@ export async function handleMcp(hooks: ToolHooks, method: string, params: any): 
     return result({ supportedVersions: [PROTOCOL], capabilities: { tools: {} }, serverInfo: { name: "memnoter", version: "1" }, instructions: INSTRUCTIONS, ttlMs: 0, cacheScope: "private" });
   }
   if (method === "tools/list") {
-    return result({ tools: TOOLS.filter(tool => hooks.allowTool?.(tool.name, {}) !== false).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ttlMs: 0, cacheScope: "private" });
+    return result({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ttlMs: 0, cacheScope: "private" });
   }
   if (method !== "tools/call") return { error: { code: -32601, message: `Unknown method ${method}` } };
   const tool = TOOLS.find(tool => tool.name === params?.name);
@@ -57,7 +56,6 @@ export async function handleMcp(hooks: ToolHooks, method: string, params: any): 
   try {
     const args = params.arguments ?? {};
     checkArguments(tool, args);
-    if (hooks.allowTool?.(tool.name, args) === false) return toolResult("This tool is unavailable in this chat.", true);
     const plan = await tool.plan(args, hooks.host());
     if (needsApproval(hooks.level(), plan.kind) && !await hooks.approve({ text: plan.ask!, removes: plan.removes, adds: plan.adds, destructive: plan.kind === "delete" }, turn!)) {
       return toolResult("The user denied this change. Nothing was changed. Say so to them as \"you\".", true);

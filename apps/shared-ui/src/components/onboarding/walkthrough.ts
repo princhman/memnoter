@@ -13,9 +13,6 @@ import { requestStudyMore } from "@/lib/study-more";
 import { documentsKey } from "@/lib/use-documents";
 import { cellSlides, handout, labNotes, pastPaper, pastPaperName, pastPaperQuestion, pdfName, pdfQuote, presentationName, wordName } from "./demo-files";
 import { beginOnboardingModule, isOnboardingModule, restoreTourAgent } from "@/lib/onboarding";
-import { beginTourChat, chat, restore, shownAgent } from "@/lib/agent/chat";
-import { checkSetup } from "@/lib/agent/setup";
-import { checkAccount } from "@/lib/agent/sign-in";
 import { agentSettings, setAgentSettings } from "@/lib/agent/settings";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { IS_MAC } from "@/lib/platform";
@@ -155,7 +152,6 @@ export async function runWalkthrough({
   let replaying = false;
   let spent = 0;
   let reviewStarted = false;
-  let endAgentDemo: (() => void) | undefined;
   const wait: typeof play = async (duration, draw) => {
     signal.throwIfAborted();
     if (replaying) return;
@@ -1043,7 +1039,6 @@ export async function runWalkthrough({
       await openNote();
       // Restored by the next step, and by cleanup after a reload.
       if (!agentSettings.state.enabled) setAgentSettings({ enabled: true });
-      const prompt = "Quiz me on the organelles in this lecture";
       const panelSelector = 'aside[aria-label="Agent chat"]';
       const visiblePanel = () => visible(panelSelector);
       if (!visiblePanel()) {
@@ -1053,53 +1048,7 @@ export async function runWalkthrough({
         const tab = visible('[data-side-tabs] [role="tab"]', "Chat");
         if (!visiblePanel() && tab) await activate(tab);
       }
-      const panel = await until(visiblePanel, "the agent chat");
-      await restore();
-      signal.throwIfAborted();
-      const demo = beginTourChat(moduleId(), prompt);
-      if (!demo) {
-        await move(panel);
-        return;
-      }
-      endAgentDemo = demo.close;
-      const agent = shownAgent();
-      const account = checkSetup(agent).then(probe => probe?.state === "ready" && !signal.aborted ? checkAccount(agent) : undefined);
-      const composerSelector = `${panelSelector} [role="textbox"][aria-label="Message"]`;
-      // The composer is a small Tiptap editor: type through its view, like the
-      // note, and look it up again in case the panel re-rendered it.
-      const composerView = () => (visible(composerSelector) as (HTMLElement & { editor?: Editor }) | undefined)?.editor?.view;
-      const composer = await until(() => composerView() && visible(composerSelector), "the chat composer");
-      await move(composer, true);
-      await click(() => composerView()?.focus());
-      await type(prompt, part => {
-        const view = composerView();
-        if (!view) throw new Error("Could not type into the chat composer.");
-        if (!view.hasFocus()) view.focus();
-        if (!view.someProp("handleTextInput", f => f(view, view.state.selection.from, view.state.selection.to, part, () => view.state.tr.insertText(part)))) {
-          view.dispatch(view.state.tr.insertText(part));
-        }
-      });
-      const connected = await account;
-      signal.throwIfAborted();
-      if (connected !== "signed-in") {
-        await wait(1200);
-        await settings(document.querySelector("#settings-nav-labs") ? "labs" : "agents");
-        await show(`#${settingsCopy.agentAccount.id}`, "the agent account control");
-        return;
-      }
-      const send = await until(() => visible(`${panelSelector} button[aria-label="Send"]:not(:disabled)`), "Send");
-      await activate(send, () => {
-        if (location.pathname === `/${moduleId()}` && visible(composerSelector)?.textContent === prompt &&
-          shownAgent() === agent && chat.state.status === "idle") demo.submit(() => send.click());
-      });
-      const reply = await until(() => visible(`${panelSelector} .agent-reply`) ?? (chat.state.status === "idle"),
-        "the agent’s reply", false, 25_000).catch(error => {
-        signal.throwIfAborted();
-        if (!(error instanceof Error)) throw error;
-        return undefined;
-      });
-      if (reply instanceof HTMLElement) await move(reply);
-      else await move(panel);
+      await move(await until(visiblePanel, "the agent chat"));
     },
     device: async () => {
       await openNote();
@@ -1163,8 +1112,6 @@ export async function runWalkthrough({
     closeTourDialog("Restore backup?");
     const focused = editor();
     if (focused && typeof sectionFocusKey.getState(focused.editor.state) === "number") focused.editor.commands.showDocument();
-    endAgentDemo?.();
-    endAgentDemo = undefined;
     restoreTourAgent();
   }
 
@@ -1222,9 +1169,6 @@ export async function runWalkthrough({
       await wait(Math.max(1600, 1400 + line.split(" ").length * 340 - spent));
     }
   } finally {
-    if (endAgentDemo) {
-      endAgentDemo();
-      restoreTourAgent();
-    }
+    restoreTourAgent();
   }
 }

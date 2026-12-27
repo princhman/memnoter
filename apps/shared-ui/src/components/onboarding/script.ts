@@ -71,7 +71,7 @@ const outline = [
   ] },
   { id: "ask", title: "Ask", icon: MessageSquare, steps: [
     { id: "agent", title: "Agent chat", needs: ["headings"], desktopOnly: true,
-      subtitle: "Chat is optional, and you turn it on in Labs. Then ask Claude or Codex about your notes, for example to quiz you." },
+      subtitle: "Chat is optional, and you turn it on in Labs. Then you can ask Claude or Codex about your notes." },
   ] },
   { id: "data", title: "Your data", icon: HardDrive, steps: [
     { id: "device", title: "On this device", needs: ["headings"],

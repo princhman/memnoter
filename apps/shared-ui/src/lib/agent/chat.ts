@@ -39,7 +39,6 @@ export type Chat = {
   /** Parts of the page the user took out of the context. */
   excluded: string[];
   saveError?: string;
-  tour?: boolean;
 };
 
 const MODELS = "agent-models:";
@@ -74,8 +73,7 @@ let turn: AbortController | undefined;
 let serial = 0;
 // Bumped by every change of chat, so an old turn cannot write into it.
 let generation = 0;
-let restoration: Promise<void> | undefined;
-let tour: { moduleId: string; prompt: string; sending: boolean } | undefined;
+let restored = false;
 const answers = new Map<number, (allowed: boolean) => void>();
 
 export const shownAgent = () => chat.state.agent ?? agentSettings.state.agent;
@@ -131,12 +129,8 @@ export function denyPending() {
   for (const id of [...answers.keys()]) answer(id, false);
 }
 
-const context = () => tour ? { page: "/$moduleId/", moduleId: tour.moduleId } : host.context();
-
 const hooks = {
-  host: () => tour ? { ...host, context } : host,
-  allowTool: (name: string, args: Record<string, unknown>) => !tour || name === "get_context" ||
-    (name === "read_note" && (args.moduleId === undefined || args.moduleId === tour.moduleId)),
+  host: () => host,
   level: () => agentSettings.state.approval,
   turn: () => turn?.signal,
   approve: (approval: Approval, signal: AbortSignal) => new Promise<boolean>(resolve => {
@@ -257,7 +251,7 @@ async function start(agent: AgentId, current: number) {
   session = opened;
   sessionAgent = agent;
   const model = opened.model();
-  if (model && !tour) keepModel(agent, model);
+  if (model) keepModel(agent, model);
   patch({ model });
   if (resume && !opened.resumed) {
     // Said above the message that is about to go without the earlier memory.
@@ -287,7 +281,7 @@ function ensureSession() {
 }
 
 function contextBlock() {
-  return `<context>What the user is looking at now (use get_context to refresh): ${JSON.stringify(context()).replace(/</g, "\\u003c")}</context>`;
+  return `<context>What the user is looking at now (use get_context to refresh): ${JSON.stringify(host.context()).replace(/</g, "\\u003c")}</context>`;
 }
 
 /** What was mentioned comes back into the context. */
@@ -301,17 +295,14 @@ export async function send(message: string | Part[]) {
   const parts = typeof message === "string" ? undefined : message;
   const text = typeof message === "string" ? message : partsText(message);
   if (chat.state.status !== "idle" || !text.trim()) return;
-  if (tour && (!tour.sending || text !== tour.prompt || parts?.some(part => typeof part !== "string") || chat.state.messages.length ||
-    host.context().moduleId !== tour.moduleId)) return;
   newTurn();
   const agent = shownAgent();
-  if (tour) patch({ title: titleFrom(text), agent });
-  else if (!meta) {
+  if (!meta) {
     meta = { id: crypto.randomUUID(), title: titleFrom(text), agent, createdAt: Date.now(), updatedAt: Date.now() };
     keepLast(meta.id);
     patch({ id: meta.id, title: meta.title, agent });
   }
-  if (meta) meta.updatedAt = Date.now();
+  meta.updatedAt = Date.now();
   if (parts) include(parts);
   push({ type: "user", text, ...parts?.some(part => typeof part !== "string") && { parts } });
   await answerTurn(agent, text, parts);
@@ -319,7 +310,6 @@ export async function send(message: string | Part[]) {
 
 /** Sends the last message again, after a turn that failed without changing anything. */
 export async function retry() {
-  if (tour) return;
   const messages = chat.state.messages, last = messages[messages.length - 1];
   const at = lastAsked(messages);
   const asked = messages[at];
@@ -450,14 +440,13 @@ function leave() {
 }
 
 export function newChat() {
-  if (tour) return;
   leave();
   keepLast(undefined);
   patch({ view: "chat" });
 }
 
 export function chooseAgent(agent: AgentId) {
-  if (tour || agent === shownAgent()) return;
+  if (agent === shownAgent()) return;
   newChat();
   setAgentSettings({ agent });
   patch({ model: cachedModel(agent) });
@@ -465,7 +454,7 @@ export function chooseAgent(agent: AgentId) {
 
 export async function chooseModel(value: string) {
   const agent = shownAgent(), model = chat.state.model;
-  if (tour || !model) return;
+  if (!model) return;
   keepModel(agent, { ...model, current: value });
   patch({ model: { ...model, current: value } });
   if (chat.state.status !== "idle" && !session) return;
@@ -477,7 +466,6 @@ export async function chooseModel(value: string) {
 
 /** Starts the agent to learn its models, when none were seen yet. */
 export async function loadModels() {
-  if (tour) return;
   const agent = shownAgent();
   try { await ensureSession(); }
   catch (error) { if (chat.state.status === "idle") report(agent, error); }
@@ -507,43 +495,15 @@ export async function openChat(id: string) {
 }
 
 /** Reopens the last chat, once, without starting the agent. */
-export function restore() {
-  return restoration ??= (async () => {
-    let last: string | null = null;
-    try { last = windowViewStorage().getItem(LAST); } catch { /* Start empty. */ }
-    if (last && !chat.state.messages.length) await openChat(last);
-  })();
-}
-
-/** A tour uses its own draft and read-only turn, outside saved chat history. */
-export function beginTourChat(moduleId: string, prompt: string) {
-  if (tour || chat.state.status !== "idle") return;
-  void flush();
-  const previous = { state: chat.state, meta, saved };
-  endProcess();
-  meta = undefined;
-  saved = undefined;
-  const demo = { moduleId, prompt, sending: false };
-  tour = demo;
-  chat.setState(() => ({ ...blank(), tour: true }));
-  return {
-    submit(click: () => void) {
-      demo.sending = true;
-      try { click(); }
-      finally { demo.sending = false; }
-    },
-    close() {
-      endProcess();
-      tour = undefined;
-      meta = previous.meta;
-      saved = previous.saved;
-      chat.setState(() => previous.state);
-    },
-  };
+export async function restore() {
+  if (restored) return;
+  restored = true;
+  let last: string | null = null;
+  try { last = windowViewStorage().getItem(LAST); } catch { /* Start empty. */ }
+  if (last && !chat.state.messages.length) await openChat(last);
 }
 
 export async function showHistory() {
-  if (tour) return;
   patch({ view: "history" });
   await flush();
   patch({ history: await listChats(runtime.chats).catch(() => []) });
@@ -588,7 +548,7 @@ function shutDown() {
   leave();
   // Other windows' agents too, whether or not their chat has noticed yet.
   void runtime.stopAll?.().catch(() => {});
-  restoration = undefined;
+  restored = false;
 }
 
 agentSettings.subscribe(() => {

@@ -53,7 +53,6 @@ export default function AgentPanel({ visible }: { visible: boolean }) {
   const view = useSelector(chat, state => state.view);
   const empty = useSelector(chat, state => !state.messages.length && state.status === "idle");
   const saveError = useSelector(chat, state => state.saveError);
-  const tour = useSelector(chat, state => state.tour);
   useEffect(() => { void restore(); }, []);
   useEffect(() => { if (!visible) document.documentElement.style.removeProperty("--agent-pane-width"); }, [visible]);
 
@@ -64,7 +63,7 @@ export default function AgentPanel({ visible }: { visible: boolean }) {
       {view === "history" ? <HistoryList /> : <>
         {empty ? <Empty /> : <Conversation />}
         {saveError && <p role="alert" className="px-4 text-destructive">{saveError}</p>}
-        <Composer key={tour ? "tour" : "chat"} visible={visible} />
+        <Composer visible={visible} />
       </>}
     </div>
   </ResizablePdfPane>;
