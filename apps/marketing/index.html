@@ -4,22 +4,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
-  <title>Memnoter: notes, flashcards and PDF question banks</title>
-  <meta name="description" content="Free, open-source study app for students. Write flashcards in your notes, crop questions from PDFs, and review with FSRS. Available for Mac, Windows, Linux, iPhone and iPad.">
+  <meta name="theme-color" content="#111111">
+  <link rel="preload" href="assets/modak.woff2" as="font" type="font/woff2" crossorigin>
+  <title>Memnoter: notes, PDFs, flashcards and exam practice</title>
+  <meta name="description" content="Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app.">
   <link rel="canonical" href="https://memnoter.com/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://memnoter.com/">
-  <meta property="og:title" content="Memnoter: notes, flashcards and PDF question banks">
-  <meta property="og:description" content="A free, local-first study app. Flashcards live in your notes, questions come from PDFs you add, and FSRS schedules the review.">
+  <meta property="og:title" content="Memnoter: notes, PDFs, flashcards and exam practice">
+  <meta property="og:description" content="Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app.">
   <meta property="og:image" content="https://memnoter.com/screenshots/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Memnoter, a free local-first study app for notes and flashcards.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Memnoter: notes, flashcards and PDF question banks">
-  <meta name="twitter:description" content="Write flashcards in your notes, crop questions from PDFs, and review with FSRS.">
+  <meta name="twitter:title" content="Memnoter: notes, PDFs, flashcards and exam practice">
+  <meta name="twitter:description" content="Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app.">
   <meta name="twitter:image" content="https://memnoter.com/screenshots/og.png">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="assets/social-icon.png">
@@ -36,7 +36,7 @@
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://memnoter.com/",
     "image": "https://memnoter.com/screenshots/og.png",
-    "description": "Free, local-first study app. Write flashcards in your notes, crop questions from PDFs you add, and review with FSRS."
+    "description": "Take notes, annotate PDFs, track assignments, review flashcards and build worksheets from past papers in one free, open-source study app."
   }
   </script>
 </head>
@@ -45,28 +45,95 @@
   <header class="header">
     <div class="bar">
       <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
+      <nav class="home-nav" aria-label="Main">
+        <a href="#try">Try it</a>
+        <a href="#deck">Flashcards</a>
+        <a href="#questions">Worksheets</a>
+        <a href="#features">Features</a>
+        <a href="/changelog">Changelog</a>
+      </nav>
+      <a class="source-link" href="https://github.com/princhman/memnoter" aria-label="GitHub">
+        <svg fill="currentColor" aria-hidden="true" width="24" height="24" viewBox="0 0 24 24"><path d="M10.226 17.284c-2.965-.36-5.054-2.493-5.054-5.256 0-1.123.404-2.336 1.078-3.144-.292-.741-.247-2.314.09-2.965.898-.112 2.111.36 2.83 1.01.853-.269 1.752-.404 2.853-.404 1.1 0 1.999.135 2.807.382.696-.629 1.932-1.1 2.83-.988.315.606.36 2.179.067 2.942.72.854 1.101 2 1.101 3.167 0 2.763-2.089 4.852-5.098 5.234.763.494 1.28 1.572 1.28 2.807v2.336c0 .674.561 1.056 1.235.786 4.066-1.55 7.255-5.615 7.255-10.646C23.5 6.188 18.334 1 11.978 1 5.62 1 .5 6.188.5 12.545c0 4.986 3.167 9.12 7.435 10.669.606.225 1.19-.18 1.19-.786V20.63a2.9 2.9 0 0 1-1.078.224c-1.483 0-2.359-.808-2.987-2.313-.247-.607-.517-.966-1.034-1.033-.27-.023-.359-.135-.359-.27 0-.27.45-.471.898-.471.652 0 1.213.404 1.797 1.235.45.651.921.943 1.483.943.561 0 .92-.202 1.437-.719.382-.381.674-.718.944-.943"/></svg>
+      </a>
       <a class="nav-button" data-header-download href="/download" hidden>Download</a>
     </div>
   </header>
 
   <main id="main" class="home">
     <section class="hero" aria-labelledby="headline">
-      <h1 id="headline">Let your notes be your flashcards.</h1>
-      <div class="download" id="download">
-        <div class="download-buttons">
-          <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
-          <a class="button secondary app-store-button" data-platform="ios" href="https://apps.apple.com/app/id6830285669"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.05 12.54c.03 3.63 3.18 4.84 3.22 4.85-.03.08-.51 1.72-1.67 3.42-1 1.47-2.04 2.93-3.67 2.96-1.61.03-2.13-.95-3.97-.95-1.85 0-2.42.92-3.95.98-1.58.06-2.78-1.59-3.79-3.06C1.16 17.74-.42 12.27 1.7 8.58c1.05-1.83 2.94-2.99 4.99-3.02 1.56-.03 3.03 1.05 3.98 1.05.95 0 2.74-1.3 4.62-1.11.79.03 2.99.32 4.41 2.39-.11.07-2.64 1.54-2.61 4.65ZM14.03 3.52c.84-1.02 1.41-2.43 1.25-3.83-1.21.05-2.67.81-3.54 1.83-.78.9-1.47 2.34-1.29 3.72 1.35.1 2.74-.69 3.58-1.72Z" transform="translate(2 .5) scale(.96)"/></svg><span class="app-store-label">iPhone &amp; iPad<small>App Store</small></span></a>
+      <div class="pitch">
+        <h1 id="headline">Notes that<br><em>stick.</em></h1>
+        <p>Take notes beside lecture slides, annotate PDFs and track assignments. Turn tricky topics into flashcards and past papers into practice worksheets.</p>
+        <div class="download" id="download">
+          <div class="download-buttons">
+            <a class="button primary" data-hero-download href="/download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a1 1 0 0 1 1 1v8.1l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4L11 12.6V4.5a1 1 0 0 1 1-1ZM5 18.5a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z"/></svg><span data-download-label>Download</span></a>
+            <a class="button secondary app-store-button" data-platform="ios" href="https://apps.apple.com/app/id6830285669"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.05 12.54c.03 3.63 3.18 4.84 3.22 4.85-.03.08-.51 1.72-1.67 3.42-1 1.47-2.04 2.93-3.67 2.96-1.61.03-2.13-.95-3.97-.95-1.85 0-2.42.92-3.95.98-1.58.06-2.78-1.59-3.79-3.06C1.16 17.74-.42 12.27 1.7 8.58c1.05-1.83 2.94-2.99 4.99-3.02 1.56-.03 3.03 1.05 3.98 1.05.95 0 2.74-1.3 4.62-1.11.79.03 2.99.32 4.41 2.39-.11.07-2.64 1.54-2.61 4.65ZM14.03 3.52c.84-1.02 1.41-2.43 1.25-3.83-1.21.05-2.67.81-3.54 1.83-.78.9-1.47 2.34-1.29 3.72 1.35.1 2.74-.69 3.58-1.72Z" transform="translate(2 .5) scale(.96)"/></svg><span class="app-store-label">iPhone &amp; iPad<small>App Store</small></span></a>
+          </div>
+          <div class="download-info">
+            <span>Free and open source</span>
+            <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
+          </div>
+          <a hidden data-platform="mac-arm" href="{{mac-arm}}"></a>
+          <a hidden data-platform="mac-intel" href="{{mac-intel}}"></a>
+          <a hidden data-platform="windows" href="{{windows}}"></a>
+          <a hidden data-platform="linux" href="{{linux}}"></a>
         </div>
-        <a class="other-downloads" href="/download" data-other-downloads hidden>Other platforms</a>
-        <a hidden data-platform="mac-arm" href="{{mac-arm}}"></a>
-        <a hidden data-platform="mac-intel" href="{{mac-intel}}"></a>
-        <a hidden data-platform="windows" href="{{windows}}"></a>
-        <a hidden data-platform="linux" href="{{linux}}"></a>
+      </div>
+      <div class="stack">
+        <div class="fan">
+          <button class="flip" type="button" disabled aria-label="Name this planet with wide rings around its middle. Flip to reveal the answer." aria-pressed="false">
+            <span class="turn">
+              <span class="face front" aria-hidden="true">
+                <svg viewBox="0 0 400 210" fill="none">
+                  <defs>
+                    <clipPath id="planet"><circle r="73"/></clipPath>
+                    <path id="star" d="M0 -18Q1 -1 14 0Q1 1 0 18Q-1 1 -14 0Q-1 -1 0 -18" fill="currentColor"/>
+                  </defs>
+                  <g transform="translate(200 106) rotate(-22)" stroke="currentColor" stroke-width="3">
+                    <ellipse rx="158" ry="26"/>
+                    <ellipse rx="145" ry="20" stroke-width="6"/>
+                    <circle r="73" fill="var(--accent)"/>
+                    <g clip-path="url(#planet)">
+                      <path d="M-75 -53Q0 -32 75 -53M-75 -45Q0 -24 75 -45M-76 -8Q0 11 76 -8M-70 47Q0 63 70 47"/>
+                      <path d="M-76 -29Q0 -10 76 -29M-70 35Q0 51 70 35" stroke-width="10"/>
+                      <path d="M-60 57Q0 73 60 57" stroke-width="5"/>
+                    </g>
+                    <path d="M-158 0A158 26 0 0 0 158 0"/>
+                    <path d="M-145 0A145 20 0 0 0 145 0" stroke-width="6"/>
+                  </g>
+                  <use href="#star" x="78" y="54"/>
+                  <use href="#star" x="325" y="144"/>
+                  <use href="#star" transform="translate(104 82) scale(.55)"/>
+                  <use href="#star" transform="translate(300 172) scale(.55)"/>
+                  <g fill="currentColor">
+                    <circle cx="51" cy="100" r="3"/><circle cx="124" cy="26" r="3"/>
+                    <circle cx="361" cy="105" r="3"/><circle cx="268" cy="190" r="3"/>
+                  </g>
+                </svg>
+                Name this planet
+              </span>
+              <span class="face back" aria-hidden="true">Saturn</span>
+            </span>
+          </button>
+        </div>
+        <span class="hint" aria-hidden="true">
+          <svg viewBox="0 0 76 52" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M72 44Q19 55 9 6M3 20L9 5 24 15"/>
+          </svg>
+          Flip me
+        </span>
       </div>
     </section>
 
-    <section class="desk" id="try" aria-labelledby="demo-title" data-demo>
-      <h2 id="demo-title">Try it. Finish this note.</h2>
+    <section class="desk" id="try" aria-labelledby="demo-title" data-demo="writing">
+      <div class="demo-heading">
+        <h2 id="demo-title">Finish the note.</h2>
+        <ol class="progress" aria-hidden="true">
+          <li>Write</li>
+          <li>Recall</li>
+          <li>Review</li>
+        </ol>
+      </div>
       <div class="study-window">
         <div class="study-body" data-static>
           <div class="study-split">
@@ -89,90 +156,204 @@
       </div>
     </section>
 
-    <section class="spread worksheet-spread" id="questions" aria-labelledby="worksheet-title">
-      <div class="worksheet-source">
-        <div class="spread-copy">
-          <h2 id="worksheet-title">Make a worksheet from a past paper.</h2>
-          <p>Crop questions from a PDF into your question bank, then pick the ones you want to answer in a worksheet.</p>
+    <section class="spread deck" id="deck" aria-labelledby="deck-title">
+      <div>
+        <h2 id="deck-title">Three ways to<br> <em>test yourself.</em></h2>
+        <p>Try a card, then peek at the line that made it. You can use the same punctuation in your own notes.</p>
+        <div class="deck-controls" hidden>
+          <button type="button" aria-label="Previous card">←</button>
+          <span aria-live="polite"></span>
+          <button type="button" aria-label="Next card">→</button>
         </div>
-        <figure>
-          <figcaption>Crop from a PDF</figcaption>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="screenshots/pdf-dark.webp">
-            <img src="screenshots/pdf-light.webp" width="432" height="324" loading="lazy" decoding="async" alt="A discrete maths problem sheet open in Memnoter’s PDF viewer.">
-          </picture>
-        </figure>
       </div>
-      <div class="worksheet-steps">
-        <figure>
-          <figcaption>Collect questions in the bank</figcaption>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="screenshots/bank-detail-dark.webp">
-            <img src="screenshots/bank-detail-light.webp" width="756" height="370" loading="lazy" decoding="async" alt="The question bank shows two cropped problems and a Resume button for a practice worksheet.">
-          </picture>
-        </figure>
-        <figure>
-          <figcaption>Type your answer, or write it by hand on iPad</figcaption>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="screenshots/worksheet-detail-dark.webp">
-            <img src="screenshots/worksheet-detail-light.webp" width="760" height="248" loading="lazy" decoding="async" alt="The induction problem in a worksheet, with a typed answer below the question.">
-          </picture>
-          <picture class="worksheet-ink">
-            <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/worksheet-ink-dark.avif">
-            <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/worksheet-ink-dark.webp">
-            <source type="image/avif" srcset="screenshots/worksheet-ink-light.avif">
-            <img src="screenshots/worksheet-ink-light.webp" width="652" height="104" loading="lazy" decoding="async" alt="The handwritten base case for n = 1 shows 1 = 6/6 and a check mark.">
-          </picture>
-        </figure>
+      <div class="cards">
+        <article>
+          <h3>Question and answer</h3>
+          <p>Which planet has the shortest day?</p>
+          <details>
+            <summary><span class="reveal">Reveal answer</span><span class="hide">Hide answer</span></summary>
+            <strong>Jupiter</strong>
+            <p>Which planet has the shortest day? <b>::</b> Jupiter</p>
+          </details>
+        </article>
+        <article>
+          <h3>Both directions</h3>
+          <p>What’s Spanish for “moon”?</p>
+          <details>
+            <summary><span class="reveal">Reveal answer</span><span class="hide">Hide answer</span></summary>
+            <strong>Luna</strong>
+            <p>Moon <b>:::</b> Luna</p>
+            <small>Three colons also make a card that asks for the English word.</small>
+          </details>
+        </article>
+        <article>
+          <h3>Fill in the blank</h3>
+          <p>The first person in space was ____.</p>
+          <details>
+            <summary><span class="reveal">Reveal answer</span><span class="hide">Hide answer</span></summary>
+            <strong>Yuri Gagarin</strong>
+            <p>The first person in space was <b>{{</b>Yuri Gagarin<b>}}</b>.</p>
+          </details>
+        </article>
+      </div>
+    </section>
+
+    <section class="worksheet" id="questions" aria-labelledby="worksheet-title">
+      <div class="spread worksheet-spread">
+        <h2 id="worksheet-title">From past paper<br> to <em>practice.</em></h2>
+        <fieldset class="walkthrough">
+          <legend>Build a worksheet</legend>
+          <label>
+            <input type="radio" name="step" checked aria-controls="preview-0">
+            <span>Crop</span>
+            <small>Pick a question from a PDF.</small>
+          </label>
+          <div class="example" id="preview-0">
+            <div>
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="screenshots/pdf-dark.webp">
+                <img src="screenshots/pdf-light.webp" width="432" height="324" loading="lazy" decoding="async" alt="A discrete maths problem sheet open in Memnoter’s PDF viewer.">
+              </picture>
+            </div>
+          </div>
+          <label>
+            <input type="radio" name="step" aria-controls="preview-1">
+            <span>Collect</span>
+            <small>Save it in your question bank.</small>
+          </label>
+          <div class="example" id="preview-1">
+            <div>
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="screenshots/bank-detail-dark.webp">
+                <img src="screenshots/bank-detail-light.webp" width="756" height="370" loading="lazy" decoding="async" alt="The question bank shows two cropped problems and a Resume button for a practice worksheet.">
+              </picture>
+            </div>
+          </div>
+          <label>
+            <input type="radio" name="step" aria-controls="preview-2">
+            <span>Solve</span>
+            <small>Type your answer or write it on iPad.</small>
+          </label>
+          <div class="example" id="preview-2">
+            <div>
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="screenshots/worksheet-detail-dark.webp">
+                <img src="screenshots/worksheet-detail-light.webp" width="760" height="248" loading="lazy" decoding="async" alt="The induction problem in a worksheet, with a typed answer below the question.">
+              </picture>
+              <picture class="worksheet-ink">
+                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/worksheet-ink-dark.avif">
+                <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/worksheet-ink-dark.webp">
+                <source type="image/avif" srcset="screenshots/worksheet-ink-light.avif">
+                <img src="screenshots/worksheet-ink-light.webp" width="652" height="104" loading="lazy" decoding="async" alt="The handwritten base case for n = 1 shows 1 = 6/6 and a check mark.">
+              </picture>
+            </div>
+          </div>
+        </fieldset>
       </div>
     </section>
 
     <section class="spread features-spread" id="features" aria-labelledby="features-title">
-      <h2 id="features-title">More you can do with Memnoter</h2>
-      <p class="features-lead">Memnoter is free and open source.</p>
-      <ul class="feature-list" role="list">
-        <li>
-          <h3>Cloze deletions</h3>
-          <p>Hide key words in a sentence, or make reversible cards that ask both ways.</p>
-        </li>
-        <li>
-          <h3>Image occlusion</h3>
-          <p>Mask the labels on a diagram or slide. Each mask becomes its own card.</p>
-        </li>
-        <li>
-          <h3>FSRS scheduling</h3>
-          <p>The algorithm that powers Anki. Each card comes back just before you forget it.</p>
-        </li>
-        <li>
-          <h3>PDF annotation</h3>
-          <p>Highlight lecture slides and quote them in your notes, linked back to the page.</p>
-        </li>
-        <li>
-          <h3>LaTeX, tables and Mermaid</h3>
-          <p>Equations render as you type, next to tables and Mermaid diagrams.</p>
-        </li>
-        <li>
-          <h3>Apple Pencil</h3>
-          <p>The iPad app supports handwritten answers and sketches.</p>
-        </li>
-        <li>
-          <h3>Anki and Obsidian import</h3>
-          <p>Bring in your Anki decks (.apkg) and your Markdown notes from Obsidian.</p>
-        </li>
-        <li>
-          <h3>End-to-end encrypted sync</h3>
-          <p>Notes and review progress stay in step across your devices.</p>
-        </li>
-        <li>
-          <h3>Local-first</h3>
-          <p>Notes live on your device, with automatic backups. No account needed.</p>
-        </li>
-      </ul>
+      <div>
+        <h2 id="features-title">Inside <em>Memnoter.</em></h2>
+        <a class="compare-link" href="/compare">Compare study apps ↗</a>
+      </div>
+      <div class="feature-index">
+        <details open>
+          <summary>Flashcards and review</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>Cloze deletions</h3>
+              <p>Hide key words in a sentence, or make reversible cards that ask both ways.</p>
+            </li>
+            <li>
+              <h3>Image occlusion</h3>
+              <p>Mask the labels on a diagram or slide. Each mask becomes its own card.</p>
+            </li>
+            <li>
+              <h3>FSRS scheduling</h3>
+              <p>Grade each answer and FSRS schedules your next review based on how well you remembered it.</p>
+            </li>
+            <li>
+              <h3>Review statistics</h3>
+              <p>See what’s due, review a single section and check your progress over time.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Assignments and exam practice</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>To-dos</h3>
+              <p>Type a due date in a task title and check the Today view to see what needs doing.</p>
+            </li>
+            <li>
+              <h3>Question bank</h3>
+              <p>Let Memnoter find questions in a PDF, then choose which ones to keep.</p>
+            </li>
+            <li>
+              <h3>Marked worksheets</h3>
+              <p>Build a worksheet from your question bank, mark your answers and practise the parts where you lost marks.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Writing and annotation</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>PDF annotation</h3>
+              <p>Highlight lecture slides and quote them in your notes, linked back to the page.</p>
+            </li>
+            <li>
+              <h3>LaTeX, tables and Mermaid</h3>
+              <p>Equations render as you type, next to tables and Mermaid diagrams.</p>
+            </li>
+            <li>
+              <h3>Documents and presentations</h3>
+              <p>Edit Word documents, build PowerPoint slides and present them from Memnoter.</p>
+            </li>
+            <li>
+              <h3>Handwriting and whiteboards</h3>
+              <p>Work through a problem on a whiteboard or write your answers with Apple Pencil on iPad.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Lecture recording and AI chat</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>Lecture transcripts</h3>
+              <p>Enable recording in Labs to record a lecture from your notes and transcribe it on your computer.</p>
+            </li>
+            <li>
+              <h3>Ask about your material</h3>
+              <p>Enable chat in Labs on desktop and sign in to Claude Code or Codex to ask questions about your notes, cards and files.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Import, storage and sync</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>Anki and Obsidian import</h3>
+              <p>Bring in your Anki decks (.apkg) and your Markdown notes from Obsidian.</p>
+            </li>
+            <li>
+              <h3>End-to-end encrypted sync</h3>
+              <p>Notes and review progress stay in step across your devices.</p>
+            </li>
+            <li>
+              <h3>Local-first</h3>
+              <p>Notes live on your device, with automatic backups. No account needed.</p>
+            </li>
+          </ul>
+        </details>
+      </div>
     </section>
   </main>
 
   <footer class="site-footer">
     <div class="footer-inner">
+      <a class="footer-download" href="/download">Get Memnoter <span aria-hidden="true">↗</span></a>
       <div class="footer-brand">
         <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
         <p>Notes on your device.</p>
