@@ -93,6 +93,9 @@ function Tour({ onClose }: { onClose: () => void }) {
       [...dialog.querySelectorAll("button")].find(button => button.textContent === "Cancel")?.click();
     }
     if ((title === "Add todo" || title === "Search modules and commands") && dialog) sendTourKey(dialog, "Escape");
+    if (title === "Study more" || title === "Keyboard shortcuts" || title === "Restore backup?") {
+      dialog?.querySelector<HTMLButtonElement>('button[data-slot="dialog-close"]')?.click();
+    }
     const expanded = visible('button[aria-expanded="true"][aria-label="Create or add files"], button[aria-expanded="true"][aria-label="Add module"]');
     if (expanded) expanded.click();
   }, []);

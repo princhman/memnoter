@@ -1,13 +1,21 @@
 import type { Editor } from "@tiptap/core";
 import { openTodoCapture } from "@/components/todo/open-capture";
 import { settingsCopy } from "@/components/settings/settings-copy";
-import { newDocumentLabels } from "@/components/add-pdf";
 import { requestOcclusion } from "@/lib/occlusion-request";
 import { captureTodoPlace } from "@/lib/todo-source";
 import { flushCardSyncs } from "@/lib/card-sync";
+import { addDocumentBytes, listDocuments } from "@/lib/documents";
+import { outline } from "@/lib/outline";
+import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
+import { queryClient } from "@/lib/query-client";
+import { sectionFocusKey } from "@/lib/section-focus";
+import { requestStudyMore } from "@/lib/study-more";
+import { documentsKey } from "@/lib/use-documents";
+import { cellSlides, handout, labNotes, pdfName, pdfQuote, presentationName, wordName } from "./demo-files";
 import { beginOnboardingModule, isOnboardingModule, restoreTourAgent } from "@/lib/onboarding";
 import { agentSettings, setAgentPanel, setAgentSettings } from "@/lib/agent/settings";
 import { action } from "@/lib/shortcuts";
+import { IS_MAC } from "@/lib/platform";
 import { replayFor, steps, type StepId } from "./script";
 
 type Point = { x: number; y: number };
@@ -52,8 +60,9 @@ export function visible<T extends HTMLElement = HTMLElement>(selector: string, t
 const buttonNamed = (name: string) => visible<HTMLButtonElement>(`button[aria-label="${name}"]`) ?? visible<HTMLButtonElement>("button", name);
 const tourReview = "[data-onboarding-review]";
 const nameDialog = '[data-slot="dialog-content"]';
-const noteLine = "Every living thing is made of cells.";
-const cardLine = "Mitochondria :: the powerhouse of the cell";
+const noteLine = "The cell membrane controls what gets in and out.";
+const organelles = "Organelles";
+const cardLine = "What do mitochondria do? :: Release energy from nutrients";
 const clozeLine = "Plants make sugar by photosynthesis.";
 const hiddenWord = "photosynthesis";
 
@@ -115,7 +124,7 @@ type Walkthrough = {
 export type TourSession = { module?: string; done: Set<StepId> };
 
 // Steps that work in the open note.
-const inNote = new Set<StepId>(["headings", "insert", "card", "cloze", "group", "latex", "occlusion"]);
+const inNote = new Set<StepId>(["headings", "focus", "format", "insert", "code", "image", "card", "cloze", "group", "latex", "occlusion"]);
 
 export async function runWalkthrough({
   wait: play, signal, step, startAt, session, cursor, subtitle, returnHref, sidebarOpen,
@@ -124,6 +133,7 @@ export async function runWalkthrough({
   let reduced = prefersReduced;
   let replaying = false;
   let spent = 0;
+  let reviewStarted = false;
   const wait: typeof play = async (duration, draw) => {
     signal.throwIfAborted();
     if (replaying) return;
@@ -196,13 +206,13 @@ export async function runWalkthrough({
     point = end;
     place(point);
   }
-  async function click(act: () => void, settle = true) {
+  async function click(act: () => unknown, settle = true) {
     await wait(280);
     cursor.dataset.pressed = "";
     try { await wait(130); }
     finally { delete cursor.dataset.pressed; }
     signal.throwIfAborted();
-    act();
+    await act();
     if (settle) await wait(380);
   }
   async function type(text: string, insert: (text: string) => void) {
@@ -228,7 +238,7 @@ export async function runWalkthrough({
       .find(element => !element.closest(".tour-overlay") && element.getClientRects().length &&
         (element.textContent?.trim() === name || element.querySelector(":scope > span")?.textContent === name)), name);
   }
-  async function activate(target: HTMLElement, act = () => target.click()) {
+  async function activate(target: HTMLElement, act: () => void | Promise<void> = () => target.click()) {
     await move(target);
     await click(act);
   }
@@ -252,7 +262,7 @@ export async function runWalkthrough({
   async function settings(section: string) {
     if (location.pathname !== "/settings") {
       const link = await until(() => visible('a[aria-label="Settings"]'), "Settings");
-      await activate(link, () => { void navigate("settings"); });
+      await activate(link, () => navigate("settings"));
     }
     await activate(await until(() => visible(`#settings-nav-${section}`), "that settings section"));
   }
@@ -286,13 +296,14 @@ export async function runWalkthrough({
     await move({ x: at.left, y: (at.top + at.bottom) / 2 }, true);
   }
   // Puts the caret on an empty line at the end of the note.
-  async function newLine() {
+  async function newLine(section?: string) {
     const note = activeNote();
-    const last = note.state.doc.lastChild;
-    if (!(last?.type.name === "paragraph" && !last.content.size)) {
-      note.commands.insertContentAt(note.state.doc.content.size, { type: "paragraph" });
-    }
-    note.commands.focus("end");
+    const end = section ? outline(note.state.doc).find(heading => heading.title === section)?.end : note.state.doc.content.size;
+    if (end === undefined) throw new Error(`Could not find the ${section} section.`);
+    const last = note.state.doc.resolve(end).nodeBefore;
+    const at = last?.type.name === "paragraph" && !last.content.size ? end - 1 : end + 1;
+    if (at > end) note.commands.insertContentAt(end, { type: "paragraph" });
+    note.chain().focus().setTextSelection(at).scrollIntoView().run();
     await caret();
   }
   async function heading(title: string) {
@@ -304,6 +315,74 @@ export async function runWalkthrough({
   const gradeButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(`${tourReview} button`)]
     .find(button => !button.disabled && button.textContent?.startsWith(label) && button.getClientRects().length);
   const showButton = () => gradeButton("Show answer") ?? gradeButton("Show next item");
+  const reviewFinished = () => !!visible(`${tourReview} h1`, "Study session finished") ||
+    [...document.querySelectorAll(`${tourReview} p`)].some(p => p.textContent?.startsWith("You reviewed"));
+
+  function pastePicture(note: Editor, file: File) {
+    const data = new DataTransfer();
+    data.items.add(file);
+    const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    if (!note.view.someProp("handlePaste", handle => handle(note.view, paste, note.state.selection.content()))) {
+      throw new Error("Could not paste the tour picture.");
+    }
+  }
+
+  async function openFile(name: string, makeBytes: () => Uint8Array | Promise<Uint8Array>) {
+    const module = moduleId();
+    await navigate("files", module);
+    const files = await listDocuments({ moduleId: module });
+    if (!files.some(file => file.name === name)) {
+      const bytes = await makeBytes();
+      signal.throwIfAborted();
+      // Await the write so a jump or exit cannot delete its module mid-import.
+      await addDocumentBytes({ moduleId: module, name, bytes: Array.from(bytes) });
+      await queryClient.invalidateQueries({ queryKey: documentsKey });
+      signal.throwIfAborted();
+    }
+    const row = await until(() => visible(`[data-files-view] button [title="${name}"]`)?.closest("button") ?? undefined, name);
+    await activate(row);
+  }
+
+  async function selectPdfText(text: HTMLElement) {
+    const rect = text.getBoundingClientRect();
+    const y = rect.top + rect.height / 2;
+    const start = { x: rect.left + 0.25, y };
+    const end = { x: rect.right - 0.25, y };
+    const pointer = (type: string, at: Point, buttons: number) => text.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 1, isPrimary: true,
+      clientX: at.x, clientY: at.y, buttons, button: type === "pointermove" ? -1 : 0,
+    }));
+    await move(start, true);
+    await wait(250);
+    pointer("pointerdown", start, 1);
+    try {
+      await move(end, true, 0.5, at => pointer("pointermove", at, 1));
+      pointer("pointerup", end, 0);
+    } finally {
+      if (signal.aborted) pointer("pointercancel", end, 0);
+    }
+  }
+
+  function closeTourDialog(title: string) {
+    visible(`${nameDialog}[data-open] [data-slot="dialog-title"]`, title)
+      ?.closest(nameDialog)?.querySelector<HTMLButtonElement>('button[data-slot="dialog-close"]')?.click();
+  }
+
+  async function openStudyMore() {
+    const launch = buttonNamed("Study more");
+    if (launch) await activate(launch);
+    else {
+      // The desktop scope menu also offers Study more during the daily queue.
+      const scope = buttonNamed("Select review module");
+      if (scope) {
+        await activate(scope);
+        const item = visible('[role="menuitem"]', "Study more");
+        if (item) await activate(item);
+        else await click(() => { scope.click(); requestStudyMore(moduleId()); });
+      } else requestStudyMore(moduleId());
+    }
+    return until(() => visible(`${nameDialog} h2`, "Study more"), "the Study more choices");
+  }
 
   const actions: Record<StepId, () => Promise<void>> = {
     module: async () => {
@@ -327,11 +406,55 @@ export async function runWalkthrough({
       session.module = (await until(editor, "the tour note")).id;
     },
     headings: async () => {
-      const firstLine = await until(() => activeNote().view.dom.querySelector("p") ?? undefined, "the note editor");
+      const note = activeNote();
+      const firstLine = await until(() => note.view.dom.querySelector<HTMLElement>("h1, p") ?? undefined, "the note editor");
+      firstLine.scrollIntoView({ block: "center" });
       await move(firstLine, true, 0.01);
+      // Later steps insert content under these headings, so revisiting this
+      // step must keep their existing positions and the note beneath them.
+      if (session.done.has("headings")) return;
       await click(() => activeNote().commands.focus("start"));
       await heading("Cell structure");
       await type(noteLine, insert);
+      await wait(1000);
+      await newLine();
+      await heading(organelles);
+      await type("The nucleus holds DNA.", insert);
+    },
+    focus: async () => {
+      const note = activeNote();
+      const target = await until(() => [...note.view.dom.querySelectorAll<HTMLElement>("h1")]
+        .find(heading => heading.textContent?.trim() === organelles), organelles);
+      target.scrollIntoView({ block: "center" });
+      await move(target, false, 0.15);
+      target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      const toggle = (label: string) => until(() => visible(`[data-heading-action] button[aria-label="${label}"]`), label);
+      await activate(await toggle("Focus on this section"));
+      await until(() => typeof sectionFocusKey.getState(note.state) === "number", "the focused section");
+      await wait(1000);
+      await activate(await toggle("Show the whole note"));
+      await until(() => sectionFocusKey.getState(note.state) === null, "the full note");
+    },
+    format: async () => {
+      const note = activeNote();
+      let from = 0;
+      note.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text?.includes("cell membrane")) from = pos + node.text.indexOf("cell membrane");
+      });
+      if (!from) throw new Error("Could not find the text to format.");
+      const to = from + "cell membrane".length;
+      note.chain().focus().setTextSelection(from).scrollIntoView().run();
+      await caret();
+      const end = note.view.coordsAtPos(to);
+      await move({ x: end.left, y: (end.top + end.bottom) / 2 }, true);
+      note.commands.setTextSelection({ from, to });
+      for (const [label, mark] of [["Bold", "bold"], ["Highlight", "highlight"]]) {
+        const format = await until(() => visible<HTMLButtonElement>(`[aria-label="Text formatting"] button[aria-label="${label}"]`), label);
+        if (format.getAttribute("aria-pressed") !== "true") await activate(format);
+        await until(() => note.isActive(mark), `the ${mark} formatting`);
+        await wait(1000);
+      }
+      note.commands.focus("end");
     },
     insert: async () => {
       await newLine();
@@ -346,13 +469,31 @@ export async function runWalkthrough({
         if (cell) await type(cell, insert);
       }
     },
+    code: async () => {
+      await newLine("Cell structure");
+      await type("/code", insert);
+      const option = await until(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+        .find(item => item.textContent?.startsWith("Code block") && item.getClientRects().length), "the Code block option");
+      await activate(option);
+      await until(() => activeNote().isActive("codeBlock"), "the code block");
+      await type("cells_per_mm = cells / width_mm", insert);
+    },
+    image: async () => {
+      const file = await diagram();
+      await newLine(organelles);
+      const note = activeNote();
+      const count = note.view.dom.querySelectorAll('img[alt="Cell diagram.png"]').length;
+      await click(() => pastePicture(note, file), false);
+      await until(() => [...note.view.dom.querySelectorAll<HTMLImageElement>('img[alt="Cell diagram.png"]')]
+        .filter(image => image.naturalWidth).length > count, "the pasted diagram", true);
+    },
     card: async () => {
-      await newLine();
-      await heading("Recall practice");
+      await newLine(organelles);
       await type(cardLine, insert);
     },
     cloze: async () => {
       await newLine();
+      await heading("Photosynthesis");
       await type(clozeLine, insert);
       const note = activeNote();
       const to = note.state.selection.to - 1;
@@ -370,17 +511,19 @@ export async function runWalkthrough({
     },
     group: async () => {
       await newLine();
+      await heading("Cell division");
       if (!activeNote().commands.insertGroupCard("list")) throw new Error("Could not make the list card.");
       await type("Stages of cell division", insert);
       activeNote().commands.enterGroupAnswer();
       await caret();
-      for (const [index, item] of ["Prophase", "Metaphase", "Anaphase"].entries()) {
+      for (const [index, item] of ["Prophase", "Metaphase", "Anaphase", "Telophase"].entries()) {
         if (index) activeNote().commands.splitListItem("listItem");
         await type(item, insert);
       }
     },
     latex: async () => {
       await newLine();
+      await heading("Microscopy");
       await type("Microscope magnification: $M = 10 \\times 40 = 400", text => {
         const { view } = activeNote();
         if (!view.hasFocus()) view.focus();
@@ -401,13 +544,8 @@ export async function runWalkthrough({
       signal.throwIfAborted();
       await newLine();
       const note = activeNote();
-      const data = new DataTransfer();
-      data.items.add(file);
       requestOcclusion(note);
-      const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
-      if (!note.view.someProp("handlePaste", handle => handle(note.view, paste, note.state.selection.content()))) {
-        throw new Error("Could not paste the tour picture.");
-      }
+      pastePicture(note, file);
       const frame = await until(() => {
         const element = visible(".occlusion-frame");
         const image = element?.querySelector("img");
@@ -441,61 +579,116 @@ export async function runWalkthrough({
       await until(() => !visible(".occlusion-frame"), "the note with its saved mask");
       await flushCardSyncs();
     },
+    browseCards: async () => {
+      await flushCardSyncs();
+      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
+      await activate(await button("Cards"));
+      await until(() => location.pathname === "/cards", "the card browser");
+      const input = await until(() => visible<HTMLInputElement>('input[aria-label="Search cards"]'), "card search");
+      await move(input, true, 0.15);
+      await typeIn(input, "mitochondria");
+      const row = await until(() => [...document.querySelectorAll<HTMLElement>('[data-card-row][data-loaded="true"]')]
+        .find(item => item.textContent?.includes("What do mitochondria do?") && item.getClientRects().length), "the mitochondria card");
+      await activate(row);
+      const details = buttonNamed("Show card details");
+      if (details) await activate(details);
+      const preview = await until(() => visible('[aria-label="Card details"]'), "the selected card details");
+      await move(preview);
+    },
     review: async () => {
       await flushCardSyncs();
       const target = [...document.querySelectorAll<HTMLElement>('a[href^="/review?module="]')]
         .find(link => link.textContent?.startsWith("Review") && link.getClientRects().length) ?? await sidebar("Review");
-      await activate(target, () => { void navigate("review", moduleId()); });
+      await activate(target, () => navigate("review", moduleId()));
       // The module's Review button starts its review straight away; the sidebar's opens the review home first.
-      const first = await until(() => showButton() ?? buttonNamed("Review today’s cards"), "the review");
-      if (first.textContent?.startsWith("Review today")) await activate(first);
-      const answer = await until(showButton, "Show answer");
+      const first = await until(() => showButton() ?? visible<HTMLButtonElement>('button[aria-label="Review today’s cards"]:not(:disabled)')
+        ?? visible<HTMLButtonElement>('button[aria-label="Resume today’s review"]:not(:disabled)') ?? buttonNamed("Study more")
+        ?? gradeButton("Good"), "the review");
+      if (first === buttonNamed("Study more")) {
+        await openStudyMore();
+        await activate(await until(() => visible('button[aria-label^="Everything in random order,"]:not(:disabled)'), "random practice"));
+      } else if (first !== showButton() && first !== gradeButton("Good")) await activate(first);
+      const answer = await until(() => showButton() ?? gradeButton("Good"), "Show answer");
       await move(answer);
       await wait(900);
-      await click(() => answer.click());
+      if (answer === showButton()) await click(() => answer.click());
+      reviewStarted = true;
     },
     grade: async () => {
+      if (!reviewStarted || !visible(tourReview) || reviewFinished()) await actions.review();
       for (let turn = 0; turn < 20; turn++) {
         const next = await until(() =>
-          [...document.querySelectorAll(`${tourReview} p`)].some(p => p.textContent?.startsWith("You reviewed"))
-          || showButton() || gradeButton("Good"), "the next card");
+          reviewFinished() || showButton() || gradeButton("Good"), "the next card");
         if (next === true) return;
         await activate(next);
         await wait(550);
       }
       throw new Error("The review did not finish.");
     },
+    studyMore: async () => {
+      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
+      await until(() => !visible(tourReview), "the review home");
+      await openStudyMore();
+      const random = await until(() => visible('button[aria-label^="Everything in random order,"]:not(:disabled)'), "random practice");
+      await wait(1000);
+      await activate(random);
+      await activate(await until(showButton, "the custom study card"));
+    },
+    practiceSection: async () => {
+      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
+      const section = await until(() => [...document.querySelectorAll<HTMLButtonElement>('section[aria-labelledby="review-one-part"] button:not(:disabled)')]
+        .find(row => row.textContent?.includes(organelles) && row.getClientRects().length), organelles);
+      await activate(section);
+      await activate(await until(showButton, "the section's first card"));
+    },
     statistics: async () => {
-      await activate(await sidebar("Review"), () => { void navigate("review", moduleId()); });
+      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
       await activate(await button("Statistics"));
       await until(() => location.pathname === "/statistics", "Statistics");
       const chart = await until(() => visible("main h2"), "the charts");
       await move(chart);
     },
     files: async () => {
-      await activate(await sidebar("Files"));
-      await until(() => location.pathname === "/files", "the Files page");
+      await openFile(pdfName, handout);
+      const line = await until(() => visible(".pdf-viewer .textLayer span", pdfQuote), "the PDF text");
+      await move(line, true, 0.15);
     },
-    documents: async () => {
-      await navigate("files", moduleId());
-      const create = await button("Create or add files");
-      await activate(create);
-      for (const label of [newDocumentLabels.docx, newDocumentLabels.pptx, newDocumentLabels.latex]) {
-        const item = visible('[role="menuitem"]', label);
-        if (item) {
-          await move(item);
-          await wait(500);
-        }
+    quotePdf: async () => {
+      if (!visible(".pdf-viewer .textLayer span", pdfQuote)) await openFile(pdfName, handout);
+      const line = await until(() => visible(".pdf-viewer .textLayer span", pdfQuote), "the PDF text");
+      line.scrollIntoView({ block: "center", inline: "center" });
+      const draft = pdfQuoteStore(moduleId());
+      try {
+        await selectPdfText(line);
+        await activate(await button("Quote text"));
+        await activate(await button("Open note"));
+        await until(() => editor()?.id === moduleId() && editor()?.editor.view.dom.getClientRects().length, "the destination note");
+        await newLine("Cell structure");
+        const insert = await until(() => visible('[data-pdf-quote-controls] button:not(:disabled)', "Insert at cursor"), "Insert at cursor");
+        await activate(insert);
+        await until(() => !draft.state && activeNote().state.doc.textContent.includes(pdfQuote), "the linked quote");
+      } finally {
+        draft.setState(current => current?.status === "draft" ? null : current);
       }
     },
+    documents: async () => {
+      await openFile(wordName, labNotes);
+      const sheet = await until(() => visible('.word-editor [data-testid="folio-editor"]'), "the Word document");
+      await move(sheet);
+    },
     slides: async () => {
-      await navigate("files", moduleId());
-      await activate(await button("Create or add files"));
-      const presentation = await until(() => visible('[role="menuitem"]', newDocumentLabels.pptx), "New presentation");
-      await move(presentation);
-      // Let creation finish before a jump can delete its module.
-      await click(() => presentation.click(), false);
-      await until(() => visible(".presentation-editor"), "the new presentation", true);
+      await openFile(presentationName, cellSlides);
+      const position = ".presentation-editor .presentation-navigation span";
+      const previous = '.presentation-editor button[aria-label="Previous slide"]:not(:disabled)';
+      await until(() => visible(position), "the presentation navigation");
+      for (let page = 0; page < 2 && !visible(position, "1 of 3"); page++) {
+        await activate(await until(() => visible(previous), "Previous slide"));
+      }
+      for (let page = 2; page <= 3; page++) {
+        await wait(1000);
+        await activate(await until(() => visible('.presentation-editor button[aria-label="Next slide"]:not(:disabled)'), "Next slide"));
+        await until(() => visible(position, `${page} of 3`), `slide ${page}`);
+      }
     },
     questions: async () => {
       await activate(await sidebar("Questions"));
@@ -532,12 +725,20 @@ export async function runWalkthrough({
     search: async () => {
       await openNote();
       const key = action("palette.open").keys.split("-").pop()!;
-      const open = new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true });
+      const open = new KeyboardEvent("keydown", { key, metaKey: IS_MAC, ctrlKey: !IS_MAC, bubbles: true, cancelable: true });
       tourKeys.add(open);
       document.body.dispatchEvent(open);
       const input = await until(() => visible<HTMLInputElement>('input[aria-label="Search modules and commands"]'), "search");
       await move(input, true, 0.1);
       await typeIn(input, "cell");
+    },
+    shortcuts: async () => {
+      await activate(await button("Help"));
+      await activate(await until(() => visible('[role="menuitem"][aria-keyshortcuts="?"]'), "Keyboard shortcuts"));
+      const list = await until(() => visible(`${nameDialog} [data-slot="dialog-title"]`, "Keyboard shortcuts"), "the shortcut list");
+      await move(list);
+      await wait(1500);
+      await activate(await until(() => visible(`${nameDialog}[data-open] button[data-slot="dialog-close"]`), "Close shortcuts"));
     },
     agent: async () => {
       await openNote();
@@ -555,11 +756,39 @@ export async function runWalkthrough({
     },
     sync: async () => {
       await settings("sync-backups");
-      await show(`#${settingsCopy.sync.id}`, "the sync settings");
+      const heading = await show(`#${settingsCopy.sync.id}`, "the sync settings");
+      const email = visible<HTMLInputElement>("#sync-email");
+      if (email) {
+        await move(email, true, 0.13);
+        await click(() => email.focus());
+        const previous = email.value;
+        try {
+          await typeIn(email, "student@example.com");
+          await wait(1000);
+        } finally {
+          const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+          setValue.call(email, previous);
+          email.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } else {
+        const status = heading.closest("section")?.querySelector("p");
+        if (status) await move(status);
+      }
     },
     backups: async () => {
       await settings("sync-backups");
       await show(`#${settingsCopy.backups.id}`, "the backups");
+      const list = await until(() => {
+        const section = visible(`#${settingsCopy.backups.id}`)?.closest("section");
+        return section?.querySelector<HTMLButtonElement>('button[aria-label^="Restore backup from "]')
+          ?? [...section?.querySelectorAll("p") ?? []].find(row => row.textContent?.includes("No backups yet."));
+      }, "the list of backups");
+      if (list instanceof HTMLButtonElement) {
+        await activate(list);
+        await until(() => visible(`${nameDialog} [data-slot="dialog-title"]`, "Restore backup?"), "the backup details");
+        await wait(1000);
+        await activate(await until(() => visible(`${nameDialog}[data-open] button`, "Cancel"), "Cancel restore"));
+      } else await move(list);
     },
     anki: async () => {
       await settings("import-export");
@@ -578,6 +807,11 @@ export async function runWalkthrough({
     visible<HTMLButtonElement>('button[aria-expanded="true"][aria-label="Create or add files"], button[aria-expanded="true"][aria-label="Add module"]')?.click();
     const search = visible<HTMLInputElement>('input[aria-label="Search modules and commands"]');
     if (search) sendTourKey(search, "Escape");
+    closeTourDialog("Study more");
+    closeTourDialog("Keyboard shortcuts");
+    closeTourDialog("Restore backup?");
+    const focused = editor();
+    if (focused && typeof sectionFocusKey.getState(focused.editor.state) === "number") focused.editor.commands.showDocument();
     restoreTourAgent();
   }
 
