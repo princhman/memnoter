@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Editor } from "@tiptap/core";
 import { editorExtensions } from "./support/editor.mjs";
-import { getFoldedIds, getFoldedRanges, outlineFoldIds } from "../src/lib/heading-fold.ts";
+import { getFoldedIds } from "../src/lib/heading-fold.ts";
 import { editorState, editorOutline } from "../src/editor-host/commands.ts";
 
 for (const action of ["toggleFold", "setFolds", "foldCurrentSection"]) {
@@ -52,29 +52,5 @@ test("moving a line cannot split a folded heading from its hidden paragraphs", (
       assert.ok(editor.state.doc.eq(before));
       assert.deepEqual(getFoldedIds(editor.state), ["a"]);
     }
-  } finally { editor.destroy(); }
-});
-
-
-test("opening as an outline folds root sections and reveals a section and introduction on demand", () => {
-  const heading = (level, id) => ({
-    type: "heading", attrs: { level, "data-toc-id": id }, content: [{ type: "text", text: id }],
-  });
-  const body = text => ({ type: "paragraph", content: [{ type: "text", text }] });
-  const editor = new Editor({ element: null, extensions: editorExtensions({ collaborative: false }), content: {
-    type: "doc", content: [body("Introduction"), heading(1, "chapter"), body("Chapter text"),
-      heading(3, "detail"), body("Detail text"), heading(1, "summary"), body("Summary text")],
-  } });
-  editor.view.updateState(editor.state.reconfigure({ plugins: editor.extensionManager.plugins }));
-  try {
-    assert.deepEqual(outlineFoldIds(editor.state.doc), ["chapter", "summary"]);
-    editor.commands.foldToOutline();
-    assert.deepEqual(editorOutline(editor).map(heading => heading.id), ["chapter", "summary"]);
-    assert.deepEqual(getFoldedRanges(editor.state).map(range => range.id), ["chapter", "chapter", "summary"]);
-    const firstHeading = editor.state.doc.child(0).nodeSize;
-    assert.equal(editor.state.selection.$head.before(), firstHeading);
-    editor.commands.toggleFold(firstHeading);
-    assert.deepEqual(editorOutline(editor).map(heading => heading.id), ["chapter", "detail", "summary"]);
-    assert.deepEqual(getFoldedIds(editor.state), ["summary"]);
   } finally { editor.destroy(); }
 });

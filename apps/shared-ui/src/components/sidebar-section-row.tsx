@@ -1,5 +1,6 @@
 import { useDraggable, useDroppable, useDndContext, type Collision, type UniqueIdentifier } from "@dnd-kit/core";
 import { createPortal } from "react-dom";
+import { ChevronRight } from "lucide-react";
 import { SidebarMenuItem, SidebarMenuButton } from "./ui/sidebar";
 import { MiddleTruncate } from "./middle-truncate";
 
@@ -27,8 +28,10 @@ export function SidebarSectionLabel({ title, number }: { title: string; number?:
   </>;
 }
 
-export function SidebarSectionRow({ moduleId, headingId, title, number, level, selected, canReorder, onClick }: {
+export function SidebarSectionRow({ moduleId, headingId, title, number, level, selected, canReorder, onClick, folded, onToggleFold }: {
   moduleId: string; headingId: string; title: string; number?: string; level: number; selected: boolean; canReorder: boolean; onClick: () => void;
+  /** Set when the row has deeper rows under it: whether they are hidden. */
+  folded?: boolean; onToggleFold?: () => void;
 }) {
   const id = `section:${moduleId}:${headingId}`;
   const data: SectionDrag = { kind: "section", moduleId, headingId, title, number };
@@ -53,6 +56,12 @@ export function SidebarSectionRow({ moduleId, headingId, title, number, level, s
         style={{ left: rect.left + 4, width: rect.width - 8, top: (edge === "after" ? bottom ?? rect.bottom : rect.top) - 1 }} />,
       document.body,
     )}
+    {folded !== undefined && <button type="button" aria-label={`${folded ? "Expand" : "Collapse"} ${title}`} aria-expanded={!folded}
+      className="absolute top-0 z-10 flex h-8 w-4 items-center justify-center rounded-sm text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      style={{ left: (level - 1) * 10 - 15 }}
+      onPointerDown={event => event.stopPropagation()} onClick={onToggleFold}>
+      <ChevronRight aria-hidden className={`size-3 ${folded ? "" : "rotate-90"}`} />
+    </button>}
     <SidebarMenuButton isActive={selected} aria-current={selected ? "location" : undefined}
       style={level > 1 ? { paddingInlineStart: 8 + (level - 1) * 10 } : undefined}
       title={number ? `${number} ${title}` : title}

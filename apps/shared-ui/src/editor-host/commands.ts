@@ -62,10 +62,11 @@ export function outlineBlockGroups(doc: Node) {
 }
 
 export function revealOutlineTarget(editor: Editor, pos: number, focusing = false) {
-  const headings = new Set(getFoldedRanges(editor.state)
-    .filter(range => (pos >= range.from && pos < range.to) || (focusing && range.heading === pos))
-    .map(range => range.heading));
-  for (const heading of headings) editor.commands.toggleFold(heading);
+  for (const range of getFoldedRanges(editor.state)) {
+    if ((pos >= range.from && pos < range.to) || (focusing && range.heading === pos)) {
+      editor.commands.toggleFold(range.heading);
+    }
+  }
   const focus = getFocusedSectionRange(editor.state);
   if (!focusing && focus && (pos < focus.from || pos >= focus.to)) editor.commands.showDocument();
 }

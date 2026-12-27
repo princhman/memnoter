@@ -22,7 +22,10 @@ import { useEditor, useEditorState, EditorContent } from "@tiptap/react";
 import { Selection } from "@tiptap/pm/state";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
-import { capabilities } from "@/lib/backend";
+import { capabilities, isTauri } from "@/lib/backend";
+import { useSelector } from "@tanstack/react-store";
+import { sectionFocusKey } from "@/lib/section-focus";
+import { NoteContentsPage } from "./note-contents-page";
 import { openMacDrawing } from "@/lib/mac-drawing";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { redo as yRedo, undo as yUndo } from "@tiptap/y-tiptap";
@@ -151,6 +154,11 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     editDrawing: (imageId: string, sourceId: string | null) => { void launchDrawing(editor, { imageId, sourceId }); },
   } : {}) }), [filesContext, editor, launchDrawing]);
 
+  // Labs: the whole-note view is a table of contents; a section opens on its own.
+  const contentsLab = useSelector(appStore, state => isTauri() && !host.isNative && !beside && state.openNotesAsOutline);
+  const wholeNote = useEditorState({ editor, selector: ({ editor }) => !!editor && sectionFocusKey.getState(editor.state) == null }) ?? false;
+  const showContents = contentsLab && wholeNote && isSuccess && !newerVersion && !!editor;
+
   return (
     <FilesContext.Provider value={drawingFilesContext}>
       <div ref={element} className="contents">
@@ -164,8 +172,11 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
         <EditorContent editor={editor} />
       </> : <>
       <MentionedIn target={{ kind: "module", id: moduleId, nodeId: null, locator: null }} />
-      <DesktopNoteEditor editor={editor} tocStore={tocStore} outlineKey={moduleId} numbered={numbered}
-        wrapContent={content => <HeadingActionOverlay editor={editor} moduleId={moduleId}>{content}</HeadingActionOverlay>} />
+      <DesktopNoteEditor editor={editor} tocStore={tocStore} outlineKey={moduleId} numbered={numbered} hideOutline={showContents}
+        wrapContent={content => <>
+          {showContents && <NoteContentsPage editor={editor} moduleId={moduleId} numbered={numbered} />}
+          <div hidden={showContents} className={showContents ? undefined : "contents"}><HeadingActionOverlay editor={editor} moduleId={moduleId}>{content}</HeadingActionOverlay></div>
+        </>} />
       </>}
       </div>
       </div>
@@ -324,7 +335,8 @@ export function useNoteEditor({
   return editor;
 }
 
-export function DesktopNoteEditor({ editor, tocStore, outlineKey, numbered, markdown, wrapContent }: {
+export function DesktopNoteEditor({ editor, tocStore, outlineKey, numbered, markdown, wrapContent, hideOutline }: {
+  hideOutline?: boolean;
   editor: Editor | null;
   tocStore: ReturnType<typeof createTocStore>;
   outlineKey: string;
@@ -338,7 +350,7 @@ export function DesktopNoteEditor({ editor, tocStore, outlineKey, numbered, mark
     {wrapContent ? wrapContent(content) : content}
     <TextBubbleMenu editor={editor} notesShortcuts flashcards={!markdown} />
     <LinkMenu editor={editor} relativeLinks={markdown} />
-    <TableOfContents moduleId={outlineKey} editor={editor} store={tocStore} numbered={numbered} sectionFocus={!markdown} />
+    {!hideOutline && <TableOfContents moduleId={outlineKey} editor={editor} store={tocStore} numbered={numbered} sectionFocus={!markdown} />}
   </>;
 }
 

@@ -14,8 +14,8 @@ function setting(id: string, label: string, description?: string, keywords?: str
 const syncActions = "Sign in Sign out Email Send code Send new code Forgot your passphrase Turn on sync Retry Delete cloud data Delete account Delete sync account Enable PDF moves between modules Resume PDF move upgrade";
 
 export const settingsCopy = {
-  noteOutline: setting("note-outline", "Open notes as an outline",
-    "Show headings when you open a note. Unfold a section to read it.", "table of contents fold"),
+  noteOutline: setting("note-outline", "Open notes as a table of contents",
+    "A note opens as a list of its sections. Open a section to read and edit it.", "outline contents sections focus"),
   sidebarHeadingDepth: setting("sidebar-heading-depth", "Headings shown in the sidebar",
     "Choose how many heading levels to show under an expanded note.", "top level 2 levels 3 levels all headings"),
   lecture: setting("lecture", "Lecture recording",

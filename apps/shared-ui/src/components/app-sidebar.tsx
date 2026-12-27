@@ -56,7 +56,7 @@ import { SidebarHelp, ShortcutsDialog, useReleaseNotice } from "./sidebar-help";
 import { useAppVersion } from "@/lib/app-version";
 import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
-import { memo, useCallback, useEffect, useState, useRef, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { useDueCounts } from "@/lib/card-sync";
 import { requestStudySettings, studySettingsLabel } from "./settings/module-study-settings";
 import { useTodoCount } from "@/lib/todos";
@@ -174,6 +174,23 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
   const { sections, focusedKey, canReorder, loading, error, depth } = useSidebarSections(module.id, expanded);
   const router = useRouter();
   const sectionsId = `sidebar-sections-${module.id}`;
+  // Folded heading rows, for this session only. A folded row hides the deeper rows under it.
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  const rows = useMemo(() => {
+    let hideBelow = Infinity;
+    return sections.flatMap((section, index) => {
+      if (section.level > hideBelow) return [];
+      hideBelow = Infinity;
+      const foldable = (sections[index + 1]?.level ?? 0) > section.level;
+      if (foldable && folded.has(section.key)) hideBelow = section.level;
+      return [{ section, foldable }];
+    });
+  }, [sections, folded]);
+  const toggleFold = (key: string) => setFolded(current => {
+    const next = new Set(current);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
 
   return <ModuleMenu moduleId={module.id} name={module.name}>
     {/* Two halves like the module menu in the breadcrumb, mirrored: the row lightens
@@ -201,7 +218,8 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
       {loading && <li className="px-2 py-1 text-xs text-muted-foreground" role="status">Loading sections…</li>}
       {error && <li className="px-2 py-1 text-xs text-muted-foreground" role="alert">Could not load sections.</li>}
       {!loading && !error && !sections.length && <li className="px-2 py-1 text-xs text-muted-foreground">{depth === 1 ? "No level 1 headings" : "No headings to show"}</li>}
-      {sections.map(section => <SidebarSectionRow key={section.key}
+      {rows.map(({ section, foldable }) => <SidebarSectionRow key={section.key}
+          folded={foldable ? folded.has(section.key) : undefined} onToggleFold={() => toggleFold(section.key)}
           moduleId={module.id} headingId={section.key}
           title={section.title} level={section.level}
           number={module.heading_numbering ? section.number : undefined}
