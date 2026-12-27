@@ -11,14 +11,30 @@ struct EditorRequest: Codable, Sendable {
     let resultPath: String
     let maximumBytes: Int
     let preferencesScope: String
+    var handwriting: HandwritingRequest? = nil
 
     // The existing Rust wire request and draft paths remain unchanged.
     var sessionRequest: DrawingSessionRequest {
         DrawingSessionRequest(owner: .note(moduleId: moduleId, imageId: imageId), sourceId: sourceId,
             sourcePath: sourcePath, draftPath: draftPath, resultPath: resultPath,
-            maximumBytes: maximumBytes, preferencesScope: preferencesScope)
+            maximumBytes: maximumBytes, preferencesScope: preferencesScope, handwriting: handwriting)
     }
 }
+
+/// A `.memink` document's ink, decoded by the web view. Pictures and the view
+/// are in the ink's own (PencilKit) coordinates; the web view owns the file.
+struct HandwritingRequest: Codable, Sendable {
+    struct Picture: Codable, Sendable { let data: String; let x, y, width, height: Double }
+    let nativeData: String
+    let layout: String
+    let paper: String
+    let viewport: HandwritingView?
+    let pictures: [Picture]
+    var board: Bool { layout == "whiteboard" }
+}
+
+/// A board's view centre and zoom, or a page's top.
+struct HandwritingView: Codable, Sendable { let x, y, zoom: Double }
 
 struct LocalDraft: Codable, Sendable {
     let document: DrawingDocument
@@ -33,6 +49,10 @@ struct EditorResult: Codable {
     var asCopy = false
     var hasChanges = false
     var message: String?
+    var nativeData: String?
+    var portable: PortableInk?
+    var paperStyle: DrawingPaperStyle?
+    var viewport: HandwritingView?
 }
 
 // A host supplies paths and a revision; neither a note embed nor a window is
@@ -45,6 +65,7 @@ struct DrawingSessionRequest: Sendable {
     let resultPath: String
     let maximumBytes: Int
     let preferencesScope: String
+    var handwriting: HandwritingRequest? = nil
 }
 
 actor DrawingStorage {
@@ -59,6 +80,14 @@ actor DrawingStorage {
             let draft = try JSONDecoder().decode(LocalDraft.self, from: Data(contentsOf: draftURL))
             try draft.document.validate()
             return (try restore(draft.document), draft.document.width, draft.document.height, draft.baseSourceId, true, draft.document.paperStyle)
+        }
+        if let handwriting = request.handwriting {
+            guard let data = Data(base64Encoded: handwriting.nativeData) else { throw CocoaError(.fileReadCorruptFile) }
+            let drawing = data.isEmpty ? PKDrawing() : try PKDrawing(data: data)
+            let bottom = handwriting.pictures.map { $0.y + $0.height }.max() ?? 0
+            return (try restore(DrawingDocument(version: 1, nativeData: drawing.dataRepresentation(), width: 1024, height: 1440, geometry: nil)),
+                    1024, max(1440, drawing.bounds.isEmpty ? 0 : drawing.bounds.maxY + 900, bottom + 900),
+                    request.sourceId, false, DrawingPaperStyle(rawValue: handwriting.paper))
         }
         if let sourcePath = request.sourcePath {
             let document = try JSONDecoder().decode(DrawingDocument.self, from: Data(contentsOf: URL(fileURLWithPath: sourcePath)))
@@ -97,6 +126,14 @@ actor DrawingStorage {
         let url = URL(fileURLWithPath: request.draftPath)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         discarded = true // Queued autosaves must not recreate an abandoned draft.
+    }
+
+    /// Real PencilKit data, so released iPads keep editing, plus its portable copy.
+    func handwritingPublication(_ drawing: PKDrawing) throws -> (String, PortableInk?) {
+        guard drawing.requiredContentVersion.rawValue <= PKContentVersion.version2.rawValue else {
+            throw NSError(domain: "Drawing", code: 2, userInfo: [NSLocalizedDescriptionKey: "This ink requires a newer iPad version. Your Mac draft is safe."])
+        }
+        return (drawing.dataRepresentation().base64EncodedString(), PortableInk.exporting(drawing))
     }
 
     func publication(_ drawing: PKDrawing, width: Double, height: Double, paperStyle: DrawingPaperStyle) throws -> (String, String) {
@@ -227,6 +264,11 @@ actor DrawingStorage {
     var finished = false
     var onFinish: (() -> Void)?
     var scrollTop = 0.0
+    var handwriting: HandwritingRequest? { request.handwriting }
+    /// A handwriting document's pictures, in paper coordinates.
+    let pictures: [(image: NSImage, frame: CGRect)]
+    /// What the canvas shows now, saved with a handwriting document.
+    var currentView: (() -> HandwritingView?)?
     private var closeRequested = false
     private var pendingSave: Task<Void, Never>?
     var viewKey: String { request.owner.viewportKey }
@@ -244,6 +286,10 @@ actor DrawingStorage {
 
     init(_ request: DrawingSessionRequest) {
         self.request = request; storage = DrawingStorage(request)
+        pictures = (request.handwriting?.pictures ?? []).compactMap { picture in
+            guard let data = Data(base64Encoded: picture.data), let image = NSImage(data: data) else { return nil }
+            return (image, CGRect(x: picture.x, y: picture.y, width: picture.width, height: picture.height))
+        }
         preferences = UserDefaults(suiteName: "com.memnoter.mac.drawing.\(request.preferencesScope)")!
         super.init()
         tool = InkTool(rawValue: preferences.string(forKey: "tool") ?? "") ?? .pen
@@ -254,6 +300,7 @@ actor DrawingStorage {
         let savedWidth = preferences.object(forKey: "width") as? Double ?? 3
         width = savedWidth.isFinite ? max(1, min(10, savedWidth)) : 3
         scrollTop = max(0, preferences.double(forKey: viewKey))
+        if let handwriting = request.handwriting { scrollTop = handwriting.board ? 0 : handwriting.viewport?.y ?? 0 }
         if !scrollTop.isFinite || scrollTop > 1_000_000 { scrollTop = 0 }
     }
     func load() async {
@@ -301,6 +348,12 @@ actor DrawingStorage {
                 try await flush()
                 let makingCopy = copy && (request.sourceId != nil || requiresCopy)
                 if !hasChanges && !makingCopy { finish(EditorResult(status: request.sourceId == nil ? "empty" : "unchanged")); return }
+                if handwriting != nil {
+                    let ink = try await storage.handwritingPublication(drawing)
+                    finish(EditorResult(status: "save", expectedSourceId: baseSourceId, asCopy: makingCopy, hasChanges: true,
+                                        nativeData: ink.0, portable: ink.1, paperStyle: paperStyle))
+                    return
+                }
                 let files = try await storage.publication(drawing, width: paperWidth, height: paperHeight, paperStyle: paperStyle)
                 finish(EditorResult(status: "save", sourcePath: files.0, previewPath: files.1, expectedSourceId: baseSourceId, asCopy: makingCopy, hasChanges: true))
             } catch { saving = false; self.error = error.localizedDescription }
@@ -320,6 +373,8 @@ actor DrawingStorage {
 
     func close() {
         if usingTool { closeRequested = true; return }
+        // A document saves when it closes, as it does everywhere else.
+        if handwriting != nil { done(copy: requiresCopy); return }
         guard !saving, !finished else { return }
         saving = true; pendingSave?.cancel()
         Task {
@@ -329,6 +384,8 @@ actor DrawingStorage {
     }
     private func finish(_ result: EditorResult) {
         guard !finished else { return }
+        var result = result
+        if handwriting != nil { result.viewport = currentView?() }
         do {
             try JSONEncoder().encode(result).write(to: URL(fileURLWithPath: request.resultPath), options: .atomic)
             finished = true

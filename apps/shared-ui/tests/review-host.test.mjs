@@ -150,6 +150,10 @@ test('a same-scope reload advances past a deleted card and clears native control
     });
     await page.getByRole('heading', { name: 'No due cards in checked notes' }).waitFor();
     assert.equal(await page.getByRole('heading', { name: 'All caught up' }).count(), 0);
+    // Leaving the study returns to the review home and clears native controls.
+    await page.getByRole('button', { name: 'Return to review' }).click();
+    await page.waitForFunction(() => window.__states.at(-1).home === true);
+    assert.equal(await page.getByRole('heading', { name: 'No due cards in checked notes' }).count(), 0);
   } finally {
     await browser?.close();
     await server.close();

@@ -6,6 +6,7 @@ fn main() {
             "native/DrawingCanvas.swift",
             "native/EmbeddedDrawingHost.swift",
             "native/DrawingPresentation.swift",
+            "native/InkConversion.swift",
             "../apple-shared/DrawingDocument.swift",
         ] {
             println!("cargo:rerun-if-changed={source}");
@@ -37,6 +38,7 @@ fn main() {
                 "native/DrawingCanvas.swift",
                 "native/EmbeddedDrawingHost.swift",
                 "native/DrawingPresentation.swift",
+                "native/InkConversion.swift",
                 "-o",
                 "native/libMemnoterDrawing.dylib",
             ])

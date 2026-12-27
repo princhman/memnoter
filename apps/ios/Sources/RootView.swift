@@ -54,6 +54,8 @@ struct RootView: View {
     @State private var todoPdf: TodoPdfDestination?
     @State private var search = ""
     @State private var hits: [SearchHit] = []
+    /// The review bar's own back button replaces the breadcrumb: in a study, Statistics or Cards.
+    @State private var reviewHidesBreadcrumb = false
     @State private var showSettings = false
     @State private var editingName = false
     @State private var rename: NoteModule?
@@ -70,6 +72,9 @@ struct RootView: View {
     @State private var previewFile: LibraryDocument?
     @State private var previewExpanded = false
     @State private var previewLoaded = false
+    // Switching Files previews keeps the bar, list and old page as they are.
+    @State private var previewSwitching = false
+    @State private var previewCover: UIView?
     private var immersive: Bool { (librarySession ?? session)?.immersivePreviewOpen == true }
     @State private var find = ""
     @State private var showingContents = false
@@ -98,6 +103,9 @@ struct RootView: View {
     @State private var detailWidth: CGFloat = 0
     @State private var inkAnchor: CGRect?
     @State private var pdfToolsContentWidth: CGFloat = 0
+    // Rebuilds the trailing bar item once a PDF's tools have grown in, so the
+    // bar measures them again instead of pushing them off screen.
+    @State private var trailingRelayout = 0
     @State private var primaryLibraryDocumentId: String?
     @State private var standaloneLibraryDocument: LibraryDocument?
     var module: NoteModule? { store.modules.first { $0.id == selected } }
@@ -120,8 +128,10 @@ struct RootView: View {
     private var tabletBreadcrumbWidth: CGFloat {
         let leading: CGFloat = (tabletShowsSidebarButton ? 56 : 0) + (tabletBackAction != nil ? 56 : 0) + 36
         let trailing: CGFloat
-        if libraryPdf || session?.pdfReader != nil {
-            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 112)
+        // A previewed PDF reserves room for its tools once they show, so the
+        // breadcrumb keeps its width while the file is switching.
+        if (libraryPdf && librarySession?.pdfReader != nil) || session?.pdfReader != nil {
+            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 132) + lectureInNoteTools
         } else if selected == "questions" {
             trailing = 180
         } else {
@@ -129,9 +139,13 @@ struct RootView: View {
         }
         return max(100, detailWidth - leading - trailing)
     }
+    /// A recording lecture joins the note's tool group, so the bar leaves room for it.
+    private var lectureInNoteTools: CGFloat {
+        store.lecture != nil && showsLectureControl && lectureJoinsNoteTools ? 52 : 0
+    }
     private var tabletPdfToolsWidth: CGFloat {
         // Leave room for the breadcrumb, sidebar and the pane toggle in the navigation bar.
-        max(88, detailWidth - (primaryFileContent ? 320 : 410) - (tabletShowsSidebarButton && tabletBackAction != nil ? 48 : 0))
+        return max(88, detailWidth - (primaryFileContent ? 320 : 410) - lectureInNoteTools - (tabletShowsSidebarButton && tabletBackAction != nil ? 48 : 0))
     }
     private var currentSection: String {
         if selected == "questions" { return primaryFileContent ? "files" : "questions" }
@@ -383,6 +397,10 @@ struct RootView: View {
             if isPhone || immersive || previewExpanded { return }
             if visibility == .all { sidebarVisible = true }
             else if visibility == .detailOnly { sidebarVisible = false }
+        }
+        .onChange(of: session?.pdfReader != nil) { _, open in
+            guard open, !isPhone else { return }
+            Task { try? await Task.sleep(for: .milliseconds(300)); trailingRelayout += 1 }
         }
         .onChange(of: showingFind) { _, shown in findFocused = shown }
         .onChange(of: store.modules.map(\.id), initial: true) { previous, ids in
@@ -762,7 +780,7 @@ struct RootView: View {
                                    return
                                }
                                navigate(destination)
-                           })
+                           }, hidesBreadcrumb: $reviewHidesBreadcrumb)
                     .id(reviewModule ?? "all")
             } else if selected == "files", let client = store.client {
                 library(client)
@@ -914,7 +932,10 @@ struct RootView: View {
                     }
                     if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
                 }
-                ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
+                // A study, Statistics and Cards have their own bar, led by back.
+                if !(selected == "review" && reviewHidesBreadcrumb) {
+                    ToolbarItem(placement: .topBarLeading) { tabletBreadcrumb }
+                }
             }
             // While recording, the stop button follows you around the app.
             if let recorder = store.lecture, showsLectureControl, !lectureJoinsNoteMenu, !lectureJoinsNoteTools {
@@ -1001,7 +1022,7 @@ struct RootView: View {
             }
             if libraryPdf, let viewer = librarySession {
                 tabletPaneToolbar(viewer)
-            } else if !isPhone, selected == "files", previewFile != nil, !immersive {
+            } else if !isPhone, selected == "files", previewFile != nil, !immersive, !previewFullScreen {
                 // As for a PDF: the preview's own buttons sit in the bar, not in a row above it.
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button(previewExpanded ? "Exit full screen" : "Open full screen",
@@ -1126,17 +1147,17 @@ struct RootView: View {
     @ToolbarContentBuilder private func tabletPaneToolbar(_ session: WebSession) -> some ToolbarContent {
         // One stable item prevents native glass groups from morphing when a PDF opens.
         if #available(iOS 26.0, *) {
-            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
+            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session).id(trailingRelayout) }
                 .sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session) }
+            ToolbarItem(placement: session.pdfReader != nil ? .primaryAction : .topBarTrailing) { tabletTrailingControls(session).id(trailingRelayout) }
         }
     }
 
     private func tabletTrailingControls(_ session: WebSession) -> some View {
         let preview = libraryPdf ? LibraryPdfActions(expanded: previewExpanded, toggle: { previewExpanded.toggle() },
                                                    close: closeLibraryPreview, open: switchLibraryPreview) : nil
-        return TabletTrailingControls(session: session, busy: busy,
+        return TabletTrailingControls(session: session, busy: shownBusy,
             noteTools: AnyView(Group {
                 if session.questionsOpen { TabletQuestionTools(session: session) }
                 else { tabletNoteTools(session) }
@@ -1146,9 +1167,9 @@ struct RootView: View {
                     TabletPdfTools(session: session, reader: reader, inkAnchor: $inkAnchor, maximumWidth: tabletPdfToolsWidth, measuredWidth: { pdfToolsContentWidth = $0 },
                                    addPdf: { beginPdfImport(reader.moduleId) }, library: preview, addTodo: { capturePdfTodo(reader) })
                     .padding(.horizontal, 4)
-                    .disabled(preview != nil && (busy || !previewLoaded))
+                    .disabled(preview != nil && (shownBusy || !previewLoaded))
                 }
-            }), closePreview: preview?.close)
+            }), closePreview: previewExpanded ? nil : preview?.close, showsFilesToggle: preview == nil || !previewExpanded)
     }
 
     private func tabletNoteTools(_ session: WebSession) -> some View {
@@ -1172,11 +1193,16 @@ struct RootView: View {
     private var tabletShowsSidebarButton: Bool {
         // The iPad sidebar lies over the page, so the button stays put and the
         // bar doesn't shift when it opens.
-        canToggleSidebar && (!isPhone || columnVisibility == .detailOnly || !sidebarOnScreen)
+        canToggleSidebar && !previewFullScreen && (!isPhone || columnVisibility == .detailOnly || !sidebarOnScreen)
+    }
+    /// A full-screen Files preview shows only a back button, its name and a PDF's tools.
+    private var shownBusy: Bool { busy && !previewSwitching }
+    private var previewFullScreen: Bool {
+        !isPhone && selected == "files" && previewFile != nil && previewExpanded && !immersive
     }
     private var returnToFiles: Bool { primaryLibraryDocumentId != nil && primaryFileContent }
     private var fileBackLabel: String {
-        returningToTodo ? "Back to Todo" : returnToFiles ? "Back to files" : selected == "questions" ? "Back to questions" : "Back to note"
+        returningToTodo ? "Back to Todo" : previewFullScreen ? "Exit full screen" : returnToFiles ? "Back to files" : selected == "questions" ? "Back to questions" : "Back to note"
     }
     private func leaveFile() {
         if returningToTodo { backToTodo() }
@@ -1185,6 +1211,7 @@ struct RootView: View {
     }
     private var tabletBackAction: (() -> Void)? {
         if returningToTodo { return backToTodo }
+        if previewFullScreen { return { previewExpanded = false } }
         if selected == "files" { return nil }
         if primaryFileContent, let reader = session?.pdfReader,
            returnToFiles || selected == "questions" || !reader.fullscreen || !reader.supportsReaderTools {
@@ -1213,7 +1240,9 @@ struct RootView: View {
     }
 
     @ViewBuilder private var tabletBreadcrumb: some View {
-        if selected == "questions", !primaryFileContent, let worksheet = session?.worksheetChrome {
+        if previewFullScreen, let previewFile {
+            TabletWorksheetTitle(title: previewFile.displayName, maximumWidth: max(100, detailWidth - 160 - (libraryPdf ? pdfToolsContentWidth : 0)))
+        } else if selected == "questions", !primaryFileContent, let worksheet = session?.worksheetChrome {
             let leading: CGFloat = tabletShowsSidebarButton ? 130 : 80
             let history: CGFloat = session?.worksheetAnswerFocused == true && session?.worksheetDrawing.request == nil ? 88 : 0
             let navigation: CGFloat = worksheet.count <= 3 && detailWidth >= 650
@@ -1231,7 +1260,7 @@ struct RootView: View {
                              maximumWidth: tabletBreadcrumbWidth, wrapsTitles: !libraryPdf && session?.pdfReader == nil,
                              changeScope: changeSectionScope, changeSection: selectSection,
                              showWholeNote: showWholeNoteFromBreadcrumb)
-                .disabled(busy)
+                .disabled(shownBusy)
         }
     }
     /// Room the trailing bar item needs, so the breadcrumb truncates instead of evicting it.
@@ -1774,7 +1803,7 @@ struct RootView: View {
     }
     private func library(_ client: CoreClient) -> some View {
         let list = FilesView(client: client, directory: store.directory, modules: store.modules, moduleFilter: $filesModuleFilter,
-                             busy: busy, open: openLibraryDocument, addFiles: beginPdfImport,
+                             busy: shownBusy, hidesCreate: previewFullScreen, open: openLibraryDocument, addFiles: beginPdfImport,
                              create: createLibraryDocument, createHandwriting: createLibraryHandwriting,
                              previewId: previewFile?.id,
                              previewChanged: { file in
@@ -1834,11 +1863,27 @@ struct RootView: View {
             do {
                 _ = try await viewer.callEditor(.openDocument, ["documentId": file.id], parameters: ["documentId"])
                 if !Task.isCancelled { viewer.web.isUserInteractionEnabled = true; previewLoaded = true }
-            } catch { if !Task.isCancelled { viewer.error = error.localizedDescription } }
+                // Fade the old page's snapshot once the next file shows: a PDF says
+                // so through its reader; other files get a moment to paint.
+                if previewCover != nil {
+                    for _ in 0..<14 where !(file.kind == "pdf" && viewer.pdfReader?.activeId == file.id && (viewer.pdfReader?.page ?? 0) > 0) {
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                }
+                if !Task.isCancelled { removePreviewCover() }
+            } catch { if !Task.isCancelled { viewer.error = error.localizedDescription; removePreviewCover() } }
         }
     }
 
+    private func removePreviewCover() {
+        guard let cover = previewCover else { return }
+        previewCover = nil
+        UIView.animate(withDuration: 0.15, animations: { cover.alpha = 0 }) { _ in cover.removeFromSuperview() }
+    }
+
     private func discardLibraryPreview() {
+        previewCover?.removeFromSuperview()
+        previewCover = nil
         inkAnchor = nil
         previewExpanded = false
         previewLoaded = false
@@ -1878,19 +1923,28 @@ struct RootView: View {
         if !isPhone, let client = store.client {
             guard selected == "files", previewFile?.id != document.id else { return }
             busy = true
+            let switching = librarySession != nil && previewLoaded
+            previewSwitching = switching
+            if switching, let web = librarySession?.web, let cover = web.snapshotView(afterScreenUpdates: false) {
+                previewCover?.removeFromSuperview()
+                cover.frame = web.bounds
+                web.addSubview(cover)
+                previewCover = cover
+            }
             Task {
-                defer { busy = false }
+                defer { busy = false; previewSwitching = false }
                 do {
                     try await flushLibraryPreview()
                     let viewer = librarySession ?? WebSession(client: client, directory: store.directory,
                         preferences: StandaloneDocumentReader.isolatedPreferences(from: store.preferences, library: true))
+                    // Switching keeps the current file on screen until the next one opens.
                     viewer.libraryPreviewId = document.id
-                    viewer.pdfReader = nil
+                    if !(switching && previewFile?.kind == "pdf" && document.kind == "pdf") { viewer.pdfReader = nil }
                     viewer.error = nil
                     librarySession = viewer
-                    previewLoaded = false
+                    if !switching { previewLoaded = false }
                     previewFile = document
-                } catch { store.error = error.localizedDescription }
+                } catch { store.error = error.localizedDescription; removePreviewCover() }
             }
             return
         }
@@ -2402,8 +2456,7 @@ private struct PdfViewMenu: View {
                     .disabled(!reader.canZoomOut)
                     .menuActionDismissBehavior(.disabled)
             }
-            if let library, !library.expanded {
-                Button(action: library.toggle) { Label("Open full screen", image: "Pdf-maximize-2") }
+            if library != nil {
             } else if UIDevice.current.userInterfaceIdiom != .phone, !reader.fullscreen {
                 Button { session.pdfCommand(.openFullscreen) } label: { Label("Open full screen", image: "Pdf-maximize-2") }
             }
@@ -2549,17 +2602,21 @@ private struct TabletPdfTools: View {
     var library: LibraryPdfActions? = nil
     var addTodo: (() -> Void)? = nil
     private var expanded: Bool { library?.expanded ?? reader.fullscreen }
-    // Stay compact until measured so the system doesn't overflow the whole group first.
-    @State private var controlsWidth: CGFloat = 36
+    // A full-screen Files preview leaves full screen with its back button.
+    private var exitButton: Bool { reader.supportsReaderTools && expanded && library == nil }
+    // Stay compact until first measured so the system doesn't overflow the whole group
+    // first; later, start at the last width, since the bar doesn't follow a group that grows.
+    @MainActor private static var lastControlsWidth: CGFloat = 36
+    @State private var controlsWidth: CGFloat = TabletPdfTools.lastControlsWidth
 
     var body: some View {
         HStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     controls.fixedSize(horizontal: true, vertical: false)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0; TabletPdfTools.lastControlsWidth = $0 }
                 }
-                    .frame(width: min(controlsWidth, max(0, maximumWidth - (reader.supportsReaderTools && expanded ? 44 : 0))))
+                    .frame(width: min(controlsWidth, max(0, maximumWidth - (exitButton ? 44 : 0))))
                     .scrollIndicators(.hidden)
                     .onChange(of: reader.drawingTool) { _, tool in
                         if !stableTools && (tool == "pen" || tool == "eraser" || tool == "text") {
@@ -2567,7 +2624,7 @@ private struct TabletPdfTools: View {
                         }
                     }
             }
-            if reader.supportsReaderTools && expanded {
+            if exitButton {
                 PdfModeButton(title: "Exit full screen", image: "Pdf-open-beside", active: false, enabled: true) {
                     if let library { library.toggle() }
                     else { session.pdfCommand(.openBeside) }
@@ -2628,8 +2685,17 @@ private struct TabletPdfTools: View {
 
     private var controls: some View {
         HStack(spacing: 4) {
-            PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library, addTodo: addTodo)
-                .frame(minWidth: 36, minHeight: 44)
+            // A Files preview opens full screen from the bar, like other files;
+            // the list beside it switches files.
+            if let library {
+                if !library.expanded {
+                    PdfModeButton(title: "Open full screen", image: "Pdf-maximize-2", active: false, enabled: true, action: library.toggle)
+                        .frame(minWidth: 36)
+                }
+            } else {
+                PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library, addTodo: addTodo)
+                    .frame(minWidth: 36, minHeight: 44)
+            }
             if reader.supportsReaderTools {
                 if reader.pageCount > 1 {
                     PdfPageButton(session: session, reader: reader)

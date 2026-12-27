@@ -105,6 +105,8 @@ struct FilesView: View {
     let modules: [NoteModule]
     @Binding var moduleFilter: String?
     let busy: Bool
+    /// A full-screen preview keeps only its back button and name in the bar.
+    var hidesCreate = false
     let open: (LibraryDocument) -> Void
     let addFiles: (String?) -> Void
     let create: (NewDocumentKind, String?) -> Void
@@ -163,7 +165,7 @@ struct FilesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .syncDidApply)) { _ in revision += 1 }
         .toolbar {
             // RootView's breadcrumb already offers module selection on both devices.
-            if !modules.isEmpty {
+            if !modules.isEmpty && !hidesCreate {
                 ToolbarItem(placement: .topBarTrailing) { createMenu.disabled(busy || saving) }
             }
         }

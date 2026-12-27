@@ -1,6 +1,8 @@
 import type { BrowseCardSort, BrowserCardState, CardFlag } from "@/lib/card-state";
 
-export const ROW_HEIGHT = 34;
+export let ROW_HEIGHT = 34;
+/** A touch host sets taller rows once, before any browser renders. */
+export function setCardRowHeight(height: number) { ROW_HEIGHT = height; }
 export const HEADER_HEIGHT = 33;
 export const CARD_PAGE_SIZE = 96;
 

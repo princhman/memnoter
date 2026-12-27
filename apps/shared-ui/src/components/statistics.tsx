@@ -13,7 +13,7 @@ import { modulesQuery, useModules } from "@/lib/modules";
 import { queryClient } from "@/lib/query-client";
 import {
   addShares, formatInterval, formatRate, formatTime, intervalSummary, parseDay, percent, PERIODS,
-  plural, reviewBins, type BinUnit, type ReviewBin, type Share, type Statistics as Data,
+  plural, reviewBins, type BinUnit, type PeriodId, type ReviewBin, type Share, type Statistics as Data,
 } from "@/lib/statistics";
 import { ActivityCalendar } from "./home-charts";
 import { useModuleSectionNavigation } from "./module-section-menu";
@@ -429,16 +429,37 @@ export async function prepareStatistics(scope?: string) {
   ]);
 }
 
+export type StatisticsSearch = { module?: string; period?: PeriodId; due?: 90 };
+
 export function Statistics() {
   const search = useSearch({ from: "/statistics" });
   const navigate = useNavigate();
   const navigateSection = useModuleSectionNavigation();
-  const update = (next: Partial<typeof search>) =>
+  const update = (next: Partial<StatisticsSearch>) =>
     void navigate({ to: "/statistics", search: { ...search, ...next }, state: true, replace: true, resetScroll: false });
   const [actions, setActions] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     setActions(document.getElementById("page-actions-slot"));
   }, []);
+  return <StatisticsView search={search} update={update} periodSlot={actions}
+    openNotes={moduleId => void navigateSection("notes", moduleId)}
+    startReviewing={moduleId => void navigateSection("review", moduleId)}
+    newModule={() => requestApp(NEW_MODULE_EVENT)} />;
+}
+
+/** The page itself, for a host without the router: the period picker goes in
+ * `periodSlot`, or beside `leading` above the page when there is no slot.
+ * `nativePeriod` leaves the picker to a native bar. */
+export function StatisticsView({ search, update, periodSlot, leading, nativePeriod, openNotes, startReviewing, newModule }: {
+  search: StatisticsSearch;
+  update: (next: Partial<StatisticsSearch>) => void;
+  periodSlot?: HTMLElement | null;
+  leading?: ReactNode;
+  nativePeriod?: boolean;
+  openNotes?: (moduleId?: string) => void;
+  startReviewing: (moduleId?: string) => void;
+  newModule?: () => void;
+}) {
   const { data: modules = [], isSuccess: modulesReady } = useModules();
   const moduleId = homeModule(modules, search.module) ?? null;
   const options = useQuery(optionsQuery);
@@ -465,13 +486,13 @@ export function Statistics() {
     const reviewed = data.days.length > 0;
     if (!cards && !reviewed) {
       body = <Empty line={moduleId ? "No cards in this module yet." : "No cards yet."} action={modules.length
-        ? <Button size="sm" onClick={() => void navigateSection("notes", moduleId ?? undefined)}>Open notes</Button>
-        : <Button size="sm" onClick={() => requestApp(NEW_MODULE_EVENT)}><Plus />New module</Button>} />;
+        ? openNotes && <Button size="sm" onClick={() => openNotes(moduleId ?? undefined)}>Open notes</Button>
+        : newModule && <Button size="sm" onClick={newModule}><Plus />New module</Button>} />;
     } else {
       body = <>
         {reviewed ? <Today data={data} /> : <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-muted-foreground">No reviews yet. Statistics fill in as you study.</p>
-          <Button size="sm" onClick={() => void navigateSection("review", moduleId ?? undefined)}>Start reviewing</Button>
+          <Button size="sm" onClick={() => startReviewing(moduleId ?? undefined)}>Start reviewing</Button>
         </div>}
         {reviewed && <Calendar data={data} moduleId={moduleId ?? undefined} names={names} onSelect={module => update({ module })} />}
         {scheduled && <FutureDue data={data} range={range} onRange={due => update({ due: due === 90 ? 90 : undefined })} />}
@@ -493,7 +514,8 @@ export function Statistics() {
 
   return <div className="statistics @container mx-auto max-w-3xl space-y-10 px-3 pb-16">
     <h1 className="sr-only">Statistics</h1>
-    {actions && data && data.days.length > 0 && createPortal(
+    {(() => {
+      const picker = !nativePeriod && data && data.days.length > 0 && 
       <DropdownMenu>
         <DropdownMenuTrigger render={<Button size="sm" variant="ghost" aria-label={`Statistics period: ${PERIODS[period].name}`} />}>
           {PERIODS[period].name}<ChevronDown />
@@ -504,7 +526,10 @@ export function Statistics() {
             {PERIODS.map(item => <DropdownMenuRadioItem key={item.id} value={item.id} closeOnClick>{item.name}</DropdownMenuRadioItem>)}
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
-      </DropdownMenu>, actions)}
+      </DropdownMenu>;
+      if (periodSlot) return picker && createPortal(picker, periodSlot);
+      return (leading || picker) && <div className="flex items-center justify-between gap-2">{leading}{picker}</div>;
+    })()}
     {body}
   </div>;
 }
