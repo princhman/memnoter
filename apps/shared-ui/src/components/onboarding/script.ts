@@ -57,7 +57,7 @@ const outline = [
     { id: "slides", title: "Slides", needs: ["module"],
       subtitle: "Open a PowerPoint presentation and use the arrows to go through the slides. Markdown and LaTeX files live here too." },
     { id: "questions", title: "Questions", needs: ["module"],
-      subtitle: "When you crop a question from a past paper, it shows up here for practice." },
+      subtitle: "Got a past paper? Drag around a question to crop it, and it’s saved under Questions for practice." },
     { id: "lectures", title: "Lecture recording", needs: ["headings"], desktopOnly: true,
       subtitle: "With lecture recording turned on, you can start a recording right from your note." },
   ] },
@@ -71,7 +71,7 @@ const outline = [
   ] },
   { id: "ask", title: "Ask", icon: MessageSquare, steps: [
     { id: "agent", title: "Agent chat", needs: ["headings"], desktopOnly: true,
-      subtitle: "Chat is optional: turn it on in Labs, then ask Claude or Codex about what you’re studying." },
+      subtitle: "Chat is optional: turn it on in Labs. Then ask Claude or Codex about your notes, like asking it to quiz you." },
   ] },
   { id: "data", title: "Your data", icon: HardDrive, steps: [
     { id: "device", title: "On this device", needs: ["headings"],

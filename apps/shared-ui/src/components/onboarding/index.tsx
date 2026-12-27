@@ -5,6 +5,7 @@ import { useRouter } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { surfaceClass } from "@/components/ui/surface";
 import { useActiveEditor } from "@/lib/active-editor-context";
+import { useBankGate } from "@/lib/question-bank";
 import { appStore, setSidebarOpen } from "@/lib/store";
 import { cleanUpOnboardingModule, isOnboardingModule, ONBOARDING_SEEN, prepareOnboardingCleanup, REPLAY_ONBOARDING } from "@/lib/onboarding";
 import { flushAll } from "@/lib/write-lifecycle";
@@ -46,6 +47,9 @@ export function Onboarding() {
 function Tour({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const { activeEditor } = useActiveEditor();
+  const bankEnabled = useBankGate();
+  const bankGate = useRef(bankEnabled);
+  bankGate.current = bankEnabled;
   const readyEditor = useRef(activeEditor);
   readyEditor.current = activeEditor;
   const [phase, setPhase] = useState<Phase>("intro");
@@ -196,6 +200,7 @@ function Tour({ onClose }: { onClose: () => void }) {
         session: session.current,
         returnHref: returnView.current.href,
         sidebarOpen: returnView.current.sidebar,
+        bankEnabled: () => bankGate.current,
         reduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
         editor: () => {
           const active = readyEditor.current;
@@ -208,7 +213,7 @@ function Tour({ onClose }: { onClose: () => void }) {
             ? router.navigate({ to: "/$moduleId", params: { moduleId: module! }, replace: true })
           : where === "files"
             ? router.navigate({ to: "/files", search: { module }, replace: true })
-            : router.navigate({ to: "/review", search: { module }, replace: true })),
+            : router.navigate({ to: where === "questions" ? "/questions" : "/review", search: { module }, replace: true })),
       });
       if (!signal.aborted) setPhase("closing");
     })().catch(reason => {

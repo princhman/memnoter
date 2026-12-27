@@ -5,18 +5,33 @@ import { fromBase64 } from "@/lib/base64";
 
 export const pdfName = "Cell biology handout.pdf";
 export const pdfQuote = "The cell membrane controls what enters and leaves.";
+export const pastPaperName = "Cell biology past paper.pdf";
+export const pastPaperQuestion = "1. What is the role of the nucleus?";
 export const wordName = "Microscope lab notes.docx";
 export const presentationName = "Inside a cell.pptx";
 
 export function handout() {
-  // ASCII keeps the PDF's stream lengths and cross-reference offsets in bytes.
-  const stream = [
+  return singlePagePdf([
     "BT /F1 26 Tf 48 530 Td (Cell biology handout) Tj",
     "/F1 14 Tf 0 -42 Td",
     `(${pdfQuote}) Tj`,
     "0 -26 Td (The nucleus stores most of the cell's DNA.) Tj",
     "0 -26 Td (Mitochondria release energy from nutrients.) Tj ET",
-  ].join("\n");
+  ]);
+}
+
+export function pastPaper() {
+  return singlePagePdf([
+    "BT /F1 24 Tf 48 530 Td (Cell biology past paper) Tj",
+    "/F1 16 Tf 0 -62 Td",
+    `(${pastPaperQuestion}) Tj`,
+    "0 -90 Td (2. What do mitochondria do?) Tj ET",
+  ]);
+}
+
+function singlePagePdf(lines: string[]) {
+  // ASCII keeps the PDF's stream lengths and cross-reference offsets in bytes.
+  const stream = lines.join("\n");
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",

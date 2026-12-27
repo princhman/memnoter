@@ -6,13 +6,17 @@ import { flushCardSyncs } from "@/lib/card-sync";
 import { addDocumentBytes, listDocuments } from "@/lib/documents";
 import { outline } from "@/lib/outline";
 import { pdfQuoteStore } from "@/lib/pending-pdf-quote";
+import { bankKey, bankQuery, questionSource, type Bank } from "@/lib/question-bank";
 import { queryClient } from "@/lib/query-client";
 import { sectionFocusKey } from "@/lib/section-focus";
 import { requestStudyMore } from "@/lib/study-more";
 import { documentsKey } from "@/lib/use-documents";
-import { cellSlides, handout, labNotes, pdfName, pdfQuote, presentationName, wordName } from "./demo-files";
+import { cellSlides, handout, labNotes, pastPaper, pastPaperName, pastPaperQuestion, pdfName, pdfQuote, presentationName, wordName } from "./demo-files";
 import { beginOnboardingModule, isOnboardingModule, restoreTourAgent } from "@/lib/onboarding";
-import { agentSettings, setAgentPanel, setAgentSettings } from "@/lib/agent/settings";
+import { beginTourChat, chat, restore, shownAgent } from "@/lib/agent/chat";
+import { checkSetup } from "@/lib/agent/setup";
+import { checkAccount } from "@/lib/agent/sign-in";
+import { agentSettings, setAgentSettings } from "@/lib/agent/settings";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { IS_MAC } from "@/lib/platform";
 import { replayFor, steps, type StepId } from "./script";
@@ -133,7 +137,8 @@ type Walkthrough = {
   sidebarOpen: boolean;
   reduced: boolean;
   editor: () => { editor: Editor; id: string } | undefined;
-  navigate: (where: "note" | "review" | "settings" | "files", id?: string) => Promise<void>;
+  bankEnabled: () => boolean;
+  navigate: (where: "note" | "review" | "settings" | "files" | "questions", id?: string) => Promise<void>;
 };
 
 // `snapshots` holds the note as it was before each step, so going back undoes later steps.
@@ -144,12 +149,13 @@ const inNote = new Set<StepId>(["headings", "contents", "focus", "format", "inse
 
 export async function runWalkthrough({
   wait: play, signal, step, startAt, session, cursor, subtitle, returnHref, sidebarOpen,
-  reduced: prefersReduced, editor, navigate,
+  reduced: prefersReduced, editor, bankEnabled, navigate,
 }: Walkthrough) {
   let reduced = prefersReduced;
   let replaying = false;
   let spent = 0;
   let reviewStarted = false;
+  let endAgentDemo: (() => void) | undefined;
   const wait: typeof play = async (duration, draw) => {
     signal.throwIfAborted();
     if (replaying) return;
@@ -204,8 +210,9 @@ export async function runWalkthrough({
   }
 
 
-  async function until<T>(read: () => T | undefined | false, missing: string, finishAction = false): Promise<T> {
-    for (let tries = 0; tries < 250; tries++) {
+  async function until<T>(read: () => T | undefined | false, missing: string, finishAction = false, timeout = 10_000): Promise<T> {
+    const deadline = performance.now() + timeout;
+    do {
       if (!finishAction) signal.throwIfAborted();
       const result = read();
       if (result) {
@@ -213,7 +220,7 @@ export async function runWalkthrough({
         return result;
       }
       await new Promise(resolve => setTimeout(resolve, 40));
-    }
+    } while (performance.now() < deadline);
     throw new Error(`Could not open ${missing}.`);
   }
 
@@ -498,16 +505,18 @@ export async function runWalkthrough({
     const module = moduleId();
     await goTo("files");
     const files = await listDocuments({ moduleId: module });
-    if (!files.some(file => file.name === name)) {
+    let file = files.find(file => file.name === name);
+    if (!file) {
       const bytes = await makeBytes();
       signal.throwIfAborted();
       // Await the write so a jump or exit cannot delete its module mid-import.
-      await addDocumentBytes({ moduleId: module, name, bytes: Array.from(bytes) });
+      file = await addDocumentBytes({ moduleId: module, name, bytes: Array.from(bytes) });
       await queryClient.invalidateQueries({ queryKey: documentsKey });
       signal.throwIfAborted();
     }
     const row = await until(() => visible(`[data-files-view] button [title="${name}"]`)?.closest("button") ?? undefined, name);
     await activate(row);
+    return file;
   }
 
   async function selectPdfText(text: HTMLElement) {
@@ -515,19 +524,42 @@ export async function runWalkthrough({
     const y = rect.top + rect.height / 2;
     const start = { x: rect.left + 0.25, y };
     const end = { x: rect.right - 0.25, y };
-    const pointer = (type: string, at: Point, buttons: number) => text.dispatchEvent(new PointerEvent(type, {
+    await dragPointer(text, start, end, true);
+  }
+
+  async function dragPointer(target: HTMLElement, start: Point, end: Point, beam = false) {
+    const pointer = (type: string, at: Point, buttons: number) => target.dispatchEvent(new PointerEvent(type, {
       bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 1, isPrimary: true,
       clientX: at.x, clientY: at.y, buttons, button: type === "pointermove" ? -1 : 0,
     }));
-    await move(start, true);
+    // A crop uses the PDF’s client coordinates, independent of note scrolling.
+    if (beam) await move(start, true);
+    else await move(start, false, 0.5, () => {});
     await wait(250);
     pointer("pointerdown", start, 1);
+    if (!beam) cursor.dataset.pressed = "";
     try {
-      await move(end, true, 0.5, at => pointer("pointermove", at, 1));
+      await move(end, beam, 0.5, at => pointer("pointermove", at, 1));
       pointer("pointerup", end, 0);
     } finally {
+      delete cursor.dataset.pressed;
       if (signal.aborted) pointer("pointercancel", end, 0);
     }
+  }
+
+  async function cropPastPaperQuestion(reader: string) {
+    const cropTool = await until(() => visible<HTMLButtonElement>(`${reader} button[aria-label="Crop question"]:not(:disabled)`)
+      ?? visible<HTMLButtonElement>(`${reader} button[aria-label="Crop question"][aria-pressed="true"]`), "Crop question");
+    if (cropTool.getAttribute("aria-pressed") !== "true") await activate(cropTool);
+    await until(() => visible(`${reader} [role="status"] span`, "Drag around the question or part"), "the crop instructions");
+    const page = `${reader} [data-pdf-page="1"]`;
+    const selection = await until(() => visible(`${page} [aria-label="Drag a region on this PDF page"]`), "the PDF crop area");
+    const question = await until(() => visible(`${page} .textLayer span`, pastPaperQuestion), "the first past paper question");
+    question.scrollIntoView({ block: "center", inline: "center" });
+    const rect = question.getBoundingClientRect();
+    const padding = rect.height * 0.7;
+    await dragPointer(selection, { x: rect.left - padding, y: rect.top - padding },
+      { x: rect.right + padding, y: rect.bottom + padding });
   }
 
   function closeTourDialog(title: string) {
@@ -730,18 +762,17 @@ export async function runWalkthrough({
       await newLine();
       await heading("Microscopy");
       const formula = "M = M_o M_e = 400";
-      await type(`Total magnification: ${formula}`, insert);
-      const note = activeNote();
-      const to = note.state.selection.to;
-      const from = to - formula.length;
-      const start = note.view.coordsAtPos(from);
-      await move({ x: start.left, y: (start.top + start.bottom) / 2 }, true);
-      note.commands.setTextSelection({ from, to });
-      await caret();
+      await type("Total magnification: ", insert);
+      // Shortcut first: it opens an empty equation, then the formula goes in.
       await press(action("math.inline").keys, () => {
-        if (!activeNote().commands.toggleInlineMath()) throw new Error("Could not render the inline equation.");
+        if (!activeNote().commands.toggleInlineMath()) throw new Error("Could not start the inline equation.");
       });
-      activeNote().commands.focus("end");
+      await type(formula, insert);
+      await wait(600);
+      // Step out of the equation so it renders.
+      const note = activeNote();
+      note.commands.setTextSelection(note.state.selection.$head.after());
+      await caret();
     },
     occlusion: async () => {
       // Masks go on the diagram pasted in the Images step.
@@ -904,8 +935,38 @@ export async function runWalkthrough({
       }
     },
     questions: async () => {
+      const module = moduleId();
+      if (!bankEnabled()) {
+        // The sidebar hides its Questions link when the bank is unavailable.
+        await navigate("questions");
+        await until(() => visible("p", "Questions are not available."), "the Questions page");
+        return;
+      }
+      const file = await openFile(pastPaperName, pastPaper);
+      const key = bankKey(module);
+      const fromPaper = (bank: Bank | null | undefined) =>
+        Object.entries(bank?.questions ?? {}).find(([, question]) =>
+          !question.deleted && questionSource(bank?.revisions[question.revisionId]) === file.id)?.[0];
+      let questionId = fromPaper(await queryClient.fetchQuery(bankQuery(module, true)));
+      if (!questionId) {
+        const reader = "[data-files-view] .pdf-viewer";
+        const cropDialog = `${reader} .question-crop-bar`;
+        if (!visible(cropDialog)) await cropPastPaperQuestion(reader);
+        const save = await until(() => visible(`${cropDialog} button[aria-label="Question 1"]:not(:disabled)`), "save Question 1", true);
+        await activate(save);
+        // A jump must wait for an admitted save before checking for duplicates.
+        questionId = await until(() => fromPaper(queryClient.getQueryData<Bank>(key)), "the saved question", true);
+      }
       await activate(await sidebar("Questions"));
-      await until(() => visible(".questions-all"), "the Questions page");
+      const link = await until(() => [...document.querySelectorAll<HTMLAnchorElement>(".questions-module h2 a")]
+        .find(link => new URL(link.href).searchParams.get("module") === module), "the module’s Questions link");
+      await activate(link);
+      const image = await until(() => {
+        const crop = visible<HTMLImageElement>(`[data-question-id="${CSS.escape(questionId)}"] img`);
+        return crop?.naturalWidth ? crop : undefined;
+      }, "the saved crop");
+      image.scrollIntoView({ block: "center" });
+      await move(image);
     },
     lectures: async () => {
       await openNote();
@@ -982,11 +1043,56 @@ export async function runWalkthrough({
       await openNote();
       // Restored by the next step, and by cleanup after a reload.
       if (!agentSettings.state.enabled) setAgentSettings({ enabled: true });
-      setAgentPanel({ open: false });
-      const toggle = await until(() => buttonNamed("Show chat") ?? buttonNamed("Show side panel"), "the chat button");
-      await activate(toggle, () => setAgentPanel({ open: true }));
-      const panel = await until(() => visible('[aria-label="Agent chat"]'), "the agent chat");
-      await move(panel);
+      const prompt = "Quiz me on the organelles in this lecture";
+      const panelSelector = 'aside[aria-label="Agent chat"]';
+      const visiblePanel = () => visible(panelSelector);
+      if (!visiblePanel()) {
+        const control = await until(() => visible('[data-side-tabs] [role="tab"]', "Chat") ??
+          buttonNamed("Show chat") ?? buttonNamed("Show side panel"), "the chat button");
+        await activate(control);
+        const tab = visible('[data-side-tabs] [role="tab"]', "Chat");
+        if (!visiblePanel() && tab) await activate(tab);
+      }
+      const panel = await until(visiblePanel, "the agent chat");
+      await restore();
+      signal.throwIfAborted();
+      const demo = beginTourChat(moduleId(), prompt);
+      if (!demo) {
+        await move(panel);
+        return;
+      }
+      endAgentDemo = demo.close;
+      const agent = shownAgent();
+      const account = checkSetup(agent).then(probe => probe?.state === "ready" && !signal.aborted ? checkAccount(agent) : undefined);
+      const composer = await until(() => visible(`${panelSelector} [role="textbox"][aria-label="Message"]`), "the chat composer");
+      await move(composer, true);
+      await click(() => composer.focus());
+      await type(prompt, part => {
+        if (!composer.contains(document.activeElement) || !document.execCommand("insertText", false, part)) {
+          throw new Error("Could not type into the chat composer.");
+        }
+      });
+      const connected = await account;
+      signal.throwIfAborted();
+      if (connected !== "signed-in") {
+        await wait(1200);
+        await settings(document.querySelector("#settings-nav-labs") ? "labs" : "agents");
+        await show(`#${settingsCopy.agentAccount.id}`, "the agent account control");
+        return;
+      }
+      const send = await until(() => visible(`${panelSelector} button[aria-label="Send"]:not(:disabled)`), "Send");
+      await activate(send, () => {
+        if (location.pathname === `/${moduleId()}` && composer.textContent === prompt &&
+          shownAgent() === agent && chat.state.status === "idle") demo.submit(() => send.click());
+      });
+      const reply = await until(() => visible(`${panelSelector} .agent-reply`) ?? (chat.state.status === "idle"),
+        "the agent’s reply", false, 25_000).catch(error => {
+        signal.throwIfAborted();
+        if (!(error instanceof Error)) throw error;
+        return undefined;
+      });
+      if (reply instanceof HTMLElement) await move(reply);
+      else await move(panel);
     },
     device: async () => {
       await openNote();
@@ -1050,6 +1156,8 @@ export async function runWalkthrough({
     closeTourDialog("Restore backup?");
     const focused = editor();
     if (focused && typeof sectionFocusKey.getState(focused.editor.state) === "number") focused.editor.commands.showDocument();
+    endAgentDemo?.();
+    endAgentDemo = undefined;
     restoreTourAgent();
   }
 
@@ -1082,27 +1190,34 @@ export async function runWalkthrough({
   if (steps.slice(startAt).some(step => session.done.has(step.id))) {
     for (const step of steps.slice(startAt)) session.done.delete(step.id);
   }
-  for (const [index, { id, subtitle: line }] of steps.entries()) {
-    replaying = index < startAt;
-    if (replaying && (!replayed.has(id) || session.done.has(id))) continue;
-    reduced = prefersReduced || replaying;
-    if (!replaying) {
-      step(index);
-      place(point);
-      cursor.dataset.visible = "";
+  try {
+    for (const [index, { id, subtitle: line }] of steps.entries()) {
+      replaying = index < startAt;
+      if (replaying && (!replayed.has(id) || session.done.has(id))) continue;
+      reduced = prefersReduced || replaying;
+      if (!replaying) {
+        step(index);
+        place(point);
+        cursor.dataset.visible = "";
+      }
+      await tidy();
+      if (inNote.has(id)) {
+        const current = editor();
+        if (!current || current.id !== session.module || !current.editor.view.dom.getClientRects().length) await openNote();
+      }
+      if (!replaying) say(line);
+      spent = 0;
+      const before = editor();
+      if (before && before.id === session.module) session.snapshots.set(id, before.editor.getJSON());
+      await actions[id]();
+      session.done.add(id);
+      // Leave time to read the line, or to hear it once it has a recording.
+      await wait(Math.max(1600, 1400 + line.split(" ").length * 340 - spent));
     }
-    await tidy();
-    if (inNote.has(id)) {
-      const current = editor();
-      if (!current || current.id !== session.module || !current.editor.view.dom.getClientRects().length) await openNote();
+  } finally {
+    if (endAgentDemo) {
+      endAgentDemo();
+      restoreTourAgent();
     }
-    if (!replaying) say(line);
-    spent = 0;
-    const before = editor();
-    if (before && before.id === session.module) session.snapshots.set(id, before.editor.getJSON());
-    await actions[id]();
-    session.done.add(id);
-    // Leave time to read the line, or to hear it once it has a recording.
-    await wait(Math.max(1600, 1400 + line.split(" ").length * 340 - spent));
   }
 }
