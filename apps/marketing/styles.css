@@ -170,9 +170,8 @@ code { padding: 1px 6px; border-radius: 6px; background: #f0eef4; color: var(--i
 
 /* Homepage */
 @font-face {
-  font-family: 'Instrument Serif';
-  font-style: italic;
-  src: url('assets/instrument-serif.woff2') format('woff2');
+  font-family: Modak;
+  src: url('assets/modak.woff2') format('woff2');
   font-display: swap;
 }
 .landing {
@@ -250,8 +249,8 @@ main.home { width: 100%; flex: 1; }
   letter-spacing: -.075em;
 }
 .home em {
-  font: italic 1.14em/.94 'Instrument Serif', Georgia, serif;
-  letter-spacing: -.035em;
+  font: .94em/1 Modak, Inter, sans-serif;
+  letter-spacing: normal;
   color: var(--lavender);
 }
 .hero > p {
@@ -454,7 +453,7 @@ main.home { width: 100%; flex: 1; }
   counter-increment: step;
   content: counter(step, decimal-leading-zero);
   grid-row: span 2;
-  font: italic 1.7rem/1 'Instrument Serif', Georgia, serif;
+  font: 1.4rem/1.3 Modak, Inter, sans-serif;
 }
 .walkthrough span { font-size: 1.4rem; letter-spacing: -.04em; }
 .walkthrough small { margin-top: 4px; font-size: .95rem; line-height: 1.5; }
