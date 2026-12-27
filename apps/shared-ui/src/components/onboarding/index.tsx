@@ -300,7 +300,7 @@ function Tour({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [phase, finish, jumpTo, step, togglePause]);
 
-  return createPortal(<div className="tour-overlay" ref={overlay} role="dialog" aria-label="Memnoter onboarding tour" tabIndex={-1} data-phase={phase}
+  return createPortal(<div className="tour-overlay" ref={overlay} role={phase === "tour" || phase === "end" ? "region" : "dialog"} aria-label="Memnoter onboarding tour" tabIndex={-1} data-phase={phase}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
     onKeyDown={event => event.stopPropagation()}>
     {phase === "intro" && <OnboardingIntro onDone={startTour} />}

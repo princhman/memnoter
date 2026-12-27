@@ -232,14 +232,28 @@ export async function runWalkthrough({
   }
   // WebKit can keep drawing the caret at its old place after a programmatic
   // insert. Reapplying the unchanged selection makes it repaint (see Tiptap.tsx).
+  // The position comes from the editor, never from the DOM: right after a new
+  // line the DOM selection can lag, and reapplying it would move the editor's.
   function redrawCaret() {
-    const editable = document.activeElement;
-    if (!(editable instanceof HTMLElement) || !editable.isContentEditable) return;
+    const current = editor();
+    const view = current?.editor.view;
+    if (!view || document.activeElement !== view.dom || !view.state.selection.empty) return;
     const selection = document.getSelection();
-    if (!selection?.isCollapsed || selection.rangeCount !== 1) return;
-    const range = selection.getRangeAt(0).cloneRange();
+    if (!selection) return;
+    const { node, offset } = view.domAtPos(view.state.selection.head);
+    const range = document.createRange();
+    range.setStart(node, offset);
+    range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
+  }
+  // Types through the editor's input handling, so Markdown shortcuts like "## " apply.
+  function textInput(text: string) {
+    const { view } = activeNote();
+    if (!view.hasFocus()) view.focus();
+    const { from, to } = view.state.selection;
+    const insertText = () => view.state.tr.insertText(text, from, to).scrollIntoView();
+    if (!view.someProp("handleTextInput", handle => handle(view, from, to, text, insertText))) view.dispatch(insertText());
   }
   // Keycaps beside the cursor teach the shortcut the tour is pressing.
   const keycast = cursor.parentElement!.querySelector<HTMLElement>(".tour-keys") ?? (() => {
@@ -367,7 +381,9 @@ export async function runWalkthrough({
     await wait(1400);
   }
   async function heading(title: string, level: 1 | 2 | 3 = 2) {
-    activeNote().commands.setHeading({ level });
+    // Typed the Markdown way, which teaches the shortcut.
+    await type(`${"#".repeat(level)} `, textInput);
+    if (!activeNote().isActive("heading", { level })) activeNote().commands.setHeading({ level });
     await type(title, insert);
     activeNote().commands.enter();
     await caret();
@@ -819,8 +835,17 @@ export async function runWalkthrough({
       await typeIn(input, "cell");
     },
     shortcuts: async () => {
-      await activate(await button("Help"));
-      await activate(await until(() => visible('[role="menuitem"][aria-keyshortcuts="?"]'), "Keyboard shortcuts"));
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      const help = await button("Help");
+      await move(help);
+      const question = new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true });
+      tourKeys.add(question);
+      await press("?", () => document.body.dispatchEvent(question));
+      await wait(300);
+      if (!visible(`${nameDialog} [data-slot="dialog-title"]`, "Keyboard shortcuts")) {
+        await activate(help);
+        await activate(await until(() => visible('[role="menuitem"][aria-keyshortcuts="?"]'), "Keyboard shortcuts"));
+      }
       const list = await until(() => visible(`${nameDialog} [data-slot="dialog-title"]`, "Keyboard shortcuts"), "the shortcut list");
       await move(list);
       await wait(1500);
