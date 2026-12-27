@@ -5,7 +5,9 @@ import { SetupControls, useProbe } from "@/components/agent/setup";
 import { setup } from "@/lib/agent/setup";
 import { agentSettings, AGENT_NAMES, setAgentSettings, type AgentId, type ApprovalLevel } from "@/lib/agent/settings";
 import { checkAccount, signIn, startSignIn, type Account } from "@/lib/agent/sign-in";
-import { SettingSwitch, settingRowClass } from "./setting-switch";
+import { MessageSquare } from "lucide-react";
+import { LabFeature } from "./lab-feature";
+import { settingRowClass } from "./setting-switch";
 import { settingsCopy, type SettingCopy } from "./settings-copy";
 import { StudyChoice } from "./study-option-fields";
 
@@ -55,12 +57,12 @@ function AccountRow({ agent }: { agent: AgentId }) {
 
 export function AgentsSection({ visible, shown }: { visible: (setting: SettingCopy) => boolean; shown: boolean }) {
   const { enabled, agent, approval } = useSelector(agentSettings, state => state);
-  return <div className="flex flex-col gap-4">
-    {visible(settingsCopy.agentChat) && <SettingSwitch setting={settingsCopy.agentChat} checked={enabled} onCheckedChange={enabled => setAgentSettings({ enabled })} />}
+  if (![settingsCopy.agentChat, settingsCopy.agentDefault, settingsCopy.agentAccount, settingsCopy.agentApproval].some(visible)) return null;
+  return <LabFeature icon={MessageSquare} setting={settingsCopy.agentChat} checked={enabled} onCheckedChange={enabled => setAgentSettings({ enabled })}>
     {enabled && visible(settingsCopy.agentDefault) && <ChoiceRow setting={settingsCopy.agentDefault} value={agent}
       choices={Object.entries(AGENT_NAMES)} onChange={agent => setAgentSettings({ agent: agent as AgentId })} />}
     {enabled && shown && visible(settingsCopy.agentAccount) && <AccountRow agent={agent} />}
     {enabled && visible(settingsCopy.agentApproval) && <ChoiceRow setting={settingsCopy.agentApproval} value={approval}
       choices={APPROVALS} onChange={approval => setAgentSettings({ approval: approval as ApprovalLevel })} />}
-  </div>;
+  </LabFeature>;
 }

@@ -147,9 +147,9 @@ fn has_recording(conn: &Connection, id: &str) -> CommandResult<bool> {
     .map_err(db_err)
 }
 
-/// Two lectures started in the same minute stay tellable apart in Files.
-pub fn free_recording_name(data_dir: &Path, db: &Db, base: String) -> CommandResult<String> {
-    let taken: std::collections::HashSet<String> = crate::list_documents(data_dir, db, None)?
+/// Keeps recordings tellable apart in Files, or within one module's Files.
+pub fn free_recording_name(data_dir: &Path, db: &Db, base: String, module_id: Option<String>) -> CommandResult<String> {
+    let taken: std::collections::HashSet<String> = crate::list_documents(data_dir, db, module_id)?
         .into_iter()
         .map(|document| document.name)
         .collect();

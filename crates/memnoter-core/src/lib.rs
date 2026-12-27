@@ -12,6 +12,7 @@ mod card_moves;
 mod card_state;
 mod cards;
 mod file_folders;
+pub use file_folders::file_in_folder;
 pub mod markdown_backup;
 mod todos;
 pub mod sidebar;
