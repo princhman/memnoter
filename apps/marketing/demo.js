@@ -27,6 +27,7 @@ window.addEventListener("message", (event) => {
   const show = () => {
     fallback.hidden = true;
     frame.dataset.ready = "";
+    desk.dataset.demo = event.data.phase;
     title.textContent = copy;
   };
   // Don't take the no-JavaScript disclosure away while someone is using it.

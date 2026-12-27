@@ -47,6 +47,7 @@
       <a class="brand" href="/" aria-label="Memnoter home"><img src="assets/icon.png" width="28" height="28" alt=""><span>memnoter</span></a>
       <nav class="home-nav" aria-label="Main">
         <a href="#try">Try it</a>
+        <a href="#questions">Worksheets</a>
         <a href="#features">Features</a>
         <a href="/changelog">Changelog</a>
       </nav>
@@ -73,8 +74,15 @@
       </div>
     </section>
 
-    <section class="desk" id="try" aria-labelledby="demo-title" data-demo>
-      <h2 id="demo-title">Finish the note.</h2>
+    <section class="desk" id="try" aria-labelledby="demo-title" data-demo="writing">
+      <div class="demo-heading">
+        <h2 id="demo-title">Finish the note.</h2>
+        <ol class="progress" aria-hidden="true">
+          <li>Write</li>
+          <li>Recall</li>
+          <li>Review</li>
+        </ol>
+      </div>
       <div class="study-window">
         <div class="study-body" data-static>
           <div class="study-split">
@@ -97,84 +105,118 @@
       </div>
     </section>
 
-    <section class="spread worksheet-spread" id="questions" aria-labelledby="worksheet-title">
-      <div class="worksheet-source">
-        <div class="spread-copy">
-          <h2 id="worksheet-title">Turn past papers into <em>practice.</em></h2>
-          <p>Crop questions from a PDF into your question bank, then pick the ones you want to answer in a worksheet.</p>
-        </div>
-        <figure>
-          <figcaption>Crop from a PDF</figcaption>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="screenshots/pdf-dark.webp">
-            <img src="screenshots/pdf-light.webp" width="432" height="324" loading="lazy" decoding="async" alt="A discrete maths problem sheet open in Memnoter’s PDF viewer.">
-          </picture>
-        </figure>
-      </div>
-      <div class="worksheet-steps">
-        <figure>
-          <figcaption>Collect questions in the bank</figcaption>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="screenshots/bank-detail-dark.webp">
-            <img src="screenshots/bank-detail-light.webp" width="756" height="370" loading="lazy" decoding="async" alt="The question bank shows two cropped problems and a Resume button for a practice worksheet.">
-          </picture>
-        </figure>
-        <figure>
-          <figcaption>Type your answer, or write it by hand on iPad</figcaption>
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="screenshots/worksheet-detail-dark.webp">
-            <img src="screenshots/worksheet-detail-light.webp" width="760" height="248" loading="lazy" decoding="async" alt="The induction problem in a worksheet, with a typed answer below the question.">
-          </picture>
-          <picture class="worksheet-ink">
-            <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/worksheet-ink-dark.avif">
-            <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/worksheet-ink-dark.webp">
-            <source type="image/avif" srcset="screenshots/worksheet-ink-light.avif">
-            <img src="screenshots/worksheet-ink-light.webp" width="652" height="104" loading="lazy" decoding="async" alt="The handwritten base case for n = 1 shows 1 = 6/6 and a check mark.">
-          </picture>
-        </figure>
+    <section class="worksheet" id="questions" aria-labelledby="worksheet-title">
+      <div class="spread worksheet-spread">
+        <h2 id="worksheet-title">From past paper<br> to <em>practice.</em></h2>
+        <fieldset class="walkthrough">
+          <legend>Build a worksheet</legend>
+          <label>
+            <input type="radio" name="step" checked aria-controls="preview-0">
+            <span>Crop</span>
+            <small>Pick a question from a PDF.</small>
+          </label>
+          <div class="example" id="preview-0">
+            <div>
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="screenshots/pdf-dark.webp">
+                <img src="screenshots/pdf-light.webp" width="432" height="324" loading="lazy" decoding="async" alt="A discrete maths problem sheet open in Memnoter’s PDF viewer.">
+              </picture>
+            </div>
+          </div>
+          <label>
+            <input type="radio" name="step" aria-controls="preview-1">
+            <span>Collect</span>
+            <small>Save it in your question bank.</small>
+          </label>
+          <div class="example" id="preview-1">
+            <div>
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="screenshots/bank-detail-dark.webp">
+                <img src="screenshots/bank-detail-light.webp" width="756" height="370" loading="lazy" decoding="async" alt="The question bank shows two cropped problems and a Resume button for a practice worksheet.">
+              </picture>
+            </div>
+          </div>
+          <label>
+            <input type="radio" name="step" aria-controls="preview-2">
+            <span>Solve</span>
+            <small>Type your answer or write it on iPad.</small>
+          </label>
+          <div class="example" id="preview-2">
+            <div>
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="screenshots/worksheet-detail-dark.webp">
+                <img src="screenshots/worksheet-detail-light.webp" width="760" height="248" loading="lazy" decoding="async" alt="The induction problem in a worksheet, with a typed answer below the question.">
+              </picture>
+              <picture class="worksheet-ink">
+                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="screenshots/worksheet-ink-dark.avif">
+                <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="screenshots/worksheet-ink-dark.webp">
+                <source type="image/avif" srcset="screenshots/worksheet-ink-light.avif">
+                <img src="screenshots/worksheet-ink-light.webp" width="652" height="104" loading="lazy" decoding="async" alt="The handwritten base case for n = 1 shows 1 = 6/6 and a check mark.">
+              </picture>
+            </div>
+          </div>
+        </fieldset>
       </div>
     </section>
 
     <section class="spread features-spread" id="features" aria-labelledby="features-title">
-      <h2 id="features-title">Inside <em>Memnoter.</em></h2>
-      <ul class="feature-list" role="list">
-        <li>
-          <h3>Cloze deletions</h3>
-          <p>Hide key words in a sentence, or make reversible cards that ask both ways.</p>
-        </li>
-        <li>
-          <h3>Image occlusion</h3>
-          <p>Mask the labels on a diagram or slide. Each mask becomes its own card.</p>
-        </li>
-        <li>
-          <h3>FSRS scheduling</h3>
-          <p>The algorithm that powers Anki. Each card comes back just before you forget it.</p>
-        </li>
-        <li>
-          <h3>PDF annotation</h3>
-          <p>Highlight lecture slides and quote them in your notes, linked back to the page.</p>
-        </li>
-        <li>
-          <h3>LaTeX, tables and Mermaid</h3>
-          <p>Equations render as you type, next to tables and Mermaid diagrams.</p>
-        </li>
-        <li>
-          <h3>Apple Pencil</h3>
-          <p>The iPad app supports handwritten answers and sketches.</p>
-        </li>
-        <li>
-          <h3>Anki and Obsidian import</h3>
-          <p>Bring in your Anki decks (.apkg) and your Markdown notes from Obsidian.</p>
-        </li>
-        <li>
-          <h3>End-to-end encrypted sync</h3>
-          <p>Notes and review progress stay in step across your devices.</p>
-        </li>
-        <li>
-          <h3>Local-first</h3>
-          <p>Notes live on your device, with automatic backups. No account needed.</p>
-        </li>
-      </ul>
+      <div>
+        <h2 id="features-title">Inside <em>Memnoter.</em></h2>
+        <a class="compare-link" href="/compare">Compare study apps ↗</a>
+      </div>
+      <div class="feature-index">
+        <details open>
+          <summary>Flashcards and review</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>Cloze deletions</h3>
+              <p>Hide key words in a sentence, or make reversible cards that ask both ways.</p>
+            </li>
+            <li>
+              <h3>Image occlusion</h3>
+              <p>Mask the labels on a diagram or slide. Each mask becomes its own card.</p>
+            </li>
+            <li>
+              <h3>FSRS scheduling</h3>
+              <p>The algorithm that powers Anki. Each card comes back just before you forget it.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Writing and annotation</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>PDF annotation</h3>
+              <p>Highlight lecture slides and quote them in your notes, linked back to the page.</p>
+            </li>
+            <li>
+              <h3>LaTeX, tables and Mermaid</h3>
+              <p>Equations render as you type, next to tables and Mermaid diagrams.</p>
+            </li>
+            <li>
+              <h3>Apple Pencil</h3>
+              <p>The iPad app supports handwritten answers and sketches.</p>
+            </li>
+          </ul>
+        </details>
+        <details>
+          <summary>Import, storage and sync</summary>
+          <ul class="feature-list" role="list">
+            <li>
+              <h3>Anki and Obsidian import</h3>
+              <p>Bring in your Anki decks (.apkg) and your Markdown notes from Obsidian.</p>
+            </li>
+            <li>
+              <h3>End-to-end encrypted sync</h3>
+              <p>Notes and review progress stay in step across your devices.</p>
+            </li>
+            <li>
+              <h3>Local-first</h3>
+              <p>Notes live on your device, with automatic backups. No account needed.</p>
+            </li>
+          </ul>
+        </details>
+      </div>
     </section>
   </main>
 
