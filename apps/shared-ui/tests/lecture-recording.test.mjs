@@ -246,3 +246,92 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   assert.equal(await page.evaluate(() => state.cut.length), 1);
   await page.close();
 });
+
+test("a clip recorded from the slash menu lands at the caret, and in Files without a note", async () => {
+  const server = await createServer({ logLevel: "silent" });
+  await server.listen();
+  const browser = await webkit.launch();
+  const page = await browser.newPage({ viewport: { width: 1200, height: 700 }, userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)" });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
+    HTMLMediaElement.prototype.canPlayType = () => "";
+    // A tenth of a second at 16 kHz.
+    const silence = () => {
+      const wav = new DataView(new ArrayBuffer(3244));
+      const text = (at, value) => [...value].forEach((char, n) => wav.setUint8(at + n, char.charCodeAt(0)));
+      text(0, "RIFF"); text(8, "WAVEfmt "); text(36, "data");
+      for (const [at, value] of [[4, 3236], [16, 16], [20, 0x10001], [24, 16000], [28, 32000], [32, 0x100002], [40, 3200]]) wav.setUint32(at, value, true);
+      return wav.buffer;
+    };
+    const state = window.state = { clip: null, saved: [], done: [], decoded: [], updates: {} };
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command.startsWith("plugin:")) return 1;
+      if (command === "modules") return [{ id: "m1", name: "History", heading_numbering: false }];
+      if (command === "get_content") return { state: [], updates: state.updates[args.moduleId] ?? [], files: [] };
+      if (command === "add_update") {
+        const saved = state.updates[args.moduleId] ??= [];
+        saved.push({ id: saved.length + 1, bytes: args.bytes });
+        return saved.at(-1);
+      }
+      // Lecture recording is off, and clips do not need it.
+      if (command === "recording_status") return { enabled: false, model: "a", models: [], active: null, clip: state.clip, pending: [] };
+      if (command === "clip_start") { state.clip = { name: "Recording 27 Dec, 10:15", seconds: 3, silent: false, unwritten: false }; return null; }
+      if (command === "clip_stop") { state.clip = null; return new Uint8Array([1, 2, 3]).buffer; }
+      if (command === "clip_done") { state.done.push(args.keep); return null; }
+      if (command === "clip_wav") { state.decoded.push(args.fileId); return silence(); }
+      if (command === "save_file") { state.saved.push(args); return { id: `clip-${state.saved.length}`, path: "", file_type: args.mimeType }; }
+      return [];
+    } } });
+  });
+  const origin = `http://localhost:${server.httpServer.address().port}`;
+  await page.goto(`${origin}/m1`);
+  const editor = page.locator(".tiptap[contenteditable=true]");
+  await editor.click();
+  const record = async () => {
+    await page.keyboard.type("/record audio");
+    await page.getByRole("option", { name: "Record audio" }).waitFor();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Stop recording" }).waitFor();
+  };
+  const stop = async count => {
+    await page.getByRole("button", { name: "Stop recording" }).click();
+    await page.waitForFunction(count => state.done.length === count, count);
+  };
+  const clips = editor.getByRole("button", { name: /Recording 27 Dec, 10:15/ });
+
+  await page.keyboard.type("Before ");
+  await record();
+  await page.getByText("0:03", { exact: true }).waitFor();
+  assert.equal(await clips.count(), 0);
+  await stop(1);
+  await clips.waitFor();
+  // This webview has no AAC decoder, so the app decodes the clip.
+  await page.waitForFunction(() => state.decoded.includes("clip-1"));
+  // Writing carries on after the clip.
+  await page.keyboard.type(" after");
+  assert.match(await editor.locator("p").first().textContent(), /^Before .*Recording 27 Dec, 10:15.* after$/s);
+  assert.deepEqual(await page.evaluate(() => [state.done, state.saved.map(file => [file.moduleId, file.mimeType, file.bytes])]),
+    [[false], [["m1", "image/x-memnoter-audio+mp4", [1, 2, 3]]]]);
+
+  // A code block holds only text, so the clip goes below it.
+  await page.keyboard.press("Enter");
+  await record();
+  await editor.evaluate(node => node.editor.chain().focus().setCodeBlock().insertContent("code").run());
+  await stop(2);
+  await page.waitForFunction(() => document.querySelectorAll(".tiptap [data-card-audio]").length === 2);
+  assert.equal(await editor.locator("pre [data-card-audio]").count(), 0);
+  assert.match(await editor.locator("pre").textContent(), /code/);
+
+  // Away from any note there is nowhere to put it.
+  await editor.locator("p").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" ");
+  await record();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await editor.waitFor({ state: "detached" });
+  await stop(3);
+  assert.deepEqual(await page.evaluate(() => [state.done, state.saved.length]), [[false, false, true], 2]);
+
+  await browser.close();
+  await server.close();
+});

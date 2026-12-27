@@ -35,6 +35,8 @@ import { HeadingActionOverlay } from "@/components/heading-action-overlay";
 import { TextBubbleMenu } from "@/components/text-bubble-menu";
 import { LinkMenu } from "@/components/link-menu";
 import { useActiveEditor } from "@/lib/active-editor-context";
+import { startClip } from "@/lib/audio-clip";
+import { canRecordLectures } from "@/lib/lecture";
 import { usePersistedView } from "@/lib/view-persistence";
 import { useSearchIndexing } from "@/lib/search-index";
 import { FilesContext } from "@/components/saved-image";
@@ -82,6 +84,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   const insertOptions = useMemo<InsertCommandOptions>(() => ({
     insertImages,
     insertAudio: (editor, files, position) => { void insertImages(editor, files, position, undefined, true); },
+    recordAudio: canRecordLectures() ? () => { void startClip(moduleId); } : undefined,
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
     notesShortcuts: true,
     reviewSection: host.isNative ? undefined : (section, heading) => requestSectionReview(moduleId, section, heading),
@@ -127,18 +130,23 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   useCardSchedules(editor, moduleId, isSuccess, editFromCardDot);
   useCardReveal(editor, moduleId, isSuccess);
 
+  const latestInsert = useRef(insertImages);
+  useLayoutEffect(() => { latestInsert.current = insertImages; });
+  const insertAudio = useCallback((current: Editor, files: File[], position: number) =>
+    latestInsert.current(current, files, position, undefined, true), []);
+
   // pass editor into the context
   useEffect(() => {
     if (!editor) return;
 
-    setActiveEditor({ moduleId, editor, isReady: isSuccess, loadError, insertQuote, insertTextQuote });
+    setActiveEditor({ moduleId, editor, isReady: isSuccess, loadError, insertQuote, insertTextQuote, insertAudio });
 
     return () => {
       setActiveEditor((current) =>
         current?.editor === editor ? null : current,
       );
     };
-  }, [editor, moduleId, isSuccess, loadError, setActiveEditor, insertQuote, insertTextQuote]);
+  }, [editor, moduleId, isSuccess, loadError, setActiveEditor, insertQuote, insertTextQuote, insertAudio]);
 
   // Extension callbacks survive navigation. Capture only the comparison so
   // opening another note cannot link its editor back to the previous one.
