@@ -30,7 +30,9 @@ function Recrop({ pdf, crop, name, onCancel, onSave }: { pdf: PDFDocumentProxy; 
   const [rect, setRect] = useState<Rect>(crop.rect);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const start = useRef<[number, number] | null>(null);
+  // What a drag changes: the box's edges named here, all four to move it, or a new box from an empty spot.
+  const drag = useRef<{ edges: string; from: [number, number]; rect: Rect } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,6 +47,7 @@ function Recrop({ pdf, crop, name, onCancel, onSave }: { pdf: PDFDocumentProxy; 
       canvas.current = element;
       holder.current?.prepend(element);
       setReady(true);
+      requestAnimationFrame(() => box.current?.scrollIntoView({ block: "center" }));
     })().catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
     return () => { cancelled = true; canvas.current?.remove(); };
   }, [pdf, crop.pageIndex]);
@@ -53,6 +56,40 @@ function Recrop({ pdf, crop, name, onCancel, onSave }: { pdf: PDFDocumentProxy; 
     const box = holder.current!.getBoundingClientRect();
     return [Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)), Math.min(1, Math.max(0, (event.clientY - box.top) / box.height))];
   };
+  const begin = (edges: string) => (event: React.PointerEvent) => {
+    if (!ready || event.button !== 0) return;
+    event.stopPropagation();
+    holder.current!.setPointerCapture(event.pointerId);
+    drag.current = { edges, from: point(event), rect };
+  };
+  const move = (event: React.PointerEvent) => {
+    const current = drag.current;
+    if (!current) return;
+    const [x, y] = point(event), [fx, fy] = current.from, [l, t, w, h] = current.rect;
+    if (current.edges === "new") {
+      // A click alone keeps the box; only a real drag starts a new one.
+      if (Math.abs(x - fx) < 0.01 && Math.abs(y - fy) < 0.01) return;
+      setRect([Math.min(x, fx), Math.min(y, fy), Math.abs(x - fx), Math.abs(y - fy)]);
+      return;
+    }
+    const dx = x - fx, dy = y - fy;
+    if (current.edges === "move") {
+      setRect([Math.min(1 - w, Math.max(0, l + dx)), Math.min(1 - h, Math.max(0, t + dy)), w, h]);
+      return;
+    }
+    let left = l, top = t, right = l + w, bottom = t + h;
+    if (current.edges.includes("l")) left = Math.min(right - 0.01, Math.max(0, l + dx));
+    if (current.edges.includes("r")) right = Math.max(left + 0.01, Math.min(1, l + w + dx));
+    if (current.edges.includes("t")) top = Math.min(bottom - 0.005, Math.max(0, t + dy));
+    if (current.edges.includes("b")) bottom = Math.max(top + 0.005, Math.min(1, t + h + dy));
+    setRect([left, top, right - left, bottom - top]);
+  };
+  const handles: [string, string, string][] = [
+    ["tl", "-left-1.5 -top-1.5 cursor-nwse-resize", "size-3"], ["tr", "-right-1.5 -top-1.5 cursor-nesw-resize", "size-3"],
+    ["bl", "-left-1.5 -bottom-1.5 cursor-nesw-resize", "size-3"], ["br", "-right-1.5 -bottom-1.5 cursor-nwse-resize", "size-3"],
+    ["t", "left-1/2 -top-1.5 -translate-x-1/2 cursor-ns-resize", "h-3 w-6"], ["b", "left-1/2 -bottom-1.5 -translate-x-1/2 cursor-ns-resize", "h-3 w-6"],
+    ["l", "-left-1.5 top-1/2 -translate-y-1/2 cursor-ew-resize", "h-6 w-3"], ["r", "-right-1.5 top-1/2 -translate-y-1/2 cursor-ew-resize", "h-6 w-3"],
+  ];
   const save = async () => {
     if (!canvas.current) return;
     setSaving(true); setError("");
@@ -65,15 +102,16 @@ function Recrop({ pdf, crop, name, onCancel, onSave }: { pdf: PDFDocumentProxy; 
   };
   const big = rect[2] > 0.01 && rect[3] > 0.005;
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
-    <p className="text-sm text-muted-foreground">Drag a box around {name} on page {crop.pageIndex + 1}.</p>
+    <p className="text-sm text-muted-foreground">Drag the edges or corners to resize the crop of {name}, or drag inside it to move it.</p>
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div ref={holder} className="relative cursor-crosshair touch-none select-none"
-        onPointerDown={event => { if (!ready) return; event.currentTarget.setPointerCapture(event.pointerId); start.current = point(event); setRect([...start.current, 0, 0]); }}
-        onPointerMove={event => { if (!start.current) return; const [x, y] = point(event), [sx, sy] = start.current; setRect([Math.min(x, sx), Math.min(y, sy), Math.abs(x - sx), Math.abs(y - sy)]); }}
-        onPointerUp={() => { start.current = null; }}>
+        onPointerDown={begin("new")} onPointerMove={move} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
         {!ready && !error && <p role="status" className="text-muted-foreground">Loading page…</p>}
-        {ready && <div aria-hidden className="pointer-events-none absolute border-2 border-primary bg-primary/10"
-          style={{ left: `${rect[0] * 100}%`, top: `${rect[1] * 100}%`, width: `${rect[2] * 100}%`, height: `${rect[3] * 100}%` }} />}
+        {ready && <div ref={box} aria-hidden onPointerDown={begin("move")} className="absolute cursor-move border-2 border-primary bg-primary/10"
+          style={{ left: `${rect[0] * 100}%`, top: `${rect[1] * 100}%`, width: `${rect[2] * 100}%`, height: `${rect[3] * 100}%` }}>
+          {handles.map(([edges, place, size]) => <span key={edges} onPointerDown={begin(edges)}
+            className={`absolute ${place} ${size} rounded-sm border-2 border-primary bg-background`} />)}
+        </div>}
       </div>
     </div>
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
