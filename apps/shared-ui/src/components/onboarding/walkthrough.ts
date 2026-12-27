@@ -104,7 +104,6 @@ type Walkthrough = {
   session: TourSession;
   signal: AbortSignal;
   cursor: HTMLElement;
-  ripple: HTMLElement;
   subtitle: HTMLElement;
   returnHref: string;
   sidebarOpen: boolean;
@@ -119,7 +118,7 @@ export type TourSession = { module?: string; done: Set<StepId> };
 const inNote = new Set<StepId>(["headings", "insert", "card", "cloze", "group", "latex", "occlusion"]);
 
 export async function runWalkthrough({
-  wait: play, signal, step, startAt, session, cursor, ripple, subtitle, returnHref, sidebarOpen,
+  wait: play, signal, step, startAt, session, cursor, subtitle, returnHref, sidebarOpen,
   reduced: prefersReduced, editor, navigate,
 }: Walkthrough) {
   let reduced = prefersReduced;
@@ -181,12 +180,6 @@ export async function runWalkthrough({
   async function click(act: () => void, settle = true) {
     await wait(280);
     cursor.dataset.pressed = "";
-    if (!reduced) {
-      ripple.style.transform = `translate(${point.x - 14}px, ${point.y - 14}px)`;
-      ripple.animate([{ scale: 0.3, opacity: 0.45 }, { scale: 1.45, opacity: 0 }], {
-        duration: 520, easing: "cubic-bezier(0.23, 1, 0.32, 1)",
-      });
-    }
     try { await wait(130); }
     finally { delete cursor.dataset.pressed; }
     signal.throwIfAborted();
@@ -432,7 +425,9 @@ export async function runWalkthrough({
       const target = [...document.querySelectorAll<HTMLElement>('a[href^="/review?module="]')]
         .find(link => link.textContent?.startsWith("Review") && link.getClientRects().length) ?? await sidebar("Review");
       await activate(target, () => { void navigate("review", moduleId()); });
-      await activate(await button("Review today’s cards"));
+      // The module's Review button starts its review straight away; the sidebar's opens the review home first.
+      const first = await until(() => showButton() ?? buttonNamed("Review today’s cards"), "the review");
+      if (first.textContent?.startsWith("Review today")) await activate(first);
       const answer = await until(showButton, "Show answer");
       await move(answer);
       await wait(900);

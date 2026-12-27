@@ -40,6 +40,17 @@ export function TourPanel({ step, paused, speed, container, onJump, onPause, onS
   }, [step]);
 
   return <div className={`tour-panel ${surfaceClass}`} ref={panel}>
+    <div className="flex items-center justify-between">
+      <ToolButton container={container} label="Previous step" hint="←" aria-keyshortcuts="ArrowLeft" disabled={step === 0}
+        onClick={() => onJump(step - 1)}><ChevronLeft /></ToolButton>
+      <ToolButton container={container} label={paused ? "Play" : "Pause"} hint="Space" aria-keyshortcuts="Space"
+        onClick={onPause}>{paused ? <Play /> : <Pause />}</ToolButton>
+      <ToolButton container={container} label="Next step" hint="→" aria-keyshortcuts="ArrowRight" disabled={step === steps.length - 1}
+        onClick={() => onJump(step + 1)}><ChevronRight /></ToolButton>
+      <Button variant="ghost" size="xs" className="tabular-nums" title="Playback speed" aria-label={`Playback speed ${speed}×. Cycle speed`}
+        onClick={onSpeed}>{speed}×</Button>
+      <ToolButton container={container} label="Skip tour" onClick={onSkip}><SkipForward /></ToolButton>
+    </div>
     <nav className="tour-sections" aria-label="Tour sections" ref={list}>
       {sections.map(({ id, title, icon: Icon, steps: inside }) => {
         const open = inside.includes(current);
@@ -59,16 +70,5 @@ export function TourPanel({ step, paused, speed, container, onJump, onPause, onS
         </div>;
       })}
     </nav>
-    <div className="flex items-center justify-between">
-      <ToolButton container={container} label="Previous step" hint="←" aria-keyshortcuts="ArrowLeft" disabled={step === 0}
-        onClick={() => onJump(step - 1)}><ChevronLeft /></ToolButton>
-      <ToolButton container={container} label={paused ? "Play" : "Pause"} hint="Space" aria-keyshortcuts="Space"
-        onClick={onPause}>{paused ? <Play /> : <Pause />}</ToolButton>
-      <ToolButton container={container} label="Next step" hint="→" aria-keyshortcuts="ArrowRight" disabled={step === steps.length - 1}
-        onClick={() => onJump(step + 1)}><ChevronRight /></ToolButton>
-      <Button variant="ghost" size="sm" title="Playback speed" aria-label={`Playback speed ${speed}×. Cycle speed`}
-        onClick={onSpeed}>{speed}×</Button>
-    </div>
-    <Button variant="ghost" size="xs" onClick={onSkip}><SkipForward />Skip tour</Button>
   </div>;
 }

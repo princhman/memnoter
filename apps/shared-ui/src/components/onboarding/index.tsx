@@ -65,7 +65,6 @@ function Tour({ onClose }: { onClose: () => void }) {
   const pointerLayer = useRef<HTMLDivElement>(null);
   const cursor = useRef<HTMLDivElement>(null);
   const subtitle = useRef<HTMLParagraphElement>(null);
-  const ripple = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
   const closing = useRef(false);
   // Set when the person uses the app mid-tour; playing again rebuilds the current step.
@@ -152,11 +151,11 @@ function Tour({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     const layer = pointerLayer.current;
-    const elements = { cursor: cursor.current, ripple: ripple.current, subtitle: subtitle.current };
-    if (phase !== "tour" || !layer || !elements.cursor || !elements.ripple || !elements.subtitle) return;
+    const elements = { cursor: cursor.current, subtitle: subtitle.current };
+    if (phase !== "tour" || !layer || !elements.cursor || !elements.subtitle) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const { cursor: arrow, ripple: pulse, subtitle: line } = elements;
+    const { cursor: arrow, subtitle: line } = elements;
     layer.showPopover?.();
     // Native popovers join the top layer in opening order.
     document.addEventListener("beforetoggle", event => {
@@ -187,7 +186,6 @@ function Tour({ onClose }: { onClose: () => void }) {
         wait: tourClock(signal, () => playback.current),
         signal,
         cursor: arrow,
-        ripple: pulse,
         subtitle: line,
         step: index => { setStep(index); setVeiled(false); },
         startAt: request.step,
@@ -311,7 +309,6 @@ function Tour({ onClose }: { onClose: () => void }) {
             <path d="M2 3h4m-2 0v16m-2 0h4" fill="none" stroke="#fff" strokeWidth="1.3" strokeLinecap="round" />
           </svg>
         </div>
-        <div className="tour-ripple" ref={ripple} aria-hidden="true" />
         <div className="dark">
           <p className={`tour-subtitle ${surfaceClass}`} ref={subtitle} aria-live="polite" />
         </div>

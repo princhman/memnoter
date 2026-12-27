@@ -327,7 +327,7 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
   animation: tour-enter 240ms var(--tour-ease) both;
 }
 
-.tour-cursor, .tour-ripple {
+.tour-cursor {
   position: absolute;
   top: 0;
   left: 0;
@@ -347,15 +347,6 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
 .tour-cursor[data-pressed] svg { scale: 0.84; }
 .tour-beam, .tour-cursor[data-beam="true"] .tour-arrow { display: none; }
 .tour-cursor[data-beam="true"] .tour-beam { display: block; }
-
-.tour-ripple {
-  z-index: 1;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--control-accent);
-  opacity: 0;
-}
 
 @keyframes tour-enter { from { opacity: 0; transform: translateY(6px); } }
 @keyframes tour-progress { to { transform: none; } }
