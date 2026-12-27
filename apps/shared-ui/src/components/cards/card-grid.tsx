@@ -1,5 +1,7 @@
+import { columnVisibilityFeature, rowSortingFeature, tableFeatures, useTable, type ColumnDef, type ColumnVisibilityState } from "@tanstack/react-table";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Archive, CirclePause } from "lucide-react";
-import { memo, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { memo, useMemo, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { BrowseCard, BrowseCardSort } from "@/lib/card-state";
 import { CARD_COLUMNS, HEADER_HEIGHT, ROW_HEIGHT, type ColumnPreferences } from "./card-browser-state";
 import { CompactCardFace, browseShortDate, browseDifficulty, browseInterval, cardStateLabel } from "./card-preview";
@@ -48,12 +50,21 @@ const CardCells = memo(function CardCells({ card, columns, now }: {
   </div>);
 });
 
+// Table holds the column model: which columns show, in what order, and the sort.
+// Rows come from the core a window at a time, so it never sorts or filters them.
+const features = tableFeatures({ columnVisibilityFeature, rowSortingFeature });
+type Row = { id: string };
+const columnDefs: ColumnDef<typeof features, Row>[] = CARD_COLUMNS.map(column => ({ id: column.id, header: column.label, enableHiding: column.id !== "question" }));
+const getRowId = (row: Row) => row.id;
+// Rows drawn beyond the visible ones, so a quick scroll does not show blanks.
+const OVERSCAN = 12;
+
 export function cardGridRowId(id: string) {
   return `cards-row-${id}`;
 }
 
 export function CardGrid({
-  scroll, columns, preferences, compact, ids, cards, first, end, focused, selected, sort, descending, now,
+  scroll, columns: shown, preferences, compact, ids, cards, focused, selected, sort, descending, now,
   onSort, onResize, onScroll, onKey, onSelect, onOpen, pending,
 }: {
   scroll: RefObject<HTMLDivElement | null>;
@@ -62,8 +73,6 @@ export function CardGrid({
   compact: boolean;
   ids: readonly string[];
   cards: ReadonlyMap<string, BrowseCard>;
-  first: number;
-  end: number;
   focused?: string;
   selected: ReadonlySet<string>;
   sort: BrowseCardSort;
@@ -99,6 +108,26 @@ export function CardGrid({
     grip.addEventListener("pointercancel", finish);
   }
 
+  const data = useMemo(() => ids.map(id => ({ id })), [ids]);
+  const columnVisibility = useMemo<ColumnVisibilityState>(() =>
+    Object.fromEntries(CARD_COLUMNS.map(column => [column.id, shown.some(item => item.id === column.id)])), [shown]);
+  const sorting = useMemo(() => [{ id: sort, desc: descending }], [sort, descending]);
+  const table = useTable({
+    features, columns: columnDefs, data, getRowId, manualSorting: true,
+    state: { columnVisibility, sorting },
+  });
+  const rows = table.getRowModel().rows;
+  const columns = table.getVisibleLeafColumns().map(column => CARD_COLUMNS.find(item => item.id === column.id)!);
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroll.current,
+    estimateSize: () => ROW_HEIGHT,
+    getItemKey: index => rows[index].id,
+    // Rows start below the sticky heading.
+    scrollMargin: HEADER_HEIGHT,
+    overscan: OVERSCAN,
+  });
+
   const widths = columns.map(column => preferences.widths[column.id] ?? (compact && column.primary ? column.width - 35 : column.width));
   const innerWidth = widths.reduce((sum, width) => sum + width, 0);
   const template = columns.map((column, index) => {
@@ -113,17 +142,21 @@ export function CardGrid({
     "--cards-header-height": `${HEADER_HEIGHT}px`,
   } as CSSProperties;
 
-  const visible = ids.slice(first, end);
+  const items = rowVirtualizer.getVirtualItems();
+  const focusedDrawn = !!focused && items.some(item => rows[item.index]?.id === focused);
   return <div className="cards-grid app-scroll-container" ref={scroll} role="grid" aria-label="Flashcards" aria-multiselectable
     aria-rowcount={ids.length + 1} aria-colcount={columns.length}
-    aria-activedescendant={focused && visible.includes(focused) ? cardGridRowId(focused) : undefined}
+    aria-activedescendant={focusedDrawn ? cardGridRowId(focused) : undefined}
     aria-busy={pending} tabIndex={0} style={style} onKeyDown={onKey}
     onScroll={event => onScroll(event.currentTarget.scrollTop, event.currentTarget.scrollLeft)}>
     <div role="row" aria-rowindex={1} className="cards-grid-heading">
-      {columns.map(column => <div role="columnheader" key={column.id} className={cellClass(column)}
-        aria-sort={sort === column.id ? (descending ? "descending" : "ascending") : "none"}>
+      {table.getHeaderGroups()[0].headers.map(header => {
+        const column = columns.find(item => item.id === header.column.id)!;
+        const sorted = header.column.getIsSorted();
+        return <div role="columnheader" key={header.id} className={cellClass(column)}
+        aria-sort={sorted === "desc" ? "descending" : sorted === "asc" ? "ascending" : "none"}>
         <button type="button" onClick={() => onSort(column.id)}>
-          {column.label}{sort === column.id && (descending ? <ArrowDown /> : <ArrowUp />)}
+          {column.label}{sorted && (sorted === "desc" ? <ArrowDown /> : <ArrowUp />)}
         </button>
         <div className="cards-grip" role="separator" aria-orientation="vertical" aria-label={`Resize ${column.label}`}
           tabIndex={0} onPointerDown={event => startResize(event, column)}
@@ -132,15 +165,17 @@ export function CardGrid({
             event.preventDefault();
             onResize(column.id, (event.currentTarget.parentElement?.getBoundingClientRect().width ?? column.width) + (event.key === "ArrowRight" ? 16 : -16), true);
           }} />
-      </div>)}
+      </div>;
+      })}
     </div>
-    <div className="cards-grid-body" role="rowgroup" style={{ height: ids.length * ROW_HEIGHT }}>
-      {visible.map((id, offset) => {
-        const index = first + offset;
+    <div className="cards-grid-body" role="rowgroup" style={{ height: rowVirtualizer.getTotalSize() }}>
+      {items.map(item => {
+        const index = item.index;
+        const id = rows[index].id;
         const card = cards.get(id);
         return <div role="row" id={cardGridRowId(id)} className="cards-grid-row" key={id} aria-rowindex={index + 2}
           aria-selected={selected.has(id)} data-card-row={id} data-loaded={!!card} data-focused={focused === id}
-          style={{ top: index * ROW_HEIGHT }} onClick={event => onSelect(index, event)}
+          style={{ top: item.start - HEADER_HEIGHT }} onClick={event => onSelect(index, event)}
           onDoubleClick={() => onOpen(id)} onContextMenuCapture={event => onSelect(index, event, true)}>
           {card && <CardCells card={card} columns={columns} now={now} />}
         </div>;

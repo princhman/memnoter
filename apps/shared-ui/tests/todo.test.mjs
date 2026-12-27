@@ -403,7 +403,7 @@ test("a deleted todo collapses, hands on the keyboard and comes back with Undo",
 test("Back restores the bottom of a scrolled Todo list after opening a source", async () => {
   await seed(
     { title: "Linked todo", module_id: moduleId, created_at: 1,
-      source: { type: "heading", module_id: moduleId, heading_id: "proofs", label: "Logic / Proofs" } },
+      source: { type: "heading", module_id: moduleId, heading_id: "proofs", label: "Logic > Proofs" } },
     ...Array.from({ length: 35 }, (_, index) => ({ title: `Practice exercise ${index + 1}` })),
     { title: "Finished todo", completed_at: Date.now() },
   );
@@ -413,7 +413,7 @@ test("Back restores the bottom of a scrolled Todo list after opening a source", 
   await done.click();
   await row("Finished todo").waitFor();
   await page.waitForFunction(() => !document.querySelector("[data-todo-row='Finished todo']")?.parentElement.parentElement.getAnimations().length);
-  const source = row("Linked todo").getByRole("button", { name: "Logic / Proofs" });
+  const source = row("Linked todo").getByRole("button", { name: "Logic > Proofs" });
   await source.waitFor();
   await page.mouse.move(700, 650);
   await page.mouse.wheel(0, 2000);
@@ -531,7 +531,7 @@ test("quick capture from a note links the heading and gives the caret back", asy
   await page.keyboard.press("Control+Shift+A");
   const input = page.getByRole("dialog").getByPlaceholder("Add a todo");
   await input.waitFor();
-  await page.locator("[data-todo-place]", { hasText: "Logic / Proofs" }).waitFor();
+  await page.locator("[data-todo-place]", { hasText: "Logic > Proofs" }).waitFor();
   await input.pressSequentially("Check the base case");
   await input.press("Enter");
   await page.getByRole("dialog").waitFor({ state: "detached" });
@@ -623,7 +623,7 @@ test("quick capture from the palette returns to the note, and a backward selecti
   await page.getByRole("combobox").fill("Add todo");
   await page.getByRole("option", { name: /Add todo/ }).click();
   await dialog.waitFor();
-  await dialog.locator("[data-todo-place]", { hasText: "Logic / Proofs" }).waitFor();
+  await dialog.locator("[data-todo-place]", { hasText: "Logic > Proofs" }).waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   await page.waitForFunction(() => document.activeElement?.classList.contains("ProseMirror"));

@@ -28,11 +28,13 @@ test("parses only valid trailing dates and keeps local calendar semantics", () =
     assert.deepEqual(parseTrailingDate(text, now), { start: 14, end: 14 + phrase.length, title: "Read proofs", dueOn }, phrase);
   }
   for (const text of [
-    "today", "by today", "Proofs may", "Proofs mar", "Read tomorrow about logic", "Review 31 Apr", "Read 2027-02-29",
+    "today", "by today", "Proofs may", "Proofs mar", "Review 31 Apr", "Read 2026-12-20", "Sat on it later", "Read 2027-02-29",
     "Print the model in 3D", "Ask about it by 2W", "Prepare for the SAT", "Read 3d", "Revise 2w", "Read on 3d", "Read due 2w",
   ]) {
     assert.equal(parseTrailingDate(text, now), null, text);
   }
+  // A phrase inside the title counts too, and leaves the rest of the title.
+  assert.deepEqual(parseTrailingDate("Read tomorrow about logic", now), { start: 5, end: 13, title: "Read about logic", dueOn: "2026-12-22" });
   assert.equal(dateKey(now), "2026-12-21");
   assert.equal(formatDue("2026-12-22", now), "Tomorrow");
   assert.equal(formatDue("2026-12-26", now), "Saturday");

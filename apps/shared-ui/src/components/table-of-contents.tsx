@@ -23,7 +23,7 @@ import type {
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
 import { createStore, useSelector } from "@tanstack/react-store";
-import { renderLatex } from "@/lib/latex-render";
+import { headingTitleHtml } from "@/lib/latex-render";
 import { ChevronDown, ChevronLeft, ChevronRight, Maximize2, Scan } from "lucide-react";
 import { getFocusedSectionRange, showWholeNote } from "@/lib/section-focus";
 import { getFoldedRanges } from "@/lib/heading-fold";
@@ -132,29 +132,8 @@ function useReadingHeading(editor: Editor | null, items: TableOfContentData) {
   return activeId ?? items[0]?.id;
 }
 
-// Headings keep inline math as raw LaTeX, so render it like the editor does.
-export function headingTitleHtml(node: PMNode) {
-  const parts: string[] = [];
-  node.forEach((child) => {
-    if (child.type.name === "inlineMath") {
-      const source = child.textContent.replace(/\u200b/g, "");
-      try {
-        parts.push(renderLatex(source));
-      } catch {
-        // KaTeX still throws on some input, e.g. very deep nesting.
-        parts.push(escapeText(source));
-      }
-    } else if (child.isText) {
-      parts.push(escapeText(child.text ?? ""));
-    }
-  });
-  return parts.join("");
-}
-function escapeText(text: string) {
-  const span = document.createElement("span");
-  span.textContent = text;
-  return span.innerHTML;
-}
+export { headingTitleHtml };
+
 export function HeadingTitle({ node }: { node: PMNode }) {
   const html = useMemo(() => headingTitleHtml(node), [node]);
   return <span dangerouslySetInnerHTML={{ __html: html }} />;

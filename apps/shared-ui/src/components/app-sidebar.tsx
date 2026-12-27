@@ -20,7 +20,7 @@ import {
 import { TOGGLE_SIDEBAR_EVENT } from "@/lib/app-events";
 import { Link, useMatchRoute, useRouter } from "@tanstack/react-router";
 import { SidebarModules } from "./sidebar-modules";
-import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Files, CircleHelp, Layers, ListTodo, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Ellipsis, Upload, Files, FileQuestionMark, Layers, ListTodo, Pencil, Plus, Settings, SlidersHorizontal, Trash2 } from "lucide-react";
 import { openSidebarSection, SidebarSectionNavigation, useSidebarSections } from "@/lib/sidebar-sections";
 import type { Module } from "@/lib/types";
 import { useSelector } from "@tanstack/react-store";
@@ -174,18 +174,19 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
   const { sections, focusedKey, canReorder, loading, error } = useSidebarSections(module.id, expanded);
   const router = useRouter();
   const sectionsId = `sidebar-sections-${module.id}`;
-  useEffect(() => { if (isActive) setExpanded(true); }, [isActive]);
 
   return <ModuleMenu moduleId={module.id} name={module.name}>
-    <div className="peer/module-row relative">
+    {/* Two halves like the module menu in the breadcrumb, mirrored: the row lightens
+        on hover and the half under the pointer takes the full highlight. */}
+    <div className="peer/module-row group/module-row relative flex rounded-md hover:bg-sidebar-accent/50 has-data-active:bg-sidebar-accent">
     <button type="button" aria-label={`${expanded ? "Collapse" : "Expand"} sections of ${module.name || "Untitled module"}`}
       aria-expanded={expanded} aria-controls={expanded ? sectionsId : undefined}
-      className="absolute top-1 left-0 z-10 flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex h-8 w-6 shrink-0 items-center justify-center rounded-l-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground group-has-data-active/module-row:hover:bg-sidebar-foreground/10 focus-visible:outline-2 focus-visible:outline-ring"
       onPointerDown={event => event.stopPropagation()}
       onClick={() => setExpanded(value => !value)}>
       <ChevronRight className={`size-3.5 ${expanded ? "rotate-90" : ""}`} />
     </button>
-    <SidebarMenuButton {...prepare} className="pl-7 pr-8" isActive={isActive && (!expanded || !focusedKey)}
+    <SidebarMenuButton {...prepare} className="min-w-0 flex-1 rounded-l-none pl-1 pr-8" isActive={isActive && (!expanded || !focusedKey)}
       render={<Link to="/$moduleId" params={{ moduleId: module.id }} />}
       onClick={event => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -234,7 +235,7 @@ const AppSidebar = () => {
   const navigateSection = useModuleSectionNavigation();
   const sections = [
     { id: "review" as const, label: "Review", icon: Layers, active: !!(matchRoute({ to: "/review" }) || matchRoute({ to: "/cards" }) || matchRoute({ to: "/statistics" })) },
-    ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: CircleHelp, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
+    ...(bankEnabled ? [{ id: "questions" as const, label: "Questions", icon: FileQuestionMark, active: !moduleId && !!matchRoute({ to: "/questions" }) }] : []),
     { id: "files" as const, label: "Files", icon: Files, active: !moduleId && !!matchRoute({ to: "/files", fuzzy: true }) },
     { id: "todo" as const, label: "Todo", icon: ListTodo, active: !moduleId && !!matchRoute({ to: "/todo" }) },
   ];

@@ -9,15 +9,16 @@
 }
 
 .cards-tools { flex: none; padding: 9px 2px 2px; }
-.cards-controls, .cards-filters, .cards-view-tools,
+.cards-controls, .cards-view-tools,
 .cards-selection-tools, .cards-totals, .cards-row-state,
-.cards-preview-toolbar, .cards-search, .cards-question-cell, .cards-flag-mini {
+.cards-search, .cards-question-cell, .cards-flag-mini {
   display: flex;
   align-items: center;
 }
 .cards-controls { gap: 12px; min-width: 0; }
-.cards-filters, .cards-view-tools, .cards-selection-tools { gap: 3px; }
-.cards-view-tools { margin-left: auto; }
+.cards-selection-tools { gap: 3px; }
+.cards-view-tools { margin-left: auto; gap: 12px; }
+.cards-view-group { display: flex; align-items: center; gap: 3px; }
 .cards-search { position: relative; flex: 1 1 18rem; min-width: 9rem; max-width: 26rem; }
 .cards-search > input { padding-inline: 32px; background: var(--muted); border-color: transparent; }
 .cards-search > svg, .cards-search > button, .cards-search-key { position: absolute; }
@@ -109,7 +110,6 @@
 .cards-grid:focus-visible .cards-grid-row[data-focused="true"] {
   box-shadow: inset 0 0 0 1px var(--rail-related);
 }
-.cards-grid:focus-visible:not(:has([data-focused="true"])) { box-shadow: inset 0 0 0 1px var(--ring); }
 .cards-cell, .cards-line {
   min-width: 0;
   overflow: hidden;
@@ -137,7 +137,6 @@
 }
 .cards-totals { gap: 12px; color: var(--muted-foreground); white-space: nowrap; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .cards-selected-count { color: var(--foreground); font-weight: 500; }
-.cards-selection-tools { margin-left: auto; }
 .cards-preview {
   width: clamp(250px, 34cqw, 336px);
   display: flex;
@@ -147,7 +146,6 @@
   background: var(--background);
   padding-inline-start: 6px;
 }
-.cards-preview-toolbar { flex: none; height: var(--cards-header-height, 33px); justify-content: space-between; padding-inline: 5px 1px; }
 .cards-preview-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 9px 16px 12px; }
 .cards-preview-faces { display: grid; gap: 13px; padding-block: 13px 18px; }
 .cards-preview-faces .card-face { font-size: 1rem; line-height: 1.55; }
@@ -167,13 +165,10 @@
 .cards-empty svg { width: 21px; height: 21px; }
 
 @container card-browser (width < 690px) {
-  .cards-columns-label { display: none; }
   .cards-controls { gap: 5px; }
   .cards-preview { position: absolute; z-index: 3; inset: 0 0 0 auto; max-width: 58%; border-radius: 8px; box-shadow: var(--shadow-lg); }
 }
 @container card-browser (width < 470px) {
-  .cards-filters > button > span, .cards-filters > button > svg:last-child:not(:first-child) { display: none; }
-  .cards-filters > button { padding-inline: 6px; }
   .cards-footer { padding-inline: 2px; }
   .cards-totals { gap: 5px; }
   .cards-selection-tools { gap: 1px; }

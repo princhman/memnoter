@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { Files, MessageSquare, NotebookText, PanelRight, X } from "lucide-react";
+import { Eye, Files, MessageSquare, NotebookText, PanelRight, X } from "lucide-react";
 import { agentPanel, agentSettings, useChatShowing } from "@/lib/agent/settings";
 import { isTauri } from "@/lib/backend";
 import { closePanel, openTab, togglePanel, usePageSide, type SideTab } from "@/lib/side-panel";
@@ -8,9 +8,9 @@ import { action, formatKeys } from "@/lib/shortcuts";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs";
 import { ToolButton } from "./ui/tool-button";
 
-const NAMES: Record<SideTab, string> = { note: "Note", files: "Files", chat: "Chat" };
+const NAMES: Record<SideTab, string> = { note: "Note", files: "Files", preview: "Preview", chat: "Chat" };
 // The same icons as the sidebar's Files and a note's chips.
-const ICONS = { note: NotebookText, files: Files, chat: MessageSquare };
+const ICONS = { note: NotebookText, files: Files, preview: Eye, chat: MessageSquare };
 const ACTIVITY = { running: "replying", waiting: "waiting for approval" };
 
 export const useChatEnabled = () => useSelector(agentSettings, state => state.enabled) && isTauri();

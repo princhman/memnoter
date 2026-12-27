@@ -50,16 +50,19 @@ export function CardFlagOptions({ value, onSelect, keys }: {
   </DropdownMenuRadioGroup>;
 }
 
-export function CardFlagPicker({ value, onSelect, disabled, finalFocus }: {
+export function CardFlagPicker({ value, onSelect, disabled, finalFocus, tooltip }: {
   value?: CardFlag;
   onSelect: (flag: CardFlag) => void;
   disabled?: boolean;
   finalFocus?: React.ComponentProps<typeof DropdownMenuContent>["finalFocus"];
+  // Draws the flag alone, named by this tooltip.
+  tooltip?: string;
 }) {
+  const trigger = tooltip
+    ? <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={disabled} aria-label="Flag" />}><CardFlagIcon flag={value ?? 0} /></DropdownMenuTrigger>
+    : <DropdownMenuTrigger render={<Button variant="ghost" size="sm" disabled={disabled} />}><CardFlagIcon flag={value ?? 0} />Flag</DropdownMenuTrigger>;
   return <DropdownMenu>
-    <DropdownMenuTrigger render={<Button variant="ghost" size="sm" disabled={disabled} />}>
-      <CardFlagIcon flag={value ?? 0} />Flag
-    </DropdownMenuTrigger>
+    {tooltip ? <IconTooltip label={tooltip} side="bottom">{trigger}</IconTooltip> : trigger}
     <DropdownMenuContent finalFocus={finalFocus}><CardFlagOptions value={value} onSelect={onSelect} keys={REVIEW_CARD_KEYS.flag} /></DropdownMenuContent>
   </DropdownMenu>;
 }

@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ComponentProps } from "react";
-import { ArrowUpRight, ChevronDown, CircleHelp, ListStart, Maximize2, PanelRight } from "lucide-react";
+import { ArrowUpRight, ChevronDown, FileQuestionMark, ListStart, Maximize2, PanelRight } from "lucide-react";
 import { formatKeys } from "@/lib/shortcuts";
 import { openBesideQuestionsLabel, openBesideWorksheetLabel, pdfDestinationActions, pdfDestinationLabels, pdfDestinations, runPdfDestinationShortcut, type PdfDestination, type PdfDestinationHandlers } from "@/lib/pdf-destinations";
 import { Button } from "./ui/button";
@@ -17,7 +17,7 @@ function BesideIcon() {
 }
 
 function BesideQuestionsIcon() {
-  return <span className="relative"><PanelRight /><CircleHelp strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>;
+  return <span className="relative"><PanelRight /><FileQuestionMark strokeWidth={3} className="absolute -right-1 -bottom-1 size-2.5 rounded-full bg-background" /></span>;
 }
 
 const modes = {

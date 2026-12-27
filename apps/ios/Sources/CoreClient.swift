@@ -18,7 +18,8 @@ struct NumberingArgs: Encodable, Sendable { let moduleId: String; let enabled: B
 struct SearchArgs: Encodable, Sendable { let query: String; let limit: Int = 50 }
 struct CountArgs: Encodable, Sendable { let now: Int64; let dayEnd: Int64; var createdAtCutoff: Int64? = nil }
 struct FileArgs: Encodable, Sendable { let moduleId: String; let bytes: [UInt8]; let mimeType: String }
-struct DocumentPathArgs: Encodable, Sendable { let moduleId: String; let path: String }
+/// A nil module stores the file unassigned, as desktop does.
+struct DocumentPathArgs: Encodable, Sendable { let moduleId: String?; let path: String }
 struct PdfChunkArgs: Codable, Sendable { let documentId: String; let offset: Int; let length: Int }
 struct PdfChunkReply: Codable, Sendable { let offset: Int; let total: Int; let data: String }
 private struct DocumentIdArgs: Encodable, Sendable { let id: String }
