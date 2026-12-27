@@ -382,8 +382,38 @@ export async function runWalkthrough({
     if (!session.module || !isOnboardingModule(session.module)) throw new Error("Could not find the temporary module.");
     return session.module;
   }
+  // Change page the way a person would, so every page change is a visible
+  // click: the header's section menu, else the module in the sidebar. A direct
+  // route change is only the fallback when neither is on screen.
+  async function goTo(page: "note" | "review" | "files") {
+    const id = moduleId();
+    const onPage = () => page === "note"
+      ? location.pathname === `/${id}`
+      : location.pathname === `/${page}` && decodeURIComponent(location.search).includes(id) &&
+        // A review started from the note is not the module's review home.
+        !(page === "review" && location.search.includes("today"));
+    if (onPage()) return;
+    const label = { note: "Notes", review: "Review", files: "Files" }[page];
+    let menu = visible<HTMLButtonElement>('button[aria-label="Select module section"]');
+    if (!menu && page !== "note") {
+      await goTo("note");
+      menu = visible<HTMLButtonElement>('button[aria-label="Select module section"]');
+    }
+    if (menu) {
+      await activate(menu);
+      const item = await until(() => visible<HTMLElement>('[role="menuitemradio"]', label), label).catch(error => {
+        if (signal.aborted) throw error;
+      });
+      if (item) await activate(item);
+    } else {
+      const row = [...document.querySelectorAll<HTMLAnchorElement>("a[href]")]
+        .find(link => !link.closest(".tour-overlay") && link.getClientRects().length && new URL(link.href).pathname === `/${id}`);
+      if (row) await activate(row);
+    }
+    if (!onPage()) await navigate(page, id);
+  }
   async function openNote() {
-    await navigate("note", moduleId());
+    await goTo("note");
     await until(() => {
       const current = editor();
       return current?.id === session.module && current?.editor.view.dom.getClientRects().length;
@@ -455,7 +485,7 @@ export async function runWalkthrough({
 
   async function openFile(name: string, makeBytes: () => Uint8Array | Promise<Uint8Array>) {
     const module = moduleId();
-    await navigate("files", module);
+    await goTo("files");
     const files = await listDocuments({ moduleId: module });
     if (!files.some(file => file.name === name)) {
       const bytes = await makeBytes();
@@ -793,7 +823,7 @@ export async function runWalkthrough({
       throw new Error("The review did not finish.");
     },
     studyMore: async () => {
-      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
+      await goTo("review");
       await until(() => !visible(tourReview), "the review home");
       await openStudyMore();
       const random = await until(() => visible('button[aria-label^="Everything in random order,"]:not(:disabled)'), "random practice");
@@ -802,7 +832,7 @@ export async function runWalkthrough({
       await activate(await until(showButton, "the custom study card"));
     },
     practiceSection: async () => {
-      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
+      await goTo("review");
       const part = 'section[aria-labelledby="review-one-part"]';
       const row = () => [...document.querySelectorAll<HTMLButtonElement>(`${part} button:not(:disabled)`)]
         .find(button => !button.getAttribute("aria-label")?.startsWith("Show sections") && button.textContent?.includes(organelles) && button.getClientRects().length);
@@ -814,7 +844,7 @@ export async function runWalkthrough({
       await activate(await until(showButton, "the section's first card"));
     },
     statistics: async () => {
-      await activate(await sidebar("Review"), () => navigate("review", moduleId()));
+      await goTo("review");
       await activate(await button("Statistics"));
       await until(() => location.pathname === "/statistics", "Statistics");
       const chart = await until(() => visible("main h2"), "the charts");
