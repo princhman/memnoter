@@ -5,11 +5,14 @@
 export type Word = [x0: number, y0: number, x1: number, y1: number, text: string];
 export type BoldSpan = [x: number, y0: number, y1: number];
 export type PageWords = { words: Word[]; bold: BoldSpan[] };
-export type Row = { x: number; x1: number; y0: number; y1: number; t: string; col: number; dx: number; bold: boolean; k: number };
+export type Row = { x: number; x1: number; y0: number; y1: number; t: string; col: number; dx: number; bold: boolean; k: number;
+  /** Where each word starts on the page, to find a label set mid-row. */
+  starts?: [x: number, text: string][] };
 
 type Kind = "num" | "dec" | "alpha" | "roman" | "item";
 type Level = [kind: Kind, value: string];
-export type DetectedLabel = { stack: Level[]; path: string; depth: number; s: number; e: number; col: number };
+/** `x` is set for a label that starts mid-row, as in parts set out in columns: where it starts on the page. */
+export type DetectedLabel = { stack: Level[]; path: string; depth: number; s: number; e: number; col: number; x?: number };
 export type DetectedPage = {
   /** False for pages without a readable text layer (scans, screenshots). */
   usable: boolean;
@@ -57,7 +60,7 @@ export function makeRows(words: Word[], tolerance?: number): Row[] {
     group.sort((a, b) => a[0] - b[0]);
     return {
       x: group[0][0], x1: Math.max(...group.map(w => w[2])), y0: Math.min(...group.map(w => w[1])), y1: Math.max(...group.map(w => w[3])),
-      t: group.map(w => w[4]).join(" "), col: 0, dx: 0, bold: false, k: -1,
+      t: group.map(w => w[4]).join(" "), col: 0, dx: 0, bold: false, k: -1, starts: group.map(w => [w[0], w[4]]),
     };
   });
 }
@@ -503,7 +506,9 @@ export function detectQuestionLabels(pages: PageWords[], pageCount = pages.lengt
   const head = () => JSON.stringify(stack.slice(0, 1));
   for (const page of out) {
     const { parts, totals } = page;
-    const add = (r: Row) => parts.push({ stack, path: stack.map(q => q[1]).join("."), depth: stack.length, s: r.y0, e: page.bottom, col: r.col });
+    const add = (r: Row, x?: number) => parts.push({ stack, path: stack.map(q => q[1]).join("."), depth: stack.length, s: r.y0, e: page.bottom, col: r.col, ...x !== undefined && { x } });
+    // A label later in its row starts a column of its own.
+    const startOf = (r: Row, label: string) => r.starts?.slice(1).find(([, text]) => text.startsWith(label))?.[0];
     for (const r of page.rows) {
       let t = r.t.trim(), isNew = false;
       let m: RegExpExecArray | null;
@@ -558,7 +563,7 @@ export function detectQuestionLabels(pages: PageWords[], pageCount = pages.lengt
           push(kind, value); add(r);
         });
         if (labels.length && items.has(r.k) && depthOf("alpha") >= 0) { stack = [...stack, ["item", items.get(r.k)!]]; add(r); }
-        for (const [kind, value] of inlineLabels(r, stack)) if (depthOf(kind) >= 0) { push(kind, value); add(r); }
+        for (const [kind, value] of inlineLabels(r, stack)) if (depthOf(kind) >= 0) { push(kind, value); add(r, startOf(r, `(${value})`) ?? startOf(r, `${value})`)); }
       }
     }
     parts.forEach((p, n) => {

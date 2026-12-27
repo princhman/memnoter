@@ -20,6 +20,16 @@ function questionTitle(value: string) {
   return prefix.toUpperCase() + number.replace(".", "–"); // one question numbered "71–72"
 }
 
+const ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+/** Parts set out in columns are read across, (i) (iv) (ii) (v) (iii); they are listed in their own order. */
+function inOrder(nodes: DraftNode[]) {
+  const roman = nodes.every(node => ROMAN.includes(node.label));
+  const letters = nodes.every(node => /^[a-h]$/.test(node.label));
+  if (nodes.length < 2 || (!roman && !letters)) return nodes;
+  const rank = (label: string) => roman ? ROMAN.indexOf(label) : label.charCodeAt(0);
+  return [...nodes].sort((a, b) => rank(a.label) - rank(b.label));
+}
+
 export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[]; skipped: number } {
   // Running heads repeat across pages; they are never part of a question.
   const pagesWith = new Map<string, number>();
@@ -99,6 +109,13 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
         const shared = later.some(q => q.s <= label.s + PAD && q.depth > label.depth);
         const next = later.find(q => q.s > label.s + PAD);
         const bottom = Math.min(label.e, next ? next.s - PAD : floor);
+        // Parts set out in columns share a row: each takes its own stretch of it.
+        let across = extent;
+        const beside = labels.filter(q => q !== label && Math.abs(q.s - label.s) <= PAD && q.depth === label.depth);
+        if (beside.length) {
+          const right = beside.map(q => q.x ?? -1).filter(x => x > (label.x ?? -1));
+          across = [label.x ?? extent[0], right.length ? Math.min(...right) - 0.03 : extent[1]];
+        }
         if (!shared) {
           // A bare "3." above its first part is a label, not a question to crop.
           const leadsToPart = !!next && next.depth > label.depth && bottom - label.s < 0.035;
@@ -107,7 +124,7 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
             .replace(/^\s*(question|exercise|problem|topic|stage|q)\.?/i, "").replace(/[^\p{L}\p{N}]/gu, "");
           // So is a lone "8. (continued)" at the top of a page.
           const header = bottom - label.s < 0.035 && inside.every(r => BOILERPLATE.test(r.t));
-          if (!header && (!leadsToPart || words.length > 4)) addBox(node, pageIndex, extent, label.s - PAD, bottom);
+          if (!header && (!leadsToPart || words.length > 4)) addBox(node, pageIndex, across, label.s - PAD, bottom);
         }
         running = n === labels.length - 1 && label.e >= page.bottom - 0.001 ? node : null;
       });
@@ -115,7 +132,7 @@ export function draftQuestions(pages: DetectedPage[]): { questions: DraftNode[];
   });
 
   const prune = (nodes: DraftNode[]): DraftNode[] => nodes.flatMap(node => {
-    node.children = prune(node.children);
+    node.children = inOrder(prune(node.children));
     return node.boxes.length || node.children.length ? [node] : [];
   });
   return { questions: prune(questions), skipped: pages.filter(p => !p.usable).length };

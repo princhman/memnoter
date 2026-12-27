@@ -178,3 +178,19 @@ test('finds the fonts a scanner layer paints invisibly', () => {
   const shown = [[ops.setFont, ['printed']], [ops.showText, []], [ops.setTextRenderingMode, [3]], [ops.setFont, ['scanned']], [ops.showText, []]];
   assert.deepEqual([...invisibleFonts(shown.map(d => d[0]), shown.map(d => d[1]), ops)], ['scanned']);
 });
+
+test('parts set out in two columns get a crop each, listed in their own order', () => {
+  const { questions } = draft([page(
+    [0.08, 0.1, `B8. ${filler}`],
+    [0.12, 0.2, '(i) p implies p'], [0.55, 0.2, '(iv) p and q implies p'],
+    [0.12, 0.26, '(ii) p implies q'], [0.55, 0.26, '(v) p or p implies p'],
+    [0.12, 0.32, '(iii) p and q implies q and p'],
+    [0.08, 0.5, `B9. ${filler}`],
+  )]);
+  const [b8] = questions;
+  assert.deepEqual(tree([b8]), [['B8', ['i', 'ii', 'iii', 'iv', 'v']]]);
+  const part = label => b8.children.find(node => node.label === label).boxes[0].rect;
+  assert.ok(part('i').x + part('i').width < 0.55, '(i) stops before the second column');
+  assert.ok(part('iv').x > 0.5 && part('iv').x < 0.55, '(iv) starts at its own label');
+  assert.ok(part('iii').x + part('iii').width > 0.55, 'a part alone on its row keeps the full width');
+});
