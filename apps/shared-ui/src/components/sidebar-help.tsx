@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Bug, CircleQuestionMark, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
+import { Bug, CircleQuestionMark, Compass, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
@@ -12,6 +12,7 @@ import {
 import { capabilities, openExternalLink } from "@/lib/backend";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { acceptsAppShortcut } from "@/lib/shortcuts";
+import { canTakeOnboardingTour, onboardingTourLabel, takeOnboardingTour } from "@/lib/onboarding";
 
 const changelog = "https://memnoter.com/changelog";
 const system = IS_MAC ? "macOS" : IS_WINDOWS ? "Windows" : IS_LINUX ? "Linux" : "Unknown";
@@ -78,6 +79,9 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
         <DropdownMenuItem onClick={onShowShortcuts} aria-keyshortcuts="?">
           <Keyboard /> Keyboard shortcuts <Kbd className="ml-auto" aria-hidden="true">?</Kbd>
         </DropdownMenuItem>
+        {canTakeOnboardingTour && <DropdownMenuItem onClick={takeOnboardingTour}>
+          <Compass /> {onboardingTourLabel}
+        </DropdownMenuItem>}
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/support")}>
           <MessageCircleQuestionMark /> Help and support
         </DropdownMenuItem>

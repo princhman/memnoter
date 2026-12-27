@@ -39,7 +39,10 @@ export function PdfRegionSelection({ onSelect, onCancel }: { onSelect: (region: 
       const rect = event.currentTarget.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       start.current = { x: event.clientX - rect.left, y: event.clientY - rect.top, pointer: event.pointerId, width: rect.width, height: rect.height };
-      setRegion(null); event.currentTarget.setPointerCapture(event.pointerId);
+      setRegion(null);
+      // The walkthrough dispatches the whole drag to this element. Only a
+      // real pointer has an active browser pointer ID to capture.
+      if (event.isTrusted) event.currentTarget.setPointerCapture(event.pointerId);
     }} onPointerMove={event => {
       const down = start.current; if (!down || down.pointer !== event.pointerId) return;
       const rect = event.currentTarget.getBoundingClientRect();

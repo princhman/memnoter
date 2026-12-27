@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { chat, newChat, restore, send, showChat, showHistory } from "@/lib/agent/chat";
 import { SidePanelTabs } from "@/components/side-panel-tabs";
+import { isOnboardingSandbox } from "@/lib/backend";
 import { clearOutline, setPanelWidth, usePanelWidth } from "@/lib/side-panel";
 import { Composer } from "./composer";
 import { Conversation } from "./conversation";
@@ -25,7 +26,7 @@ function Empty() {
   const { page } = useWhere();
   const status = useSelector(chat, state => state.status);
   return <div className="flex min-h-0 flex-1 flex-col items-start justify-end gap-1 overflow-y-auto px-3 pb-2">
-    {SUGGESTIONS[page].map(suggestion => <Button key={suggestion} variant="secondary" size="sm" disabled={status !== "idle"}
+    {SUGGESTIONS[page].map(suggestion => <Button key={suggestion} variant="secondary" size="sm" disabled={status !== "idle" || isOnboardingSandbox()}
       className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={() => void send(suggestion)}>{suggestion}</Button>)}
   </div>;
 }
