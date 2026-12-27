@@ -134,7 +134,6 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
 }
 
 .tour-subtitle:empty { visibility: hidden; }
-.tour-subtitle[data-top] { top: 14px; bottom: auto; }
 
 /* Sits where toasts do, and leaves the app usable. */
 .tour-overlay[data-phase="end"] { pointer-events: none; }

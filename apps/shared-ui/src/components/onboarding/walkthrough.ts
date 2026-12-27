@@ -163,8 +163,8 @@ export async function runWalkthrough({
   // Subtitles never cover the action: they move to the top edge while it happens
   // near the bottom, and back once it is near the top.
   const subtitleZone = 150;
-  // Scrolls the page under the subtitles instead, so the action stays where
-  // the eye expects it. Only when nothing can scroll do the subtitles move.
+  // The subtitles stay at the bottom; the page scrolls instead, when the
+  // action would happen under them. Returns how far it scrolled.
   function scroller(from: Element) {
     for (let element = from.parentElement; element; element = element.parentElement) {
       const { overflowY } = getComputedStyle(element);
@@ -173,34 +173,21 @@ export async function runWalkthrough({
     return document.scrollingElement;
   }
   let lastScroll = 0;
-  async function scrollClear(from: Element, top: number, bottom: number, settle = true) {
+  async function scrollClear(from: Element, bottom: number, settle = true) {
     const limit = window.innerHeight - subtitleZone;
-    if (bottom <= limit) return clearSubtitle(top, bottom);
+    if (bottom <= limit) return 0;
     // A smooth scroll is still running: don't stack another on it.
-    if (performance.now() - lastScroll < 450) return;
-    lastScroll = performance.now();
+    if (performance.now() - lastScroll < 450) return 0;
     const box = scroller(from);
-    const room = box ? box.scrollHeight - box.clientHeight - box.scrollTop : 0;
+    if (!box) return 0;
+    lastScroll = performance.now();
+    const before = box.scrollTop;
     // A generous step, so typing down the page scrolls now and then, not every line.
-    const delta = Math.min(room, bottom - limit + window.innerHeight * 0.3);
-    if (!box || delta < bottom - limit) return clearSubtitle(top, bottom);
-    box.scrollBy({ top: delta, behavior: reduced ? "instant" : "smooth" });
+    box.scrollBy({ top: bottom - limit + window.innerHeight * 0.3, behavior: reduced ? "instant" : "smooth" });
     if (settle) await wait(reduced ? 0 : 380);
+    return box.scrollTop - before;
   }
-  function clearSubtitle(top: number, bottom: number) {
-    const atTop = "top" in subtitle.dataset;
-    const covers = atTop ? top < subtitleZone : bottom > window.innerHeight - subtitleZone;
-    if (!covers || (atTop ? bottom > window.innerHeight - subtitleZone : top < subtitleZone)) return;
-    const flip = () => { if (atTop) delete subtitle.dataset.top; else subtitle.dataset.top = ""; };
-    if (reduced || !subtitle.textContent) return flip();
-    subtitle.getAnimations().forEach(animation => animation.finish());
-    const out = subtitle.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: "ease-out", fill: "forwards" });
-    out.onfinish = () => {
-      flip();
-      out.cancel();
-      subtitle.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
-    };
-  }
+
 
   async function until<T>(read: () => T | undefined | false, missing: string, finishAction = false): Promise<T> {
     for (let tries = 0; tries < 250; tries++) {
@@ -223,11 +210,15 @@ export async function runWalkthrough({
   ) {
     let rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
     if (rect && target instanceof HTMLElement && !drag) {
-      await scrollClear(target, rect.top, rect.bottom);
+      await scrollClear(target, rect.bottom);
       rect = target.getBoundingClientRect();
     }
-    const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : target as Point;
-    if (!rect) clearSubtitle(end.y - 12, end.y + 12);
+    const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : { ...target as Point };
+    if (!rect && !drag) {
+      // Points come from the note, so scroll the note and follow the point.
+      const note = editor()?.editor.view.dom;
+      if (note) end.y -= await scrollClear(note, end.y + 12);
+    }
     const start = point;
     const dx = end.x - start.x;
     const dy = end.y - start.y;
@@ -317,7 +308,7 @@ export async function runWalkthrough({
       insert(character);
       redrawCaret();
       const caretBox = document.getSelection()?.rangeCount ? document.getSelection()!.getRangeAt(0).getBoundingClientRect() : undefined;
-      if (caretBox?.height && document.activeElement) await scrollClear(document.activeElement, caretBox.top, caretBox.bottom, false);
+      if (caretBox?.height && document.activeElement) await scrollClear(document.activeElement, caretBox.bottom, false);
       await wait(55 + Math.random() * 70 + (character === " " ? 45 : 0) + (".,:?".includes(character) ? 180 : 0));
     }
   }
@@ -397,7 +388,7 @@ export async function runWalkthrough({
   async function caret() {
     const note = activeNote();
     const before = note.view.coordsAtPos(note.state.selection.to);
-    await scrollClear(note.view.dom, before.top, before.bottom);
+    await scrollClear(note.view.dom, before.bottom);
     const at = note.view.coordsAtPos(note.state.selection.to);
     await move({ x: at.left, y: (at.top + at.bottom) / 2 }, true);
   }
@@ -999,7 +990,6 @@ export async function runWalkthrough({
 
   cursor.removeAttribute("data-visible");
   subtitle.textContent = "";
-  delete subtitle.dataset.top;
   const replayed = replayFor(startAt);
   for (const [index, { id, subtitle: line }] of steps.entries()) {
     replaying = index < startAt;
