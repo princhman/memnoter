@@ -1253,7 +1253,7 @@ fn pdf_commands_validate_scope_rename_and_delete() {
     };
     assert_eq!(
         add("note", "bad.pdf", b"not pdf".to_vec()).unwrap_err(),
-        "This file is not a supported PDF, DOCX, PPTX, LaTeX or handwriting file"
+        "This file is not a supported PDF, DOCX, PPTX, LaTeX, Markdown or handwriting file"
     );
     let mut oversized = vec![0; 50 * 1024 * 1024 - 28];
     oversized[..5].copy_from_slice(b"%PDF-");
@@ -1309,6 +1309,87 @@ fn pdf_commands_validate_scope_rename_and_delete() {
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn markdown_imports_case_insensitive_extensions_and_checks_utf8() {
+    let f = Fixture::new();
+    let source = "# Café\r\n\r\n**Markdown** 📖\r\n".as_bytes();
+    for (name, bytes) in [("Empty.MD", &[][..]), ("Notes.MarkDown", source)] {
+        let path = f.dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let doc = add_document(&f.dir, &f.db, None, path.to_str().unwrap().into()).unwrap();
+        assert_eq!(doc.kind, "markdown");
+        assert_eq!(doc.name, name);
+        let stored = document_path(&f.dir, &f.db, doc.id).unwrap();
+        assert_eq!(std::fs::read(stored).unwrap(), bytes);
+    }
+    assert_eq!(
+        add_document_bytes(&f.dir, &f.db, None, "Invalid.md".into(), vec![0xff]).unwrap_err(),
+        "Markdown files must be valid UTF-8"
+    );
+    let pdf = add_document_bytes(
+        &f.dir,
+        &f.db,
+        None,
+        "Actually.md".into(),
+        b"%PDF-1.7".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(pdf.kind, "pdf");
+    let zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+        .finish()
+        .unwrap()
+        .into_inner();
+    assert!(add_document_bytes(&f.dir, &f.db, None, "Archive.md".into(), zip)
+        .unwrap_err()
+        .contains("not a supported"));
+}
+
+#[test]
+fn markdown_save_round_trips_after_rename_and_rejects_invalid_utf8() {
+    let f = Fixture::new();
+    let doc = add_document_bytes(&f.dir, &f.db, None, "Untitled.md".into(), Vec::new()).unwrap();
+    rename_document(&f.db, doc.id.clone(), "Renamed notes".into()).unwrap();
+    let bytes = encode_document_content("# Café\r\n\r\nWhat? :: A flashcard 📖\r\n".as_bytes());
+    let saved = save_document_content(
+        &f.dir,
+        &f.db,
+        doc.id.clone(),
+        bytes.clone(),
+        doc.content_id,
+    )
+    .unwrap();
+    assert_eq!(saved.kind, "markdown");
+    assert_eq!(saved.name, "Renamed notes");
+    assert_eq!(
+        save_document_content(
+            &f.dir,
+            &f.db,
+            doc.id.clone(),
+            encode_document_content(&[0xff]),
+            saved.content_id.clone(),
+        )
+        .unwrap_err(),
+        "Markdown files must be valid UTF-8"
+    );
+    let stored = read_document_content(&f.dir, &f.db, doc.id.clone()).unwrap();
+    assert_eq!(stored.content_id, saved.content_id);
+    assert_eq!(stored.base64, bytes);
+    // Prose may begin with another format's signature.
+    let mut current = saved.content_id;
+    for text in ["%PDF- is how a PDF starts", "MNINK001 notes"] {
+        let next = save_document_content(
+            &f.dir,
+            &f.db,
+            doc.id.clone(),
+            encode_document_content(text.as_bytes()),
+            current,
+        )
+        .unwrap();
+        assert_eq!(next.kind, "markdown");
+        current = next.content_id;
+    }
 }
 
 #[test]

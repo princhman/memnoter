@@ -41,10 +41,16 @@ pub(crate) async fn pick_documents(
 ) -> Result<Vec<Result<serde_json::Value, String>>, CoreError> {
     let core = state.inner().clone();
     let results: Vec<Result<serde_json::Value, String>> = tauri::async_runtime::spawn_blocking(move || {
-        // Unassigned files can only be PDFs; other kinds need a module.
-        let extensions: Vec<&str> = if module_id.is_none() { vec!["pdf"] } else {
-            std::iter::once("zip").chain(std::iter::once("pdf")).chain(std::iter::once("doc")).chain(std::iter::once("ppt")).chain(memnoter_core::documents::EDITABLE_KINDS.iter().filter(|kind| kind.kind != "recording").map(|kind| kind.extension)).collect()
-        };
+        let mut extensions = vec!["pdf", "markdown"];
+        if module_id.is_some() {
+            extensions.extend(["zip", "doc", "ppt"]);
+        }
+        extensions.extend(
+            memnoter_core::documents::EDITABLE_KINDS
+                .iter()
+                .filter(|kind| kind.kind != "recording" && (module_id.is_some() || kind.kind == "markdown"))
+                .map(|kind| kind.extension),
+        );
         rfd::FileDialog::new().set_title("Add documents")
             .add_filter("Documents", &extensions).pick_files().unwrap_or_default()
             .into_iter().map(|path| {
@@ -94,23 +100,45 @@ pub(crate) async fn save_document_as(
             .and_then(|rows| rows.iter().find(|row| row["id"] == id))
             .ok_or_else(|| CoreError::Storage("Document not found".into()))?;
         let original_name = record["name"].as_str().unwrap_or("Document");
-        let name = if record["kind"] == "latex" { original_name.strip_suffix(".tex").unwrap_or(original_name) } else { original_name };
         let kind = record["kind"].as_str().unwrap_or("pdf");
-        let extension = if kind == "latex" { "zip" } else {
-            memnoter_core::documents::editable_kind(kind).map_or("pdf", |kind| kind.extension) };
+        let name = match kind {
+            "latex" => original_name.strip_suffix(".tex").unwrap_or(original_name),
+            "markdown" => {
+                memnoter_core::documents::markdown_stem(original_name).unwrap_or(original_name)
+            }
+            _ => original_name,
+        };
+        let extension = if kind == "latex" {
+            "zip"
+        } else {
+            memnoter_core::documents::editable_kind(kind).map_or("pdf", |kind| kind.extension)
+        };
         let suffix = format!(".{extension}");
-        let name = if name.to_lowercase().ends_with(&suffix) {
+        let name = if kind != "markdown" && name.to_lowercase().ends_with(&suffix) {
             name.to_owned()
         } else {
             format!("{name}{suffix}")
         };
-        let Some(destination) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Download document")
-            .set_file_name(&name)
-            .save_file()
-        else {
+            .set_file_name(&name);
+        let dialog = if kind == "markdown" {
+            dialog.add_filter("Markdown", &[extension])
+        } else {
+            dialog
+        };
+        let Some(destination) = dialog.save_file() else {
             return Ok(());
         };
+        if kind == "markdown"
+            && !destination
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
+            return Err(CoreError::Storage(
+                "Markdown downloads must use the .md extension".into(),
+            ));
+        }
         let value = memnoter_core::dispatch(
             &core,
             "document_path",

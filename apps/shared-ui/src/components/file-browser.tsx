@@ -112,7 +112,7 @@ type FileRowProps = {
   doc: DocumentRecord; disabled: boolean; indent: number;
   selected: boolean; active: boolean; dragging: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
   onOpen: OpenFile; alternateOpen?: FileBrowserProps["alternateOpen"];
-  onMove?: () => void; onNewFolder?: () => void;
+  onMove?: () => void;
 };
 type DragRowBindings = Pick<ReturnType<typeof useDraggable>, "setNodeRef" | "listeners">;
 
@@ -123,13 +123,13 @@ function FileRow(props: FileRowProps) {
 }
 
 const FileRowView = memo(function FileRowView({
-  doc, disabled, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, onNewFolder, setNodeRef, listeners,
+  doc, disabled, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, setNodeRef, listeners,
 }: FileRowProps & DragRowBindings) {
   return <li style={{ paddingInlineStart: `min(${indent}px, 30%)` }} onDrop={event => receiveDocumentDrop(event, doc.moduleId)}>
     <div className={`relative ${dragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} disabled={disabled} highlight={active ? "bg-primary/25" : selected ? folderDropHighlight : undefined} onOpen={() => onOpen(doc)}
         alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
-        onMove={onMove} onNewFolder={onNewFolder}>
+        onMove={onMove}>
         <button ref={setNodeRef} type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
           className={`${rowClass} flex-1 select-none text-left ${rowFocus}`}
           onPointerEnter={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
@@ -182,7 +182,7 @@ const FolderRowView = memo(function FolderRowView({
   setDropRef: DragRowBindings["setNodeRef"]; setBeforeRef: DragRowBindings["setNodeRef"]; setAfterRef: DragRowBindings["setNodeRef"];
 }) {
   const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem, Separator: typeof ContextMenuSeparator | typeof DropdownMenuSeparator) => <>
-    {onNew && <Item onClick={onNew}><FolderPlus />New folder</Item>}
+    {onNew && <><Item onClick={onNew}><FolderPlus />New folder</Item><Separator /></>}
     <Item onClick={onRename}><Pencil />Rename</Item>
     {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
     <Separator />
@@ -720,7 +720,6 @@ export function FileBrowser({
           onSelect={event => selectFile(event, doc.id)}
           onOpen={onOpen} alternateOpen={alternateOpen}
           indent={fileIndent}
-          onNewFolder={canCreate && !native && !createDisabled ? () => createFolder(parent, scope) : undefined}
           onMove={!busy && (canChangeOwner || folders.length) ? () => openDialog({ kind: "move", sources: documentSources(doc.id), scope }) : undefined} />)}
     </>;
   };
@@ -919,7 +918,8 @@ export function FileBrowser({
     </ListTrigger>
     {canCreate && <ContextMenuContent>
       <ContextMenuItem disabled={createDisabled} onClick={() => createFolder(null)}><FolderPlus />New folder</ContextMenuItem>
-      <FileCreateMenuItems item={ContextMenuItem} moduleId={moduleId} onWordCreated={compact ? onOpen : undefined} />
+      <ContextMenuSeparator />
+      <FileCreateMenuItems item={ContextMenuItem} separator={ContextMenuSeparator} moduleId={moduleId} onWordCreated={compact ? onOpen : undefined} />
     </ContextMenuContent>}
     <NameDialog subject="folder" open={dialog?.kind === "create" || dialog?.kind === "rename"} renaming={renamingFolder}
       name={name} onNameChange={value => {

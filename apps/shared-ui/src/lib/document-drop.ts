@@ -21,20 +21,24 @@ export async function droppedDocuments(transfer: DataTransfer): Promise<File[]> 
   return files;
 }
 
-// The Unassigned destination accepts PDFs only. Do not discard part of a drop
+// Unassigned accepts loose PDFs and Markdown files. Do not discard part of a drop
 // or interpret a filtered-out drop as a request to open the native picker.
 export function requiresModule(files: readonly File[]) {
-  return files.some(file => !/\.pdf$/i.test(file.name) || file.webkitRelativePath);
+  return files.some(file => !/\.(?:pdf|md|markdown)$/i.test(file.name) || file.webkitRelativePath);
 }
 
 // Loose .tex sources and their support files belong together. Each top-level
 // ZIP is a complete project, including when several arrive in a single drop.
 export function droppedDocumentGroups(files: File[]) {
-  const loose = files.filter(file => file.webkitRelativePath || !/\.zip$/i.test(file.name));
+  const projectDirectories = new Set(files.filter(file => /\.tex$/i.test(file.name) && file.webkitRelativePath)
+    .map(file => file.webkitRelativePath.split("/")[0]));
+  const isMarkdown = (file: File) => /\.(?:md|markdown)$/i.test(file.name) &&
+    !projectDirectories.has(file.webkitRelativePath?.split("/")[0] ?? "");
+  const loose = files.filter(file => !isMarkdown(file) && (file.webkitRelativePath || !/\.zip$/i.test(file.name)));
   const project = loose.some(file => file.webkitRelativePath || /\.tex$/i.test(file.name));
   return files.flatMap<{ project: boolean; files: File[] }>(file => {
     if (!file.webkitRelativePath && /\.zip$/i.test(file.name)) return [{ project: true, files: [file] }];
-    if (!project) return [{ project: false, files: [file] }];
+    if (isMarkdown(file) || !project) return [{ project: false, files: [file] }];
     return file === loose[0] ? [{ project: true, files: loose }] : [];
   });
 }

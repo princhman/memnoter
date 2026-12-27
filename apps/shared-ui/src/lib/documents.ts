@@ -2,6 +2,7 @@ import { fromBase64 } from "./base64";
 import { documentKinds, documentDownloadName, type DocumentKind } from "./document-kinds";
 import { invoke } from "@tauri-apps/api/core";
 import { call, isNativeHost, isTauri } from "./backend";
+import { IS_MAC, IS_WINDOWS } from "./platform";
 
 export interface DocumentRecord {
   id: string;
@@ -41,6 +42,15 @@ export const documentPath = (args: { id: string }) =>
 export async function revealDocument(id: string) {
   const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
   await revealItemInDir(await documentPath({ id }));
+}
+/** Desktop shows the saved file itself; the other platforms keep a download. */
+export const canRevealDocument = () => isTauri();
+export const revealDocumentLabel = IS_MAC ? "Show in Finder" : IS_WINDOWS ? "Show in File Explorer" : "Show in folder";
+/** Saves pending edits, then reveals the file (desktop) or downloads it. */
+export async function revealOrDownloadDocument(flush: () => Promise<string>) {
+  const id = await flush();
+  if (canRevealDocument()) await revealDocument(id);
+  else await downloadDocument({ id });
 }
 export const moveDocument = (args: { id: string; targetId: string; after: boolean }) =>
   call<void>("move_document", args);

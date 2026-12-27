@@ -7,7 +7,7 @@ import { surfaceClass } from "@/components/ui/surface";
 import { CircleCheck, MoreHorizontal, Pencil, Send, Trash2 } from "lucide-react";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { ToolButton } from "@/components/ui/tool-button";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
 
 type Engine = NonNullable<ReturnType<DocxEditorRef["getEditor"]>>;
@@ -68,6 +68,7 @@ function CommentControls({ target, comment, author, disabled, apply }: {
               editingFromMenu.current = true;
               setEdit(wordText(comment.content));
             }}><Pencil aria-hidden="true" />Edit</DropdownMenuItem>
+            <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onClick={() => apply({ type: "delete", id: comment.id })}>
               <Trash2 aria-hidden="true" />Delete
             </DropdownMenuItem>

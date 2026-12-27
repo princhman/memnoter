@@ -4,10 +4,11 @@ import { IS_APPLE, IS_IOS, IS_IPAD } from "@/lib/platform";
 import { wordKeys } from "../shortcuts";
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  Download, Eye, ListTree, MessageSquare, MessageSquarePlus, MoreHorizontal, MoveHorizontal,
+  Download, Eye, FolderOpen, ListTree, MessageSquare, MessageSquarePlus, MoreHorizontal, MoveHorizontal,
   Pencil, Printer, Replace, Ruler, Scaling, Scan, Search, TextCursorInput, type LucideIcon,
 } from "lucide-react";
 import { HistoryButtons } from "@/components/undo-redo";
+import { canRevealDocument, revealDocumentLabel } from "@/lib/documents";
 import { ToolButton } from "@/components/ui/tool-button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -105,6 +106,7 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
         <Menu label="More" icon={<MoreHorizontal className="size-4" />} chevron={false}>
           {item("Find", Search, () => editor.current?.openFind(), undefined, wordKeys.find)}
           <MenuItem label="Find and replace" icon={Replace} action={() => editor.current?.openReplace()} disabled={disabled || mode === "viewing"} hint={wordKeys.replace} />
+          <DropdownMenuSeparator />
           {item("Outline", ListTree, () => setOutline(!outline), outline)}
           {mode !== "viewing" && item("Ruler", Ruler, () => setRuler(!ruler), ruler)}
           {!showZoomMenu && <><DropdownMenuSeparator />{zoomItems}</>}
@@ -120,9 +122,9 @@ export function WordDocumentControls(props: WordControlsProps & { beside?: React
             });
           })}
           <DropdownMenuSeparator />
-          {item("Download .docx", Download, () => {
+          {item(canRevealDocument() ? revealDocumentLabel : "Download .docx", canRevealDocument() ? FolderOpen : Download, () => {
             void onDownload().catch((error) =>
-              toast.error(error instanceof Error ? error.message : "Could not download document"),
+              toast.error(error instanceof Error ? error.message : "Could not open the document's file"),
             );
           })}
           {item("Print / Save as PDF", Printer, onPrint)}

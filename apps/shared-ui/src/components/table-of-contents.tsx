@@ -175,11 +175,13 @@ function DesktopTableOfContents({
   editor,
   store,
   numbered = false,
+  sectionFocus = true,
 }: {
   editor: Editor | null;
   store: TocStore;
   moduleId: string;
   numbered?: boolean;
+  sectionFocus?: boolean;
 }) {
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const showBlocks = useSelector(appStore, (state) => moduleNavigationPreference(state, moduleId, "foldableBlocksInOutline"));
@@ -590,11 +592,11 @@ function DesktopTableOfContents({
           onClick={() => { clearAim(); editor?.commands.toggleFold(item.pos); }}>
           <ChevronDown aria-hidden="true" />
         </button>}
-        <button type="button" className="toc-focus-action" aria-label={focusLabel}
+        {sectionFocus && <button type="button" className="toc-focus-action" aria-label={focusLabel}
           title={focused ? "Show whole note" : "Focus on this section"} aria-pressed={focused}
           onMouseDown={event => event.preventDefault()} onClick={() => toggleFocus(item)}>
           {focused ? <Maximize2 /> : <Scan />}
-        </button>
+        </button>}
       </div>
     </div>;
   }
@@ -706,7 +708,7 @@ function DesktopTableOfContents({
   </nav>;
 }
 
-export function TableOfContents(props: { moduleId: string; editor: Editor | null; store: TocStore; numbered?: boolean }) {
+export function TableOfContents(props: { moduleId: string; editor: Editor | null; store: TocStore; numbered?: boolean; sectionFocus?: boolean }) {
   const host = useEditorHost();
   return host.isNative ? null : <DesktopTableOfContents {...props} />;
 }

@@ -347,7 +347,8 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     const nested = files.getByRole("list", { name: "Linear Algebra", exact: true });
     const lectures = nested.getByRole("list", { name: "Lecture PDFs", exact: true });
     const link = (within, name) => within.getByRole("button", { name: new RegExp("^" + name) });
-    await link(files, "Problem set").click({ button: "right" });
+    const below = await files.boundingBox();
+    await page.mouse.click(below.x + below.width / 2, below.y + below.height + 50, { button: "right" });
     await contextNewFolder("Loose PDFs");
     await files.locator(":scope > li").getByRole("button", { name: "Loose PDFs", exact: true }).waitFor();
     const drag = async (source, target) => {
@@ -384,9 +385,14 @@ test("Files keeps nested folders and folds after reload, and confirms deletion o
     await drag(link(files, "Lecture notes"), folderTarget("Lecture PDFs"));
     await link(lectures, "Lecture notes").waitFor();
 
+    // A file's menu acts on the file; new folders come from folders or empty space.
     await link(lectures, "Lecture notes").click({ button: "right" });
     await page.getByRole("menuitem", { name: "Open", exact: true }).waitFor();
-    await contextNewFolder("Temporary");
+    assert.equal(await page.getByRole("menuitem", { name: "New folder", exact: true }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("menuitem", { name: "Open", exact: true }).waitFor({ state: "detached" });
+    await action("Lecture PDFs", "New folder");
+    await saveName("Temporary");
     await lectures.getByRole("button", { name: "Temporary", exact: true }).waitFor();
     await drag(link(files, "Problem set"), folderTarget("Temporary"));
     await link(page.getByRole("list", { name: "Temporary", exact: true }), "Problem set").waitFor();

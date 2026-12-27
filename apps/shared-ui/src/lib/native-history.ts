@@ -4,6 +4,10 @@ import { capabilities } from "./backend.ts";
 import { call as invoke } from "./backend.ts";
 
 let nativeHistoryUpdates = Promise.resolve();
+// A note and a Markdown file can be open together. The menu follows whichever
+// has focus, so one editor's check can't switch it off for the other.
+const editors = new Set<() => boolean>();
+const updateNativeHistory = () => setNativeEditorHistory([...editors].some(enabled => enabled()));
 
 // Routes the app menu's Undo and Redo, and their shortcuts, to the app as
 // `menu` events instead of the webview's native text undo. Calls are applied
@@ -23,7 +27,9 @@ export function useNativeHistory(handlers: { enabled(): boolean; undo(): unknown
   useEffect(() => {
     if (!owner || !capabilities.nativeHistory) return;
     let disposed = false;
-    const update = () => setNativeEditorHistory(current.current.enabled());
+    const enabled = () => current.current.enabled();
+    const update = updateNativeHistory;
+    editors.add(enabled);
     const unlisten = listen<string>("menu", ({ payload }) => {
       if (disposed || !current.current.enabled()) return;
       if (payload === "editor-undo") current.current.undo();
@@ -36,7 +42,8 @@ export function useNativeHistory(handlers: { enabled(): boolean; undo(): unknown
       disposed = true;
       document.removeEventListener("focusin", update);
       document.removeEventListener("focusout", update);
-      setNativeEditorHistory(false);
+      editors.delete(enabled);
+      update();
       void unlisten.then(stop => stop()).catch(console.error);
     };
   }, [owner]);

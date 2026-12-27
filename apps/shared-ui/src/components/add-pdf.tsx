@@ -38,7 +38,10 @@ export const newDocumentLabels = {
   docx: `New ${documentKinds.docx.subject}`,
   pptx: `New ${documentKinds.pptx.subject}`,
   latex: `New ${documentKinds.latex.subject}`,
+  markdown: `New ${documentKinds.markdown.subject}`,
 };
+
+type NewDocumentKind = keyof typeof newDocumentLabels;
 
 const PICK_PDFS_EVENT = "memnoter:pick-pdfs";
 // An omitted destination opens the chooser; null imports without a module.
@@ -48,7 +51,7 @@ export function pickPdfs(moduleId?: string | null) {
 }
 const NEW_DOCUMENT_EVENT = "memnoter:new-document";
 type OnCreated = (doc: DocumentRecord) => void;
-export function newDocument(moduleId?: string, kind: "docx" | "latex" | "pptx" = "docx", onCreated?: OnCreated) {
+export function newDocument(moduleId?: string, kind: NewDocumentKind = "docx", onCreated?: OnCreated) {
   window.dispatchEvent(new CustomEvent(NEW_DOCUMENT_EVENT, { detail: { moduleId, kind, onCreated } }));
 }
 let blankDocument: Uint8Array | undefined;
@@ -66,7 +69,7 @@ export function AddPdf() {
     const unregister = documents.map(doc => registerCommand({ id: `document.open.${doc.id}`, title: documentName(doc.name), icon: documentKinds[doc.kind].icon, keywords: [doc.moduleName ?? "", documentKinds[doc.kind].label, "file"], run: () => navigate({ to: "/files/$documentId", params: { documentId: doc.id } }) }));
     return () => unregister.forEach(remove => remove());
   }, [documents, navigate]);
-  const [pending, setPending] = useState<{ files: File[]; create?: "docx" | "latex" | "pptx"; onCreated?: OnCreated } | null>(null);
+  const [pending, setPending] = useState<{ files: File[]; create?: NewDocumentKind; onCreated?: OnCreated } | null>(null);
   const [busy, setBusy] = useState(false);
   const match = matches.find(match => "moduleId" in match.params);
   const reader = matches.find(match => "documentId" in match.params);
@@ -74,7 +77,7 @@ export function AddPdf() {
   const readerModule = documents.find(doc => doc.id === readerId)?.moduleId;
   const moduleId = "module" in location.search && typeof location.search.module === "string" ? location.search.module
     : match && "moduleId" in match.params ? String(match.params.moduleId) : readerModule;
-  async function add(target: string | null, files: File[], create?: "docx" | "latex" | "pptx", onCreated?: OnCreated) {
+  async function add(target: string | null, files: File[], create?: NewDocumentKind, onCreated?: OnCreated) {
     if (target === null && requiresModule(files)) {
       setPending({ files });
       return;
@@ -102,10 +105,11 @@ export function AddPdf() {
         return addDocumentBytes({ moduleId: target, name, bytes: Array.from(bytes) });
       }
       if (create) {
-        const bytes = create === "latex" ? await packProject(blankProject())
+        const bytes = create === "markdown" ? new Uint8Array()
+          : create === "latex" ? await packProject(blankProject())
           : create === "pptx" ? await fetch(blankPresentationUrl).then(response => { if (!response.ok) throw new Error("Could not create presentation"); return response.arrayBuffer(); })
           : await blankBytes();
-        const doc = await store(create === "latex" ? "Untitled article.tex" : create === "pptx" ? "Untitled presentation.pptx" : "Untitled document.docx", new Uint8Array(bytes));
+        const doc = await store(create === "markdown" ? "Untitled.md" : create === "latex" ? "Untitled article.tex" : create === "pptx" ? "Untitled presentation.pptx" : "Untitled document.docx", new Uint8Array(bytes));
         if (create === "latex") markNewLatexDocument(doc.id);
         client.setQueriesData<DocumentRecord[]>({ queryKey: documentsKey, predicate: query => query.queryKey.length === 1 || query.queryKey[1] === target }, records => records ? [...records.filter(record => record.id !== doc.id), doc] : [doc]);
         if (onCreated) onCreated(doc);
@@ -141,14 +145,15 @@ export function AddPdf() {
     setPending({ files: [] });
   }
   useCommand({ id: "pdf.add", title: addFilesLabel, run: () => pick(moduleId) });
-  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: "docx" | "latex" | "pptx" = "docx", onCreated?: OnCreated) {
-    void import("@/components/word-editor");
+  function create(target = moduleId ?? (modules.length === 1 ? modules[0]?.id : undefined), kind: NewDocumentKind = "docx", onCreated?: OnCreated) {
+    if (kind === "docx") void import("@/components/word-editor");
     if (target) void add(target, [], kind, onCreated);
     else setPending({ files: [], create: kind, onCreated });
   }
   useCommand({ id: "document.new", title: newDocumentLabels.docx, run: () => create() });
   useCommand({ id: "presentation.new", title: newDocumentLabels.pptx, run: () => create(undefined, "pptx") });
   useCommand({ id: "latex.new", title: newDocumentLabels.latex, run: () => create(undefined, "latex") });
+  useEffect(() => isNativeHost() ? undefined : registerCommand({ id: "markdown.new", title: newDocumentLabels.markdown, run: () => create(undefined, "markdown") }));
   const latestCreate = useRef(create);
   latestCreate.current = create;
   useEffect(() => {
@@ -177,13 +182,13 @@ export function AddPdf() {
     window.addEventListener(DROP_PDFS_EVENT, receive);
     return () => window.removeEventListener(DROP_PDFS_EVENT, receive);
   }, [client]);
-  const moduleRequired = !!pending && (!!pending.create || requiresModule(pending.files));
+  const moduleRequired = !!pending && ((!!pending.create && pending.create !== "markdown") || requiresModule(pending.files));
   return <>
     <Dialog open={pending !== null} onOpenChange={open => { if (!open && !busy) setPending(null); }}>
       <DialogContent showCloseButton={!busy}><DialogHeader><DialogTitle className="leading-snug">{pending?.create ? newDocumentLabels[pending.create] : "Choose a destination for the files"}</DialogTitle></DialogHeader>
-        {moduleRequired && !pending?.create && <p className="text-sm text-muted-foreground">Unassigned accepts PDFs only.</p>}
+        {moduleRequired && !pending?.create && <p className="text-sm text-muted-foreground">Unassigned accepts PDFs and Markdown files.</p>}
         {(!moduleRequired || modules.length > 0) && <div className="grid max-h-[50dvh] grid-cols-1 overflow-y-auto overscroll-contain">
-          {!moduleRequired && <Button variant="ghost" className="min-w-0 justify-start" disabled={busy} onClick={() => void add(null, pending?.files ?? [])}>
+          {!moduleRequired && <Button variant="ghost" className="min-w-0 justify-start" disabled={busy} onClick={() => void add(null, pending?.files ?? [], pending?.create, pending?.onCreated)}>
             <FolderInput className="text-muted-foreground" />Unassigned
           </Button>}
           {modules.map(module => <Button key={module.id} variant="ghost" className="min-w-0 justify-start" disabled={busy}

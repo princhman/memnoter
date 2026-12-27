@@ -1209,7 +1209,9 @@ pub(crate) fn preserve_word_conflict(
         .map_err(db_err)?;
     let editable = editable_kind(&kind).ok_or("Document cannot be edited")?;
     let suffix = format!(".{}", editable.extension);
-    let stem = if name.to_lowercase().ends_with(&suffix) {
+    let stem = if kind == "markdown" {
+        crate::documents::markdown_stem(&name).unwrap_or(&name)
+    } else if name.to_lowercase().ends_with(&suffix) {
         &name[..name.len() - suffix.len()]
     } else {
         &name
@@ -4689,6 +4691,9 @@ mod tests {
         if kind == "latex" {
             return crate::latex_archive::import("main.tex", text.as_bytes().to_vec()).unwrap();
         }
+        if kind == "markdown" {
+            return text.as_bytes().to_vec();
+        }
         if kind == "handwriting" {
             let manifest = br#"{"version":1,"layout":"whiteboard","paper":"grid","originX":0,"originY":0}"#;
             let mut bytes = b"MNINK001".to_vec();
@@ -5902,6 +5907,11 @@ mod tests {
         std::fs::remove_dir_all(b_dir).unwrap();
     }
 
+    #[test]
+    fn markdown_autosaves_publish_download_conflict_cleanup_and_delete() {
+        editable_roundtrip("markdown");
+    }
+
     fn editable_roundtrip(kind: &str) {
         use crate::documents::*;
         use base64::Engine;
@@ -5911,12 +5921,18 @@ mod tests {
         let b = crate::Core::open(&b_dir).unwrap();
         let module = crate::create_module(&a.db, "Words".into()).unwrap();
         let word_bytes = |text: &str| editable_bytes(kind, text);
+        let extension = editable_kind(kind).unwrap().extension;
+        let filename = if kind == "markdown" {
+            "Book.MARKDOWN".to_owned()
+        } else {
+            format!("Book.{extension}")
+        };
         let original = word_bytes("original");
         let doc = crate::add_document_bytes(
             &a_dir,
             &a.db,
             Some(module.clone()),
-            format!("Book.{}", editable_kind(kind).unwrap().extension),
+            filename.clone(),
             original.clone(),
         )
         .unwrap();
@@ -5945,9 +5961,13 @@ mod tests {
         };
         let wrong_bytes = if kind == "pptx" {
             super::tests::word_bytes("wrong kind")
+        } else if kind == "markdown" {
+            // Any text is valid Markdown, including a PDF signature.
+            vec![0xff]
         } else {
             b"%PDF-1.7".to_vec()
         };
+        let rejection = if kind == "markdown" { "valid UTF-8" } else { "match the document kind" };
         assert!(save_document_content(
             &a_dir,
             &a.db,
@@ -5956,7 +5976,7 @@ mod tests {
             doc.content_id.clone()
         )
         .unwrap_err()
-        .contains("match the document kind"));
+        .contains(rejection));
         let one = save(&a, &doc.id, &doc.content_id, "one");
         let offline = save(&a, &doc.id, &one.content_id, "two");
         assert_eq!(
@@ -6084,7 +6104,7 @@ mod tests {
                     r.get::<_, String>(0)
                 })
                 .unwrap(),
-                format!("Book.{}", editable_kind(kind).unwrap().extension)
+                filename
             );
             map.insert(
                 &mut vault.transact_mut(),
@@ -6117,10 +6137,9 @@ mod tests {
                 .content_id,
             two.content_id
         );
-        assert_eq!(
-            missing_files(&b.db.lock().unwrap()).unwrap()[0].file_id,
-            edited.content_id
-        );
+        let missing = missing_files(&b.db.lock().unwrap()).unwrap();
+        assert_eq!(missing[0].file_id, edited.content_id);
+        assert_eq!(missing[0].file_type, mime(kind));
         assert_eq!(
             publish_document(&b_dir, &b.db, doc.id.clone(), Some(two.content_id.clone()),)
                 .unwrap_err(),
@@ -6160,13 +6179,7 @@ mod tests {
         let copies = crate::list_documents(&b_dir, &b.db, None).unwrap();
         assert_eq!(copies.len(), 2);
         let copy = copies.iter().find(|d| d.id != doc.id).unwrap();
-        assert_eq!(
-            copy.name,
-            format!(
-                "Book (conflicted copy).{}",
-                editable_kind(kind).unwrap().extension
-            )
-        );
+        assert_eq!(copy.name, format!("Book (conflicted copy).{extension}"));
         assert!(crate::file_folders::file_folder_items(&b.db).unwrap().iter().any(|item|matches!(item,crate::file_folders::FileFolderItem::Placement{id,folder_id:Some(folder),..} if id==&copy.id && folder=="word-folder")));
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())
@@ -6214,7 +6227,7 @@ mod tests {
                 .find(|d| d.id == doc.id)
                 .unwrap()
                 .name,
-            format!("Book.{}", editable_kind(kind).unwrap().extension)
+            filename
         );
         assert_eq!(
             read_document_content(&b_dir, &b.db, copy.id.clone())

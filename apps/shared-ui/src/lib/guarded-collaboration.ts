@@ -1,4 +1,4 @@
-import Collaboration from "@tiptap/extension-collaboration";
+import Collaboration, { type CollaborationOptions } from "@tiptap/extension-collaboration";
 import type { Editor } from "@tiptap/core";
 import { Plugin, PluginKey, type PluginView } from "@tiptap/pm/state";
 import { ProsemirrorBinding, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
@@ -24,14 +24,14 @@ export function isSchemaReadOnly(editor: Editor) {
 }
 
 // All note editors, including hidden backfill editors, use this binding.
-export const GuardedCollaboration = Collaboration.extend({
+export const GuardedCollaboration = Collaboration.extend<CollaborationOptions & { projectSections?: boolean }>({
   addProseMirrorPlugins() {
     const fragment = this.options.fragment ?? this.options.document!.getXmlFragment(this.options.field);
     const doc = fragment.doc!;
     const editor = this.editor;
     let blocked = hasUnknownContent(fragment, editor.schema);
     let syncView: PluginView | undefined;
-    const projectsSections = Object.is(doc.share.get("default"), fragment);
+    const projectsSections = this.options.projectSections !== false && Object.is(doc.share.get("default"), fragment);
     if (projectsSections) {
       this.options.ySyncOptions = {
         ...this.options.ySyncOptions,

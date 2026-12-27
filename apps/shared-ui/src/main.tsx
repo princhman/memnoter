@@ -11,6 +11,7 @@ import { listenToMenu } from "./lib/app-events";
 import { startWindowEvents } from "./lib/desktop-windows";
 import { queryClient } from "./lib/query-client";
 import { fitToVisibleViewport } from "./lib/platform";
+import { preloadNoteFontsWhenIdle } from "./lib/preload-fonts";
 import "./App.css";
 import "katex/dist/katex.min.css";
 
@@ -42,4 +43,5 @@ void startWindowEvents()
         </QueryClientProvider>
       </React.StrictMode>,
     );
+    preloadNoteFontsWhenIdle();
   });

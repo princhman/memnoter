@@ -2,7 +2,7 @@ import { Mention } from "./mention";
 import { BlockEnter, codeFence } from "./block-enter";
 import { LiteralDollar } from "./literal-dollar";
 import { MarkdownPaste } from "./markdown-paste-plugin";
-import { getSchema, textblockTypeInputRule, type Editor, type AnyExtension } from "@tiptap/core";
+import { getSchema, textblockTypeInputRule, type Editor, type AnyExtension, type Node } from "@tiptap/core";
 import { CodeSpacing } from "@/lib/code-spacing";
 import { TabSpacing } from "@/lib/tab-spacing";
 import { HeadingNumbering } from "@/lib/heading-numbering";
@@ -35,6 +35,7 @@ import { ItalicCaret } from "@/lib/italic-caret";
 import { PdfTextQuote } from "./editor-schema/pdf-text-quotes";
 import type { WithCardTransfers } from "./cloze-clipboard";
 import { Flashcards } from "@/lib/flashcards";
+import { MarkdownClipboardImages, MarkdownLiteral, MarkdownSource, markdownListItem } from "./markdown-editor-schema";
 import { FoldableBlock } from "@/lib/foldable-block";
 
 // The note rail tracks the reading position itself. TipTap's default tracker
@@ -54,19 +55,20 @@ function publishOutline(editor: Editor, onUpdate: NonNullable<NoteExtensionOptio
   });
   editor.storage.tableOfContents.content = items;
   editor.storage.tableOfContents.anchors = items.map(item => item.dom);
-  onUpdate(items);
+  onUpdate(items, editor);
 }
 
 export type ImageTransfer = "paste" | "drop";
 
 type NoteExtensionOptions = {
   reduced?: boolean;
+  markdown?: boolean;
   document: Y.Doc;
   fragment?: Y.XmlFragment;
   ui?: { mention?: typeof Mention; pdfTextQuote?: typeof PdfTextQuote; mermaidView?: AnyExtension; inlineMath?: AnyExtension; mathBlock?: AnyExtension; savedImage?: typeof SavedImage; inlineImage?: typeof InlineImage; menus?: AnyExtension[] };
   insertImages?: (editor: Editor, files: File[], position: number, transfer?: ImageTransfer) => void;
   scrollContainer?: () => HTMLElement | null;
-  onTocUpdate?: (content: TableOfContentData) => void;
+  onTocUpdate?: (content: TableOfContentData, editor?: Editor) => void;
   onFirstRender?: () => void;
   sidebarSectionsEnabled?: () => boolean;
   withCardTransfers?: WithCardTransfers;
@@ -77,6 +79,7 @@ type NoteExtensionOptions = {
 export function noteExtensions({
   document,
   reduced = false,
+  markdown = false,
   fragment,
   ui = {},
   insertImages = () => {},
@@ -90,6 +93,7 @@ export function noteExtensions({
     StarterKit.extend({
       addExtensions() {
         return (this.parent?.() ?? []).map(extension => {
+          if (markdown && extension.name === "listItem") return markdownListItem(extension as Node);
           if (reduced && extension.name === "heading") {
             return extension.extend({ addKeyboardShortcuts: () => ({}), addInputRules: () => [] });
           }
@@ -114,10 +118,22 @@ export function noteExtensions({
       link: { openOnClick: false },
     }),
     ...(ui.mermaidView ? [ui.mermaidView] : []),
-    ui.mention ?? Mention,
+    ...(markdown ? [MarkdownSource, MarkdownLiteral, MarkdownClipboardImages] : [ui.mention ?? Mention]),
     NoteHighlight,
-    ...NoteTables,
-    MarkdownPaste,
+    ...NoteTables.map(extension => markdown && (extension.name === "tableCell" || extension.name === "tableHeader")
+      ? extension.extend({
+        addAttributes() {
+          return {
+            ...this.parent?.(),
+            markdownAlign: {
+              default: null,
+              renderHTML: (attrs: Record<string, unknown>) => ["left", "center", "right"].includes(String(attrs.markdownAlign))
+                ? { style: `text-align: ${attrs.markdownAlign}` } : {},
+            },
+          };
+        },
+      }) : extension),
+    markdown ? MarkdownPaste.configure({ file: true }) : MarkdownPaste,
     LiteralDollar,
     TabSpacing,
     CodeSpacing,
@@ -130,13 +146,13 @@ export function noteExtensions({
     TextSelectionHighlight,
     ui.inlineMath ?? InlineMath,
     ui.mathBlock ?? MathBlock,
-    reduced ? Flashcards.extend({ addCommands: () => ({}), addKeyboardShortcuts: () => ({}), addProseMirrorPlugins: () => [] }) : withCardTransfers ? Flashcards.configure({ withCardTransfers }) : Flashcards,
-    ui.pdfTextQuote ?? PdfTextQuote,
-    ...FoldableBlock,
+    ...(markdown ? [] : [reduced ? Flashcards.extend({ addCommands: () => ({}), addKeyboardShortcuts: () => ({}), addProseMirrorPlugins: () => [] }) : withCardTransfers ? Flashcards.configure({ withCardTransfers }) : Flashcards]),
+    ...(markdown ? [] : [ui.pdfTextQuote ?? PdfTextQuote]),
+    ...FoldableBlock.map(extension => markdown && extension.name === "detailsContent" ? extension.extend({
+      content: "block+",
+    }) : extension),
     ...(reduced ? [HeadingFold.extend({ addKeyboardShortcuts: () => ({}), addProseMirrorPlugins: () => [] })] : [
-      HeadingHieararchy,
-      SectionFocus,
-      Sections.configure({ sidebarSectionsEnabled }),
+      ...(markdown ? [] : [HeadingHieararchy, SectionFocus, Sections.configure({ sidebarSectionsEnabled })]),
       HeadingFold,
       HeadingNumbering,
     ]),
@@ -152,22 +168,22 @@ export function noteExtensions({
       onDestroy() {},
     }) : TableOfContents).configure({
       scrollParent: () => scrollContainer?.() ?? window,
-      onUpdate: onTocUpdate,
+      onUpdate: onTocUpdate && (content => onTocUpdate(content)),
     }),
     FindHighlights.configure({
       searchDebounceMs: 100,
       injectCSS: false,
     }),
-    GuardedCollaboration.configure({ document, fragment, onFirstRender }),
+    GuardedCollaboration.configure({ document, fragment, onFirstRender, projectSections: !markdown }),
     (ui.savedImage ?? SavedImage).configure({
       inline: false,
-      allowBase64: false,
+      allowBase64: markdown,
       HTMLAttributes: {
         class: "note-image",
       },
     }),
     (ui.inlineImage ?? InlineImage).configure({
-      allowBase64: false,
+      allowBase64: markdown,
       HTMLAttributes: {
         class: "note-image",
       },

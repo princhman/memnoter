@@ -36,6 +36,7 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -43,6 +44,7 @@ import {
   ContextMenuContent,
   ContextMenuGroup,
   ContextMenuItem,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import RenameModule from "./rename-module";
@@ -70,18 +72,21 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   // Shared by the pointer-positioned context menu and the "…" dropdown.
-  const items = (Item: typeof DropdownMenuItem | typeof ContextMenuItem) => (
+  const items = (Item: typeof DropdownMenuItem | typeof ContextMenuItem, Separator: typeof DropdownMenuSeparator | typeof ContextMenuSeparator) => (
     <>
       {isTauri() && <Item onClick={() => void openDesktopWindow(moduleId)}><ArrowUpRight />Open in new window</Item>}
+      {isTauri() && <Separator />}
       {sidebarSections && <Item onClick={() => {
         openSidebarSection(moduleId, { kind: "add" }, router);
       }}><Plus />Add section</Item>}
       {isTauri() && <Item onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Item>}
+      {(sidebarSections || isTauri()) && <Separator />}
       {isTauri() && <Item onClick={() => requestStudySettings(moduleId)}><SlidersHorizontal />{studySettingsLabel}</Item>}
       <Item onClick={() => setRenameOpen(true)}>
         <Pencil />
         Rename
       </Item>
+      <Separator />
       <Item variant="destructive" onClick={() => setDeleteOpen(true)}>
         <Trash2 />
         Delete
@@ -114,12 +119,12 @@ const ModuleMenu = ({ name, moduleId, children }: { name: string; moduleId: stri
           </DropdownMenuTrigger>
 
           <DropdownMenuContent>
-            <DropdownMenuGroup>{items(DropdownMenuItem)}</DropdownMenuGroup>
+            <DropdownMenuGroup>{items(DropdownMenuItem, DropdownMenuSeparator)}</DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuGroup>{items(ContextMenuItem)}</ContextMenuGroup>
+        <ContextMenuGroup>{items(ContextMenuItem, ContextMenuSeparator)}</ContextMenuGroup>
       </ContextMenuContent>
     </ContextMenu>
     <RenameModule

@@ -106,6 +106,10 @@ The orchestrator decides how work splits; the user doesn't have to.
 - Before moving a batch forward, re-read its issues' states and new replies.
   An issue the user moved back to **In Progress** goes back to work, whatever
   was approved before.
+- When the user mentions a future idea or wish, ask "Sounds like a new issue,
+  create one?" and say what you would put in it (title and Decisions in their
+  words). Create it once they agree.
+  <!-- 2026-12-19: "for future just say - sounds like a new issue, create one? and say what you are going to put in it" -->
 - Create Linear issues only when the user explicitly asks. During live pair
   sessions, track feedback by the user's item numbers in briefs and replies;
   do not create issues or upload their screenshots to Linear automatically.

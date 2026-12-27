@@ -7,7 +7,7 @@ import { DocxEditor, loadFolioMessages, type DocxEditorProps, type EditorMode, t
 import { computePanelLayout, PANEL_METRICS } from "@stll/folio-core/panel-layout";
 import { renderAllPagesNow } from "@stll/folio-core/layout-painter/renderPage";
 import { IntlProvider } from "use-intl";
-import { downloadDocument, printDocument, printSheets, type DocumentRecord, type PrintLayout } from "@/lib/documents";
+import { revealOrDownloadDocument, printDocument, printSheets, type DocumentRecord, type PrintLayout } from "@/lib/documents";
 import { isNativeHost } from "@/lib/backend";
 import { backgroundWordSave } from "@/lib/word-background-save";
 import { openWordDocument } from "@/lib/word-document-session";
@@ -304,7 +304,7 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     onZoom: value => { saveDocumentZoom(doc.id, value); fit.current = false; setFitWidth(false); editor.current?.setZoom(value); setZoom(Math.round(value * 100)); },
     onFitWidth: () => { saveDocumentZoom(doc.id, null); fit.current = true; setFitWidth(true); fitPages(); },
     onComment: () => { editor.current?.addComment(); setComments(true); },
-    onDownload: async () => { await downloadDocument({ id: await session.flushForDownload() }); },
+    onDownload: () => revealOrDownloadDocument(() => session.flushForDownload()),
     onPrint: () => { void printPages(editor.current); },
   };
   const needsPassword = !!loadError && /password|encrypt/i.test(loadError);

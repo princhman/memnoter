@@ -589,3 +589,88 @@ test("question rows retain geometry during reorder and only a two-second valid h
     assert.equal(await page.evaluate(() => localStorage.getItem("bank-folds")), readingFolds);
   } finally { await browser?.close(); await server.close(); }
 });
+
+test("switching notes keeps just-typed text and scroll, and closes the old note hidden", async () => {
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    const note = name => {
+      const doc = new Y.Doc();
+      doc.getXmlFragment("default").insert(0, [...Array(80).keys()].map(index => {
+        const block = new Y.XmlElement(index === 2 ? "mathBlock" : "paragraph");
+        const text = new Y.XmlText();
+        text.insert(0, index === 2 ? "x^2" : `${name} line ${index}`);
+        block.insert(0, [text]);
+        return block;
+      }));
+      return Array.from(Y.encodeStateAsUpdate(doc));
+    };
+    const states = { m1: note("Algebra"), m2: note("Biology") };
+    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${(states => {
+      window.saved = { m1: [], m2: [] };
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Algebra" }, { id: "m2", name: "Biology" }];
+        if (command === "get_content") return { state: states[args.moduleId], updates: window.saved[args.moduleId], files: [] };
+        if (command === "add_update") {
+          const update = { id: window.saved[args.moduleId].length + 1, bytes: args.bytes };
+          window.saved[args.moduleId].push(update);
+          return update;
+        }
+        return [];
+      } } });
+    }).toString()})(${JSON.stringify(states)});`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
+    const editor = page.locator(".tiptap[contenteditable=true]");
+    const open = async name => {
+      await page.getByRole("link", { name, exact: true }).click();
+      await editor.getByText(`${name} line 0`).waitFor();
+    };
+    await editor.getByText("Algebra line 0").waitFor();
+    // Desktop loads the note fonts while idle, before any formula needs them.
+    await page.waitForFunction(() => [...document.fonts].some(font => font.family.includes("KaTeX_Size2") && font.status === "loaded"));
+
+    await page.evaluate(() => {
+      const old = document.querySelector(".tiptap").editor;
+      window.outgoing = { editor: old, destroyed: 0, laidOut: [] };
+      const views = old.view.docView.children.filter(child => child.spec?.destroy);
+      window.outgoing.views = views.length;
+      for (const view of views) {
+        const destroy = view.spec.destroy.bind(view.spec);
+        view.spec.destroy = () => { window.outgoing.destroyed++; destroy(); };
+      }
+      const setProps = old.view.setProps.bind(old.view);
+      old.view.setProps = props => {
+        window.outgoing.laidOut.push(old.view.dom.getClientRects().length > 0);
+        setProps(props);
+      };
+    });
+    await editor.getByText("Algebra line 40").click();
+    await page.keyboard.press("End");
+    const scroller = page.locator(".app-scroll-container");
+    const scrollTop = await scroller.evaluate(element => element.scrollTop);
+    assert.ok(scrollTop > 0);
+    await page.keyboard.type(" kept");
+    await open("Biology");
+    await page.waitForFunction(() => window.outgoing.editor.isDestroyed);
+    const closed = await page.evaluate(() => ({ ...window.outgoing, editor: undefined }));
+    assert.ok(closed.views > 0);
+    assert.equal(closed.destroyed, closed.views, "every node view is destroyed");
+    assert.ok(closed.laidOut.length && !closed.laidOut.includes(true), "the closing redraw happens while hidden");
+
+    await open("Algebra");
+    await editor.getByText("Algebra line 40 kept").waitFor();
+    assert.ok(Math.abs(await scroller.evaluate(element => element.scrollTop) - scrollTop) <= 2, "the note returns to where it was scrolled");
+    const stored = new Y.Doc();
+    for (const bytes of [states.m1, ...await page.evaluate(() => window.saved.m1.map(update => Array.from(update.bytes)))]) {
+      Y.applyUpdate(stored, new Uint8Array(bytes));
+    }
+    assert.match(stored.getXmlFragment("default").toString(), /Algebra line 40 kept/);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});

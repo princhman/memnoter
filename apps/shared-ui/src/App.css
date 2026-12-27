@@ -2335,6 +2335,33 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
   padding: 2px 4px;
   border-radius: 8px;
 }
+.note-table-controls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.note-table-controls :is(.table-edge, .table-caret-toolbar) {
+  position: absolute;
+  pointer-events: auto;
+}
+.note-table-controls .table-edge-column {
+  left: var(--table-column-left);
+  top: var(--table-top);
+  width: var(--table-column-width);
+  overflow: hidden;
+  height: var(--table-height);
+}
+.note-table-controls .table-edge-row {
+  left: var(--table-left);
+  top: var(--table-row-top);
+  width: var(--table-width);
+}
+.note-table-controls .table-caret-toolbar {
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+}
 .table-selection-toolbar {
   max-width: min(100%, calc(100vw - 1rem));
   overflow: hidden;

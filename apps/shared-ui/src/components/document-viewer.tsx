@@ -16,7 +16,7 @@ export function DocumentViewer(props: ComponentProps<typeof PdfViewer>) {
     if (isNativeHost()) return;
     // Start the cold read alongside the lazy editor import. A mounted Word
     // editor owns revision changes, conflict handling and retries.
-    if (props.doc.kind === "docx" && props.doc.available) {
+    if ((props.doc.kind === "docx" || props.doc.kind === "markdown") && props.doc.available) {
       const session = openWordDocument(props.doc);
       if (!session.getSnapshot().bytes && !session.loading && !session.getSnapshot().error) void session.refresh(props.doc);
       return () => session.release();

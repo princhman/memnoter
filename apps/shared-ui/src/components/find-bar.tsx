@@ -48,11 +48,18 @@ function unhide(editor: Editor, match: { from: number; to: number }) {
 // Terms from a find request still to try, the first being the one searched.
 type PendingFind = { terms: string[]; editor: Editor; request: NonNullable<typeof findRequestStore.state> };
 
-export function FindBar() {
+export function FindBar({ scoped }: { scoped?: { editor: Editor | null; root: { current: HTMLElement | null } } }) {
   const router = useRouter();
   const { activeEditor } = useActiveEditor();
-  const editor = activeEditor?.editor ?? null;
-  const isReady = activeEditor?.isReady ?? false;
+  const editor = scoped ? scoped.editor : activeEditor?.editor ?? null;
+  const isReady = scoped ? !!editor : activeEditor?.isReady ?? false;
+  const scope = scoped?.root;
+  const acceptsFind = () => {
+    const focused = document.activeElement;
+    return scope ? !!scope.current?.contains(focused) : !focused?.closest("[data-markdown-document]");
+  };
+  const acceptsFindRef = useRef(acceptsFind);
+  acceptsFindRef.current = acceptsFind;
   const findRequest = useSelector(findRequestStore, (request) => request);
   const pendingFind = useRef<PendingFind | null>(null);
   useEffect(() => router.subscribe("onBeforeNavigate", ({ toLocation }) => {
@@ -203,6 +210,7 @@ export function FindBar() {
 
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!acceptsFindRef.current()) return;
       const find = action("find.open");
       const replace = action("find.replace");
       if ((bindsInJS(find, usesNativeMenuShortcuts()) && matchesShortcut(event, find.keys)) || matchesShortcut(event, replace.keys)) {
@@ -215,7 +223,7 @@ export function FindBar() {
       }
     };
     const handleFind = () => {
-      if (document.activeElement?.closest('.pdf-viewer, #pdf-toolbar')) return;
+      if (!acceptsFindRef.current() || document.activeElement?.closest('.pdf-viewer, #pdf-toolbar')) return;
       handlers.current.open(false);
     };
 
@@ -229,7 +237,7 @@ export function FindBar() {
 
   // Requests run once their note is open and has restored its view.
   useEffect(() => {
-    if (!findRequest || !editor || editor.isDestroyed || !isReady) return;
+    if (scoped || !findRequest || !editor || editor.isDestroyed || !isReady) return;
     if (findRequest.moduleId && findRequest.moduleId !== activeEditor?.moduleId) {
       return;
     }

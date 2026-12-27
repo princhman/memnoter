@@ -11,7 +11,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { Check, Ellipsis, Eraser, Highlighter, Lasso, Pencil, PenLine, Redo2, Undo2 } from "lucide-react";
 import { Button } from "./ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { DialogOverlay, DialogHeader, DialogFooter } from "./ui/dialog";
 import { menuRowClass, surfaceClass } from "./ui/surface";
 
@@ -298,7 +298,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
             ))}
           </DropdownMenuRadioGroup>
           <DropdownMenuItem onClick={() => void save(true)}>Save a copy</DropdownMenuItem>
-          {changed.current && <DropdownMenuItem variant="destructive" onClick={() => setConfirmingDiscard(true)}>Discard local changes</DropdownMenuItem>}
+          {changed.current && <><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => setConfirmingDiscard(true)}>Discard local changes</DropdownMenuItem></>}
         </DropdownMenuContent>
       </DropdownMenu>
       <Button size="sm" disabled={saving} onClick={() => void save(requiresCopy)}>{requiresCopy ? "Save a copy" : "Done"}</Button>
