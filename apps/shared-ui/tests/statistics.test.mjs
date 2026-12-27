@@ -166,15 +166,14 @@ test("every number matches the fixture", async () => {
   assert.deepEqual(await figures("Difficulty"), { Median: "53% | 8 cards" });
   await region("Hour of day").getByRole("button", { name: /^9:00.AM to 10:00.AM: 4 reviews, 75% correct$/ }).first().waitFor();
 
-  // The year's heatmap, with the deleted card's review and not the future one.
+  // The last 365 days' heatmap, with the deleted card's review and not the future one:
+  // seven days this year, both in December, 19 March 2025 and the five in June.
   const activity = region("Activity");
-  await activity.getByRole("heading", { name: "7 active days" }).waitFor();
-  await activity.getByText("12 reviews in 2026").waitFor();
+  await activity.getByRole("heading", { name: "15 active days" }).waitFor();
+  await activity.getByText("20 reviews in the last year").waitFor();
   await activity.getByText("Today, 5 reviews").waitFor();
-  await activity.getByLabel("Activity period").selectOption("2025");
-  // Both days in December, both in March and the five in June.
-  await activity.getByRole("heading", { name: "9 active days" }).waitFor();
-  await activity.getByLabel("Activity period").selectOption("2026");
+  // The page's period picker is the only one.
+  assert.equal(await activity.getByLabel("Activity period").count(), 0);
 
   // Arrows move along the bars, and the focused one is named below.
   const due = region("Future due");
@@ -328,6 +327,11 @@ test("expanding modules restores their place and a section grades only its own c
     await expand.waitFor();
     assert.equal(await part.getByRole("button", { name: /^Rhythms/ }).count(), 0);
     await expand.click();
+    // Subsections start folded under their section.
+    const zebra = part.getByRole("button", { name: "Show sections in Zebra findings" });
+    await zebra.waitFor();
+    assert.equal(await part.getByRole("button", { name: /^Rhythms/ }).count(), 0);
+    await zebra.click();
     const rhythm = part.getByRole("button", { name: /^Rhythms/ });
     await rhythm.waitFor();
     assert.deepEqual(

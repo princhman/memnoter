@@ -24,7 +24,7 @@ and profiling details.
 
 | Command | Use |
 | --- | --- |
-| `pnpm check:ci` | What CI runs, plus the iOS build on the Mac. Run before a code PR; `--quick` skips the iOS build. |
+| `pnpm check:ci` | What CI runs, plus the iOS build on the Mac. Slow: GitHub runs it on the PR, so run it locally only when asked. `--quick` skips the iOS build. |
 | `pnpm test` | shared-ui tests. One file: `node --experimental-strip-types --import ./tests/support/register.mjs --test tests/<name>.test.mjs` in `apps/shared-ui`. |
 | `cargo test -p memnoter-core` | Core tests. |
 | `pnpm dev:device` | LAN shared-ui server for `scripts/ios-install.sh --live` Debug installs. |
@@ -45,12 +45,32 @@ Never run a dev server in the foreground of a tool call.
 - **Docs only:** Check the full PR diff with `git diff --check origin/main`
   and read the changed guidance for consistency. Skip builds, application
   tests, simulator checks and Sol review when only documentation changed.
-- **Before a code PR:** Run `pnpm check:ci`.
+- **Code changes:** follow "Show first, test after approval".
 - **iOS code changes:** CI has no iOS job. If your diff touches `apps/ios/` or
-  `apps/apple-shared/`, run `pnpm check:ci` on the Mac and the simulator tests
-  in `apps/ios/README.md` (Tests: iPad, then the phone suite on an iPhone)
-  before you push, and report the results. Skip this when nothing under those
-  folders changed.
+  `apps/apple-shared/`, commit, then run `scripts/check-ios.sh` on the Mac
+  (iPad, then the phone suite) after approval and before you open the PR, and
+  report the results. Skip this when nothing under those folders changed.
+
+## Show first, test after approval
+
+1. **Build it.** Run only the type check and the test files closest to the
+   change. "Run the relevant checks" in a request means this.
+2. **Show it.** For anything the user can see, put the recording or screenshot
+   in your chat reply and in the issue's **Evidence** section, in the same
+   turn. Uploading a file without showing it doesn't count.
+3. **Stop and ask for approval.** Push the branch, but don't open a PR, run
+   full suites or start a review loop yet. This overrides any default to open
+   a PR straight away.
+4. **If the user asks for changes, show it again.** Make the change, record new
+   proof, and put it in chat and on the issue in the same turn. Then stop and
+   ask again. Approval covers only the version the user saw: if something
+   visible changes later, including from a review or test fix, show it again
+   before moving on.
+5. **After approval,** add any regression test, run lint, build and the related
+   tests, then open a draft PR. GitHub runs the full suite.
+
+Changes with nothing to see skip steps 2 to 4. Never hold back a result while a
+check runs. If a test also fails on `main`, say so and move on.
 
 ## One platform first
 
@@ -72,7 +92,8 @@ shared-ui also changes iPad and desktop) and which one you actually checked.
 ## Issues and decisions
 
 The Linear issue description is the spec. Its sections are **Done means** (one
-concrete scenario), **First platform**, **Evidence required** and **Decisions**.
+concrete scenario), **First platform**, **Evidence required**, **Evidence** and
+**Decisions**.
 
 - Use local agents in Linear Workbench. Keep questions, answers, proof and
   approvals together in the user's Workbench session. Delegates send these
@@ -100,6 +121,20 @@ Every handback and PR says which level it reached, and on which platform:
 "Built", "installed", "launched", "registered" and "green CI" are not levels.
 Say what you saw, not what you ran. If the issue asks for a level you couldn't
 reach, say so and why.
+
+Attach proof to the issue without being asked. Once you've checked a
+recording or screenshot at any level, add it to the issue description under
+**Evidence**, after **Evidence required**. Give the level, the platform and
+device, the build stamp or commit, the date, and a sentence on what it shows.
+Then add the uploaded Markdown for each MP4 and PNG. The
+orchestrator does this; delegates send their uploads to it.
+
+Keep only current proof on the issue. When new proof replaces old, add the new
+one first, then remove the outdated videos, screenshots and text from the
+description and from agent comments. Delete an agent comment if nothing current
+is left in it. Keep proof for other platforms if it still matches the current
+version. Never delete the user's comments or anything in **Decisions**; resolve
+the user's threads once they're settled.
 
 ## Shared checkout
 
@@ -148,7 +183,8 @@ Other agents often have uncommitted work in the same checkout.
   A still alone is enough for a static change. Lead with what to look for.
 - Upload each file with Linear's `prepare_file_upload` and Workbench's
   `upload_file`. After success, put the returned Markdown unchanged on its
-  own line. Local paths won't display on the user's phone.
+  own line. Local paths won't display on the user's phone. Put the same
+  Markdown in the issue's **Evidence** section (see "Evidence").
 
 ## Data safety
 
@@ -194,7 +230,8 @@ existing PR. Group related changes from the same round when ready together.
 Use `Fixes PRI-<n>` in commits for completed issues and `Refs PRI-<n>` for
 unfinished ones.
 
-Record the outcome on each ready issue and move it to **In Review**,
+Record the outcome and its proof (see "Evidence") on each ready issue and
+move it to **In Review**,
 including behaviour-only fixes supported by checks alone. Share the PR link
 and proof in the original Workbench session, then stop. Leave CI and review
 notifications to Linear. Only follow up on failures, feedback or merges

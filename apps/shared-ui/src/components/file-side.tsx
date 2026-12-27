@@ -9,7 +9,7 @@ import { useModules } from "@/lib/modules";
 import { PdfQuoteNavigation } from "@/lib/pdf-quote-navigation";
 import { documentName } from "@/lib/pdf-state";
 import { acceptsPanelShortcut, action, matchesShortcut } from "@/lib/shortcuts";
-import { toggleTab, useRegisterSide } from "@/lib/side-panel";
+import { toggleTab, useRegisterSide, type PageTab } from "@/lib/side-panel";
 import { SidePanelTabs, useSideTabbed } from "./side-panel-tabs";
 import { useDocuments } from "@/lib/use-documents";
 import { DocumentViewer } from "./document-viewer";
@@ -101,7 +101,7 @@ export function FileWithSide({ doc, children }: { doc: DocumentRecord; children:
   const chat = useChatShowing();
   const root = useRef<HTMLDivElement>(null);
   const shown = side.open && !chat;
-  const show = useCallback((view: FileSideView) => updateFileSide(doc.id, { open: true, view }), [doc.id]);
+  const show = useCallback((view: PageTab) => { if (view !== "preview") updateFileSide(doc.id, { open: true, view }); }, [doc.id]);
   const close = useCallback(() => updateFileSide(doc.id, { open: false }), [doc.id]);
   const setWidth = useCallback((width: number) => updateFileSide(doc.id, { width }), [doc.id]);
   useRegisterSide(HAS_FILE_SIDE ? { page: `file:${doc.id}`, tabs: ["note", "files"], view: side.view,

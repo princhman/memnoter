@@ -23,6 +23,10 @@ async function launchDesktop(version, existing = false) {
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
       if (command === 'plugin:app|version') return localStorage.getItem('test-installed-version') ?? version;
       if (command === 'plugin:updater|check') return null;
+      if (command === 'launch_onboarding_sandbox') {
+        window.sandboxLaunches = (window.sandboxLaunches ?? 0) + 1;
+        return;
+      }
       if (command === 'plugin:opener|open_url') {
         window.openedHelpLink = args.url;
         return;
@@ -70,7 +74,7 @@ test('Help shows an update dot until the menu is opened once per version', async
   } finally { await page.close(); }
 });
 
-test('desktop Help opens shortcuts and sends links to the external opener', async () => {
+test('desktop Help opens shortcuts and sends links to the external opener, and Help and About launch the tour sandbox', async () => {
   const page = await launchDesktop('0.2.0', true);
   const menu = page.getByRole('menu');
   const item = name => menu.getByRole('menuitem', { name, exact: true });
@@ -88,7 +92,7 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
     await help(page).click();
     await menu.waitFor();
     assert.deepEqual((await menu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
-      ['Keyboard shortcuts ?', "What's new", 'Send feedback', 'Download apps']);
+      ['Keyboard shortcuts ?', 'Take the tour', 'Help and support', "What's new", 'Report a bug', 'Send feedback', 'Get Memnoter for iPhone and iPad']);
     const [buttonBox, menuBox] = await Promise.all([help(page).boundingBox(), menu.boundingBox()]);
     assert.ok(menuBox.y + menuBox.height < buttonBox.y, 'Help opens above its button');
     await screenshot('help-menu-light');
@@ -114,13 +118,18 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
     for (const [name, url] of [
       ["What's new", 'https://memnoter.com/changelog#v0.2.0'],
       ['Send feedback', 'mailto:hello@memnoter.com'],
-      ['Download apps', 'https://memnoter.com/#download'],
+      ['Get Memnoter for iPhone and iPad', 'https://memnoter.com/#download'],
     ]) {
       await help(page).click();
       await item(name).click();
       await page.waitForFunction(url => window.openedHelpLink === url, url);
       await menu.waitFor({ state: 'hidden' });
     }
+
+    await help(page).click();
+    await item('Take the tour').click();
+    await page.waitForFunction(() => window.sandboxLaunches === 1);
+    assert.equal(await page.getByRole('dialog', { name: 'Memnoter onboarding tour' }).count(), 0);
 
     await page.getByRole('button', { name: 'Add module' }).click();
     await page.getByRole('menuitem', { name: 'New module' }).click();
@@ -134,6 +143,12 @@ test('desktop Help opens shortcuts and sends links to the external opener', asyn
     await editor.press('?');
     assert.equal(await editor.innerText(), '?');
     assert.equal(await shortcuts(page).isVisible(), false);
+
+    await page.goto(`${appOrigin()}/settings`);
+    await page.getByRole('button', { name: 'About', exact: true }).click();
+    await page.getByRole('button', { name: 'Take the tour', exact: true }).click();
+    await page.waitForFunction(() => window.sandboxLaunches === 1);
+    assert.equal(await page.getByRole('dialog', { name: 'Memnoter onboarding tour' }).count(), 0);
   } finally { await page.close(); }
 });
 

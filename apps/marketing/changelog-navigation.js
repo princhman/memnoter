@@ -31,6 +31,9 @@ if (headings.length) {
     activeLink?.removeAttribute('aria-current');
     current.setAttribute('aria-current', 'location');
     activeLink = current;
+    // The outline scrolls without a scroll bar, so keep the current release in it.
+    const top = current.offsetTop - outline.clientHeight / 2;
+    if (outline.scrollHeight > outline.clientHeight) outline.scrollTo({ top });
   }
 
   function scheduleUpdate() {

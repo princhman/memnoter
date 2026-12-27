@@ -200,6 +200,10 @@ pub(crate) fn migrate_update_ids(conn: &Connection) -> CommandResult<()> {
 }
 
 pub(crate) fn open_db(app_dir: &Path) -> CommandResult<Db> {
+    open_db_with_mode(app_dir, false)
+}
+
+pub(crate) fn open_db_with_mode(app_dir: &Path, offline_sandbox: bool) -> CommandResult<Db> {
     std::fs::create_dir_all(app_dir).map_err(db_err)?;
 
     let db_path = app_dir.join("main.db");
@@ -214,10 +218,11 @@ pub(crate) fn open_db(app_dir: &Path) -> CommandResult<Db> {
     .map_err(db_err)?;
     migrate(&conn)?;
     #[cfg(debug_assertions)]
-    if !matches!(
+    let offline_sandbox = offline_sandbox || !matches!(
         std::fs::symlink_metadata(app_dir.join(crate::sync::OFFLINE_PREVIEW_MARKER)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    ) {
+    );
+    if offline_sandbox {
         crate::sync::lock_offline_preview(&conn)?;
     }
     conn.execute_batch(

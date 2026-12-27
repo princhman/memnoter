@@ -4,7 +4,7 @@ import { reviewActionsStore } from "@/lib/review-actions";
 import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
 import { RenameDocumentDialog } from "./document-actions";
 import { MiddleTruncate } from "./middle-truncate";
-import { closeOpenWorksheet, useAnyWorksheetOpen, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
+import { closeOpenWorksheet, setWorksheetCrumbSlot, useAnyWorksheetOpen, WORKSHEET_CRUMB_SLOT } from "@/lib/pdf-pane";
 import { useModules } from "@/lib/modules";
 import { useDocuments } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
@@ -64,6 +64,7 @@ export function FileBreadcrumb() {
     search.section ? liveSection ?? search.section[search.section.length - 1]
       : search.part ? modules?.find(module => module.id === search.module)?.name || "Untitled module" : "Today"
   ) : undefined;
+  const todoSubview = isTodo && (search as { view?: string }).view === "today" ? "Today" : undefined;
   const reviewSubview = isCards ? "Cards" : isStatistics ? "Statistics" : studyTitle;
   const bankEnabled = useBankGate();
   const page = isQuestions ? "questions" : isFiles ? "files" : isReview || reviewSubview ? "review" : isTodo ? "todo" : bankEnabled && modulePage === "questions" ? "questions" : "notes";
@@ -93,6 +94,7 @@ export function FileBreadcrumb() {
         break;
       case "todo":
       case "review":
+        if (todoSubview) { void navigate({ to: "/todo", search: scopedModuleId ? { module: scopedModuleId } : {} }); break; }
         if (reviewSubview) { backToReview(); break; }
         document.querySelector("main.app-scroll-container")?.scrollTo(0, 0);
         break;
@@ -101,7 +103,7 @@ export function FileBreadcrumb() {
 
   return (
     <>
-      {!desktop && <div id={WORKSHEET_CRUMB_SLOT} className="flex min-w-0 items-center empty:hidden" />}
+      {!desktop && <div id={WORKSHEET_CRUMB_SLOT} ref={setWorksheetCrumbSlot} className="flex min-w-0 items-center empty:hidden" />}
       <div className={cn("w-full min-w-0 overflow-hidden", desktop && "-ml-1.5 pl-1.5", worksheet && !desktop && "hidden")}>
         <Breadcrumb className="@container/path">
           <FileBreadcrumbList>
@@ -121,13 +123,19 @@ export function FileBreadcrumb() {
                     moduleId={scopedModuleId}
                     onNotes={() => editor?.commands.showDocument()}
                     onReview={reviewSubview ? backToReview : undefined}
-                    onSectionRoot={desktop || reviewSubview ? onSectionRoot : undefined}
+                    onSectionRoot={desktop || reviewSubview || todoSubview ? onSectionRoot : undefined}
                   />
                 </BreadcrumbItem>
                 {reviewSubview && <>
                   <BreadcrumbSeparator>›</BreadcrumbSeparator>
                   <BreadcrumbItem className="min-w-0">
                     <BreadcrumbPage className="min-w-0" data-tauri-drag-region="deep"><MiddleTruncate text={reviewSubview} /></BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>}
+                {todoSubview && <>
+                  <BreadcrumbSeparator>›</BreadcrumbSeparator>
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbPage className="min-w-0" data-tauri-drag-region="deep">{todoSubview}</BreadcrumbPage>
                   </BreadcrumbItem>
                 </>}
                 {pdf && <>
@@ -149,7 +157,7 @@ export function FileBreadcrumb() {
               {worksheet && <BreadcrumbSeparator>›</BreadcrumbSeparator>}
               <BreadcrumbItem className={cn(!worksheet && "hidden")}>
                 {/* The Questions label performs the back action on desktop. */}
-                <div id={WORKSHEET_CRUMB_SLOT} className="[&_button]:hidden" />
+                <div id={WORKSHEET_CRUMB_SLOT} ref={setWorksheetCrumbSlot} className="[&_button]:hidden" />
               </BreadcrumbItem>
             </>}
           </FileBreadcrumbList>

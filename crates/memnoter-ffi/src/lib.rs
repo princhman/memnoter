@@ -72,7 +72,7 @@ impl MemnoterCore {
             .map_err(Into::into)
     }
     pub fn free_recording_name(&self, base: String) -> Result<String, MemnoterError> {
-        memnoter_core::free_recording_name(self.core.data_dir(), &self.core.db, base)
+        memnoter_core::free_recording_name(self.core.data_dir(), &self.core.db, base, None)
             .map_err(Into::into)
     }
     /// A synchronous launch-time check; the host owns the background executor.

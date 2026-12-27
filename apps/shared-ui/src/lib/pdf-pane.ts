@@ -50,22 +50,28 @@ export function rememberWorksheet(moduleId: string, id: string | null) {
 }
 export const worksheetPdfRequest = createStore<{ moduleId: string; attemptId: string; documentId: string } | null>(null);
 
-// Track open attempts independently of whether their surface is visible.
+// Track open attempts independently of whether their surface is visible. Two
+// question banks of one module can be mounted at once (a page leaving while the
+// next arrives), so each registers on its own and removes only itself.
 const worksheetModules = createStore<readonly { moduleId: string; close: () => void }[]>([]);
-export function setWorksheetOpen(moduleId: string, close: (() => void) | null) {
-  worksheetModules.setState(list => {
-    if (!close) return list.filter(entry => entry.moduleId !== moduleId);
-    if (list.some(entry => entry.moduleId === moduleId)) return list;
-    return [...list, { moduleId, close }];
-  });
+export function setWorksheetOpen(moduleId: string, close: () => void) {
+  const entry = { moduleId, close };
+  worksheetModules.setState(list => [...list, entry]);
+  return () => worksheetModules.setState(list => list.filter(other => other !== entry));
 }
+/** Closes the module's open worksheet in every bank showing it, or every open worksheet. */
 export function closeOpenWorksheet(moduleId?: string) {
-  const entry = moduleId ? worksheetModules.state.find(entry => entry.moduleId === moduleId) : worksheetModules.state[0];
-  entry?.close();
+  const target = moduleId ?? worksheetModules.state[0]?.moduleId;
+  for (const entry of worksheetModules.state.filter(entry => entry.moduleId === target)) entry.close();
 }
 export function useAnyWorksheetOpen() { return useSelector(worksheetModules, list => list[0]?.moduleId ?? null); }
 // Root header slots a desktop worksheet portals its back/title and controls into.
 export const WORKSHEET_CRUMB_SLOT = "worksheet-crumb-slot";
+// The breadcrumb can be redrawn while a worksheet stays open, so the worksheet follows the live slot.
+export const worksheetCrumbSlot = createStore<HTMLElement | null>(null);
+export const setWorksheetCrumbSlot = (element: HTMLElement | null) => {
+  if (element || worksheetCrumbSlot.state) worksheetCrumbSlot.setState(() => element);
+};
 export const WORKSHEET_ACTIONS_SLOT = "worksheet-actions-slot";
 export function useWorksheetOpen(moduleId: string) { return useSelector(worksheetModules, list => list.some(entry => entry.moduleId === moduleId)); }
 export function usePdfPane(moduleId: string, { worksheetSurfaceVisible = true } = {}) {

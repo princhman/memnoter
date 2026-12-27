@@ -1,3 +1,5 @@
+import { Onboarding } from "@/components/onboarding";
+import { onboardingAvailable } from "@/lib/onboarding";
 import { useModuleSectionNavigation, useModuleSectionScope } from "@/components/module-section-menu";
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
@@ -36,6 +38,7 @@ import { useAnyWorksheetOpen, WORKSHEET_ACTIONS_SLOT } from "@/lib/pdf-pane";
 import { ModuleReviewButton } from "@/components/module-review-button";
 import { AgentDock } from "@/components/agent/dock";
 import { SidePanelButton } from "@/components/side-panel-tabs";
+import { setSidePanelHeaderSlot, useDockedPanelWidth } from "@/lib/side-panel";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { UndoRedo } from "@/components/undo-redo";
 import { LectureButton } from "@/components/lecture-button";
@@ -196,6 +199,7 @@ const NormalRootLayout = () => {
   const openStatistics = useOpenStatistics();
   useStatisticsShortcut(openStatistics);
   const compactPdfHeader = IS_IPAD && isPdfReader;
+  const dockedPanel = useDockedPanelWidth();
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();
@@ -306,7 +310,8 @@ const NormalRootLayout = () => {
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             {/* Tauri's deep region includes noninteractive breadcrumb wrappers,
                 while links, buttons, inputs and menu items block dragging. */}
-            <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}>
+            <header data-tauri-drag-region="deep" className={`app-header relative z-40 flex shrink-0 items-center bg-background ${compactPdfHeader ? "h-11" : "min-h-8 flex-wrap"}`}
+              style={dockedPanel ? { paddingRight: dockedPanel, "--docked-panel-width": `${dockedPanel}px` } as CSSProperties : undefined}>
               <div className={`app-header-path flex items-center ${compactPdfHeader ? "min-w-0" : "h-8 flex-1"}`}>
                 <FileBreadcrumb />
               </div>
@@ -318,8 +323,14 @@ const NormalRootLayout = () => {
                 <ModuleReviewAction />
                 <LectureButton notePage={matchedNote} />
                 {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
-                <SidePanelButton />
+                {!dockedPanel && <SidePanelButton />}
               </div>
+              {/* Over a docked panel: its tabs and the button that hides it, so the panel reaches the top. */}
+              {/* In the header's top row, beside the path, however many rows the header wraps to. */}
+              {!!dockedPanel && <div data-tauri-drag-region="deep" className="absolute inset-y-0 right-0 flex items-start border-l-4 border-border pr-3" style={{ width: dockedPanel }}>
+                <div ref={setSidePanelHeaderSlot} data-tauri-drag-region="deep" className="flex h-8 min-w-0 flex-1 items-center" />
+                <div className="flex h-8 shrink-0 items-center"><SidePanelButton /></div>
+              </div>}
             </header>
 
             <UpdateNotice />
@@ -351,6 +362,7 @@ const NormalRootLayout = () => {
           <CommandPalette cardScope={sectionScope} />
           <TodoCapture />
           <BackupEditsDialog />
+          {onboardingAvailable && <Onboarding />}
         </SidebarProvider>
       </MentionProvider></ActiveEditorProvider>
 

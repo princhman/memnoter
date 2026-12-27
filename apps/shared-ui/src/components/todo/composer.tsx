@@ -11,8 +11,10 @@ import { ModuleControl } from "./module-control";
 export type ComposedTodo = { title: string; dueOn?: string; moduleId?: string };
 
 // The add row, shared by the page and quick capture.
-export function TodoComposer({ today, moduleId, chooseModule = false, large = false, initialTitle = "", inputRef, onSubmit, onArrowDown }: {
+export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = false, large = false, initialTitle = "", inputRef, onSubmit, onArrowDown }: {
   today: Date;
+  // Where a todo goes when nothing else dates it, such as the Today view.
+  defaultDueOn?: string;
   moduleId?: string;
   // Offers a module when the surroundings do not already give one.
   chooseModule?: boolean;
@@ -30,7 +32,7 @@ export function TodoComposer({ today, moduleId, chooseModule = false, large = fa
   const [chosenModule, setChosenModule] = useState<string>();
   const [dateOpen, setDateOpen] = useState(false);
   const parsed = picked === undefined ? parseTrailingDate(value, today) : null;
-  const dueOn = picked === undefined ? parsed?.dueOn : picked ?? undefined;
+  const dueOn = picked === undefined ? parsed?.dueOn ?? defaultDueOn : picked ?? undefined;
   // On the page the controls stay out of the way until there is a todo to date.
   const shown = large || !!value;
   // While they fade out they keep what they showed.

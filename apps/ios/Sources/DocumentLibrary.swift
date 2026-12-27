@@ -17,7 +17,7 @@ enum DocumentImport {
     struct Outcome { var warnings: [String] = [] }
 
     /// Stores one picked file or folder in the module. Call while the file's security grant is live.
-    @MainActor static func store(_ url: URL, in moduleId: String, client: CoreClient, session: WebSession?) async throws -> Outcome {
+    @MainActor static func store(_ url: URL, in moduleId: String?, client: CoreClient, session: WebSession?) async throws -> Outcome {
         let kind = url.pathExtension.lowercased()
         let directory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
         guard !directory, let limit = conversionLimits[kind] else {
@@ -127,7 +127,7 @@ enum NewDocumentKind: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Stores a blank document in the module through the same core command as an import.
-    @MainActor func create(in moduleId: String, client: CoreClient) async throws -> LibraryDocument {
+    @MainActor func create(in moduleId: String?, client: CoreClient) async throws -> LibraryDocument {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }

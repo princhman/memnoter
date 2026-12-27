@@ -12,6 +12,7 @@ type Handler = (event: { event: string; id: number; payload: unknown }) => void;
 declare global {
   interface Window {
     webkit?: { messageHandlers?: { memnoter?: { postMessage(message: NativeMessage): void } } };
+    __MEMNOTER_ONBOARDING_SANDBOX__?: boolean;
     __memnoterBridge: {
       resolve(id: string, resultJson: unknown): void;
       reject(id: string, message: string): void;
@@ -29,6 +30,7 @@ export function desktopWindowLabel(): string | null {
     return "main";
   }
 }
+export const isOnboardingSandbox = () => isTauri() && window.__MEMNOTER_ONBOARDING_SANDBOX__ === true;
 export const isSecondaryWindow = () => desktopWindowLabel()?.startsWith("note-") ?? false;
 export const windowViewStorage = () => isSecondaryWindow() ? sessionStorage : localStorage;
 export const isNativeHost = () => !isTauri() && !!window.webkit?.messageHandlers?.memnoter;
@@ -81,7 +83,7 @@ export async function call<T>(command: string, args?: object): Promise<T> {
 
 function dispatchCall<T>(command: string, args?: object): Promise<T> {
   if (!isNativeHost()) {
-    const shell = command.startsWith("plugin:") || ["set_update_installing", "open_window", "show_main_settings", "request_desktop_file", "primary_window_ready", "confirm_window_close", "cancel_window_exit", "request_restart", "confirm_exit", "confirm_restart", "set_editor_history", "pick_documents", "pick_local_backup_folder", "pick_import_folder", "pick_import_image_folder", "read_import_images", "pick_anki_package", "close_anki_package", "edit_drawing", "drawing_committed", "check_spelling", "add_to_dictionary", "spelling_languages", "set_spelling_language", "recording_status", "recording_configure", "recording_download", "recording_cancel_download", "recording_delete_model", "recording_start", "recording_stop", "recording_take_saved", "recording_progress", "recording_retry", "recording_cut", "recording_wav", "recording_seconds", "recording_close_asked", "recording_stop_and_close"].includes(command);
+    const shell = command.startsWith("plugin:") || ["set_update_installing", "open_window", "show_main_settings", "request_desktop_file", "primary_window_ready", "confirm_window_close", "cancel_window_exit", "request_restart", "confirm_exit", "confirm_restart", "set_editor_history", "pick_documents", "pick_local_backup_folder", "pick_import_folder", "pick_import_image_folder", "read_import_images", "pick_anki_package", "close_anki_package", "edit_drawing", "drawing_committed", "convert_ink", "edit_handwriting", "handwriting_committed", "check_spelling", "add_to_dictionary", "spelling_languages", "set_spelling_language", "recording_status", "recording_configure", "recording_download", "recording_cancel_download", "recording_delete_model", "recording_start", "recording_stop", "recording_take_saved", "recording_progress", "recording_retry", "recording_cut", "recording_wav", "recording_seconds", "recording_close_asked", "recording_stop_and_close"].includes(command);
     return (shell ? invoke<T>(command, args as Record<string, unknown> | undefined)
       : invoke<T>("core", { command, args: args ?? {} })).catch(error => {
         throw new Error(typeof error === "object" && error !== null && "message" in error ? String(error.message) : String(error));
@@ -134,20 +136,21 @@ export const capabilities = {
   get drawing() { return isTauri(); },
   get worksheetDrawing() { return isTauri() || isNativeHost(); },
   get nativeViewState() { return isNativeHost(); },
-  get nativeMenu() { return isTauri() && IS_MAC; },
-  get nativeHistory() { return isTauri(); },
-  get updates() { return isTauri() && !isSecondaryWindow(); },
-  get localBackup() { return isTauri() && !isSecondaryWindow(); },
+  get nativeMenu() { return isTauri() && IS_MAC && !isOnboardingSandbox(); },
+  get nativeHistory() { return isTauri() && !isOnboardingSandbox(); },
+  get updates() { return isTauri() && !isSecondaryWindow() && !isOnboardingSandbox(); },
+  get localBackup() { return isTauri() && !isSecondaryWindow() && !isOnboardingSandbox(); },
   get folderImport() { return isTauri(); },
-  get windowControls() { return isTauri(); },
+  get windowControls() { return isTauri() && !isOnboardingSandbox(); },
   // WebView2 spell checks with the Windows checker, which the shell can ask.
-  get spelling() { return isTauri() && IS_WINDOWS; },
+  get spelling() { return isTauri() && IS_WINDOWS && !isOnboardingSandbox(); },
   get fullscreenLayout() { return IS_IOS; },
   get appVersion() { return isTauri(); },
   get appExit() { return isTauri(); },
 };
 
 export function openExternalLink(href: string) {
+  if (isOnboardingSandbox()) return;
   if (isNativeHost()) { void call("open_external_link", { href }).catch(error => console.error("Failed to open link", error)); return; }
   if (!isTauri()) { window.open(href, "_blank", "noopener,noreferrer"); return; }
   void import("@tauri-apps/plugin-opener").then(({ openUrl }) => openUrl(href))

@@ -4,11 +4,13 @@ import { dueCountsKey, type CardCounts } from "./card-sync";
 import { applySavedContent, readNoteContent } from "./content";
 import { isNoteFromNewerVersion, noteSchema } from "./editor-schema";
 import { headingNumbers } from "./heading-numbering";
+import { headingTitleHtml } from "./latex-render";
 import { outline } from "./outline";
 import { orderedNoteJSON } from "./section-order";
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 
-export type ReviewHeading = { id: string | null; path: string[]; number?: string };
+// `titleHtml` is the title with its inline math drawn, for headings that have some.
+export type ReviewHeading = { id: string | null; path: string[]; number?: string; titleHtml?: string };
 
 async function reviewHeadings(moduleId: string): Promise<ReviewHeading[]> {
   const doc = new Y.Doc();
@@ -17,11 +19,17 @@ async function reviewHeadings(moduleId: string): Promise<ReviewHeading[]> {
     if (isNoteFromNewerVersion(doc) || doc.store.pendingStructs || doc.store.pendingDs) return [];
     const note = noteSchema().nodeFromJSON(orderedNoteJSON(doc));
     const numbers = headingNumbers(note);
-    return outline(note).map(heading => ({
-      id: heading.id,
-      path: [...heading.ancestors.map(item => item.title), heading.title],
-      number: numbers.get(heading.pos),
-    }));
+    return outline(note).map(heading => {
+      const node = note.nodeAt(heading.pos);
+      let math = false;
+      node?.forEach(child => { if (child.type.name === "inlineMath") math = true; });
+      return {
+        id: heading.id,
+        path: [...heading.ancestors.map(item => item.title), heading.title],
+        number: numbers.get(heading.pos),
+        titleHtml: node && math ? headingTitleHtml(node) : undefined,
+      };
+    });
   } finally {
     doc.destroy();
   }
@@ -57,7 +65,7 @@ export function reviewSectionsQuery(moduleId: string, cutoff: number | null) {
         ordered.push({ ...row, ...heading });
       }
       // An imported or temporarily unavailable note can still have saved cards.
-      return [...ordered, ...[...remaining.values()].map(row => ({ ...row, id: null, number: undefined }))]
+      return [...ordered, ...[...remaining.values()].map(row => ({ ...row, id: null, number: undefined, titleHtml: undefined }))]
         .map(({ laterNew, laterLearning, laterReview, ...row }) => ({
           ...row,
           laterToday: { new: laterNew, learning: laterLearning, review: laterReview },

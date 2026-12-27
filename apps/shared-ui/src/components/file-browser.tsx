@@ -875,7 +875,7 @@ export function FileBrowser({
           }
         }}>
         {!compact && <UnassignedTopDropTarget enabled={canDropAtRoot(null)} />}
-        <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-md gap-6 px-4 py-8"}`}>
+        <div ref={hoverBoundary} onPointerLeave={clearRowHover} className={`mx-auto grid w-full grid-cols-1 ${compact ? "gap-2 px-2 pt-1 pb-9" : "max-w-(--page-width) gap-6 px-4 py-8"}`}>
           {problem && <p role="alert" className="text-center text-sm text-destructive [overflow-wrap:anywhere]">{problem.message}</p>}
           {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
           {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <div className="flex flex-col items-center gap-2 px-2 py-4 text-center text-sm text-muted-foreground">

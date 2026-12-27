@@ -16,6 +16,10 @@ on:
         type: string
         default: ''
 
+# The shared-ui build needs more than Node's default heap on the macOS runners.
+env:
+  NODE_OPTIONS: --max-old-space-size=6144
+
 jobs:
   # Release notes are the annotated tag's message after its first line:
   #   git tag -a v1.2.3 -F notes.txt   (line 1 "Memnoter v1.2.3", blank line, notes)
@@ -130,6 +134,8 @@ jobs:
     runs-on: xcode-27
     permissions:
       contents: read
+    outputs:
+      build_number: ${{ steps.version.outputs.build_number }}
     # Serialize uploads so minute-based build numbers increase, including reruns.
     concurrency:
       group: ios-testflight
@@ -147,6 +153,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Validate credentials and release tag
+        id: version
         env:
           RELEASE_TAG: ${{ inputs.testflight_only && inputs.mobile_version || github.ref_name }}
           MOBILE_REBUILD: ${{ inputs.testflight_only && inputs.mobile_version != '' }}
@@ -174,6 +181,7 @@ jobs:
           fi
           build_number=$(date -u +%Y%m%d%H%M)
           echo "CURRENT_PROJECT_VERSION=$build_number" >> "$GITHUB_ENV"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
 
       - name: Install distribution certificate
         run: |
@@ -305,3 +313,43 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/dist.p12"
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+
+  # Separate from the upload so it can be rerun without building again.
+  release-ios:
+    needs: ios-testflight
+    # Manual runs skip release-notes, which would otherwise skip this job too.
+    if: ${{ !cancelled() && needs.ios-testflight.result == 'success' }}
+    # Tag releases also go to App Review; manual rebuilds stay in TestFlight.
+    strategy:
+      fail-fast: false
+      matrix:
+        destination: ${{ fromJSON(github.event_name == 'push' && '["testflight", "app-store"]' || '["testflight"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+      RELEASE_TAG: ${{ inputs.testflight_only && inputs.mobile_version || github.ref_name }}
+      BUILD_NUMBER: ${{ needs.ios-testflight.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Release to ${{ matrix.destination }}
+        env:
+          DESTINATION: ${{ matrix.destination }}
+        run: |
+          umask 077
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          git for-each-ref --format='%(contents:body)' "refs/tags/$RELEASE_TAG" |
+            sed '/^-----BEGIN PGP SIGNATURE-----/,$d' > "$RUNNER_TEMP/notes.md"
+          args=(com.vladyslavnalyvaiko.memnoter.ipad "${RELEASE_TAG#v}" "$BUILD_NUMBER" "$RUNNER_TEMP/notes.md")
+          if [[ "$DESTINATION" == testflight ]]; then args+=(testers); fi
+          node "scripts/asc-release-$DESTINATION.mjs" "${args[@]}"

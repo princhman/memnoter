@@ -15,9 +15,9 @@ function describe(rows: Activity[]) {
   return reviews.toLocaleString() + (reviews === 1 ? " review" : " reviews");
 }
 
-export function ActivityCalendar({ days, today, names, onSelect, action, heading: Heading = "h1" }: { days: Summary; today: Date; names: Map<string, string>; onSelect?: (id?: string) => void; action?: ReactNode; heading?: "h1" | "h2" }) {
+export function ActivityCalendar({ days, today, names, onSelect, action, yearPicker = true, heading: Heading = "h1" }: { days: Summary; today: Date; names: Map<string, string>; onSelect?: (id?: string) => void; action?: ReactNode; yearPicker?: boolean; heading?: "h1" | "h2" }) {
   const thisYear = today.getFullYear();
-  const [year, setYear] = useState(action ? 0 : thisYear);
+  const [year, setYear] = useState(action || !yearPicker ? 0 : thisYear);
   const first = Math.min(year || thisYear, ...Array.from(days.keys(), key => Number(key.slice(0, 4))));
   const [picked, setPicked] = useState<string>();
   const [hover, setHover] = useState<string>();
@@ -44,11 +44,11 @@ export function ActivityCalendar({ days, today, names, onSelect, action, heading
         <Heading className={`font-heading font-semibold ${Heading === "h1" ? "text-xl" : "text-base"}`}>{active} active {active === 1 ? "day" : "days"}</Heading>
         <p className="text-sm text-muted-foreground">{describe(dates.flatMap(d => days.get(d.key) ?? []))} {year ? "in " + year : "in the last year"}</p>
       </div>
-      <select aria-label="Activity period" className="cursor-pointer rounded-md bg-background px-2 py-1 text-sm hover:bg-accent"
+      {yearPicker && <select aria-label="Activity period" className="cursor-pointer rounded-md bg-background px-2 py-1 text-sm hover:bg-accent"
         value={year} onChange={event => { setYear(Number(event.target.value)); setPicked(undefined); setHover(undefined); }}>
         <option value={0}>Last 365 days</option>
         {Array.from({ length: thisYear - first + 1 }, (_, i) => <option key={i}>{thisYear - i}</option>)}
-      </select>
+      </select>}
       </>}
     </div>
     <div className="overflow-x-auto py-1 px-0.5">

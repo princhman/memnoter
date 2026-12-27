@@ -7,6 +7,10 @@ import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
+import { listDocuments } from "@/lib/documents";
+import { lectureFolder, lectureName, lectureNames, nextLectureNumber } from "@/lib/lecture-names";
+import { modulesQuery } from "@/lib/modules";
+import { queryClient } from "@/lib/query-client";
 import { canRecordLectures, clock, lectureCommand, openRecording, useLectureStatus } from "@/lib/lecture";
 
 const microphoneHelp = IS_MAC ? "Check System Settings, Privacy & Security, Microphone."
@@ -14,6 +18,17 @@ const microphoneHelp = IS_MAC ? "Check System Settings, Privacy & Security, Micr
   : "Check the input device and its volume in your sound settings.";
 
 const fail = (error: unknown) => toast.error("Lecture recording", { description: String(error instanceof Error ? error.message : error) });
+
+/** Starts recording under the name and folder set in Settings. */
+async function startRecording(moduleId: string, pending: string[]) {
+  const { name, folder } = lectureNames.state;
+  const [modules, documents] = await Promise.all([queryClient.ensureQueryData(modulesQuery), listDocuments()]);
+  // One just stopped takes a moment to reach Files.
+  const unfiled = pending.filter(id => !documents.some(doc => doc.id === id)).length;
+  const context = { module: modules.find(module => module.id === moduleId)?.name ?? "", now: new Date() };
+  const numbered = { ...context, number: nextLectureNumber(name, documents, moduleId, context, unfiled) };
+  await lectureCommand("recording_start", { moduleId, name: lectureName(name, numbered), folder: lectureFolder(folder, numbered) });
+}
 
 export function LectureButton({ notePage }: { notePage: boolean }) {
   const status = useLectureStatus();
@@ -65,7 +80,7 @@ export function LectureButton({ notePage }: { notePage: boolean }) {
     <ToolButton label="Record lecture" side="bottom" disabled={!editor?.isEditable}
       onClick={() => {
         if (!activeEditor) return;
-        void lectureCommand("recording_start", { moduleId: activeEditor.moduleId }).catch(fail);
+        void startRecording(activeEditor.moduleId, status.pending).catch(fail);
       }}>
       <AudioLines />
     </ToolButton>

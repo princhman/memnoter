@@ -1,3 +1,4 @@
+import { useSelector } from "@tanstack/react-store";
 import { WorksheetBeside } from "./worksheet-beside";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -17,7 +18,7 @@ import { WorksheetMark } from "./worksheet-mark";
 import { useMarks, useSetMark, worksheetScore } from "@/lib/worksheet-marks";
 import { ownPartLabel, questionCropSeams, questionHeadingClass, questionPartCountClass, questionReadingLayout, questionReadingWidth } from "./question-reading-layout";
 import { cn } from "@/lib/utils";
-import { WORKSHEET_ACTIONS_SLOT, WORKSHEET_CRUMB_SLOT, worksheetView } from "@/lib/pdf-pane";
+import { WORKSHEET_ACTIONS_SLOT, worksheetCrumbSlot, worksheetView } from "@/lib/pdf-pane";
 
 // Validate before walking: missing or cyclic historical content must not crash
 // the whole bank, and must never silently fall back to the latest revision.
@@ -75,10 +76,12 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
   };
   // Desktop puts the worksheet's title and controls in the window header (the
   // root layout's slots); iPad/iPhone show them in the native toolbar instead.
-  const [slots, setSlots] = useState<{ crumb: HTMLElement | null; actions: HTMLElement | null }>({ crumb: null, actions: null });
+  const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    if (!isNativeHost()) setSlots({ crumb: document.getElementById(WORKSHEET_CRUMB_SLOT), actions: document.getElementById(WORKSHEET_ACTIONS_SLOT) });
+    if (!isNativeHost()) setActionsSlot(document.getElementById(WORKSHEET_ACTIONS_SLOT));
   }, []);
+  const crumbSlot = useSelector(worksheetCrumbSlot, element => isNativeHost() ? null : element);
+  const slots = { crumb: crumbSlot, actions: actionsSlot };
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState("");
   const finished = attempt?.finished === true;

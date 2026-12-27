@@ -3,7 +3,7 @@ import type { SectionReorder } from "@/lib/section-reorder";
 import { MiddleTruncate } from "./middle-truncate";
 import { useState, type PointerEventHandler, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, useDroppable, closestCenter, pointerWithin, type Modifier } from '@dnd-kit/core';
+import { DndContext, DragOverlay, PointerSensor, useSensor, useSensors, useDroppable, closestCenter, pointerWithin } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronRight, Ellipsis, Folder, FolderX, Pencil } from 'lucide-react';
@@ -19,18 +19,6 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { NameDialog } from './name-dialog';
 
 export const sidebarKey = ['sidebar-items'] as const;
-
-const positionSectionPreview: Modifier = ({ activatorEvent, activeNodeRect, transform, windowRect }) => {
-  if (!(activatorEvent instanceof PointerEvent) || !activeNodeRect || !windowRect) return transform;
-
-  // Keep the preview in the sidebar and clear either edge of the hovered row.
-  const pointerY = activatorEvent.clientY + transform.y;
-  const { top, height } = activeNodeRect;
-  const gap = height / 2 + 6;
-  const below = pointerY + gap;
-  const previewTop = below + height + 6 <= windowRect.bottom ? below : pointerY - gap - height;
-  return { ...transform, x: 0, y: previewTop - top };
-};
 
 function DropZone({ id, children, highlight = true }: { id: string; children: ReactNode; highlight?: boolean }) {
   const { setNodeRef, isOver } = useDroppable({ id });
@@ -221,11 +209,10 @@ export function SidebarModules({ modules, renderModule, onReorderSection }: {
       {/* A folder is not a slot in the list, so the row cannot preview by moving into it:
           a copy follows the pointer instead. Portalled out of the scrolling sidebar. */}
       {createPortal(<DragOverlay dropAnimation={null}
-        modifiers={dragging?.kind === 'section' ? [positionSectionPreview] : undefined}
         style={dragging?.kind === 'section' ? { pointerEvents: 'none' } : undefined}>
         {dragging && dragPreview &&
           <div data-sidebar-drag-preview inert aria-hidden style={{ width: dragging.width }}
-            className={`floating-surface cursor-grabbing rounded-md text-sm ${dragging.kind === 'section' ? 'shadow-md' : ''}`}>
+            className="floating-surface cursor-grabbing rounded-md text-sm">
             <SidebarMenu>{dragPreview}</SidebarMenu>
           </div>}
       </DragOverlay>, document.body)}

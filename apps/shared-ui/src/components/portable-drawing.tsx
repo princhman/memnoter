@@ -1,21 +1,19 @@
-import { COLORS, InkDot, InkChoices, toolButtonClass } from "./ink-choices";
+import { InkToolbar, paintLasso, useInkEditor } from "./ink-editor";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { call } from "@/lib/backend";
 import { openDraft, withDrawingLock } from "@/lib/portable-draft";
 import { watchWindowClose } from "@/lib/write-lifecycle";
 import type { FileType } from "@/lib/content";
-import { parseInk, paintInk, hitInk, inkCanvasSize, eraseInkPixels, insideLasso, lassoInk, translateInk, type InkPosition, type InkDocument, type InkStroke, type PaperStyle } from "@/lib/portable-ink";
+import { parseInk, paintInk, inkCanvasSize, type InkDocument, type PaperStyle } from "@/lib/portable-ink";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Menu } from "@base-ui/react/menu";
-import { Popover } from "@base-ui/react/popover";
-import { Check, Ellipsis, Eraser, Highlighter, Lasso, Pencil, PenLine, Redo2, Undo2 } from "lucide-react";
+import { Check, Ellipsis } from "lucide-react";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { DialogOverlay, DialogHeader, DialogFooter } from "./ui/dialog";
-import { menuRowClass, surfaceClass } from "./ui/surface";
+import { surfaceClass } from "./ui/surface";
 
-const PENS = { pen: { label: "Pen", Icon: PenLine }, pencil: { label: "Pencil", Icon: Pencil }, marker: { label: "Marker", Icon: Highlighter } } as const;
 const PAPER_STYLES = { blank: "Blank", lined: "Lined", grid: "Grid" } as const;
 type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string };
 export type DrawingResult = { draftId?: string | null; status: "save" | "cancel" | "discarded"; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId: string | null; asCopy: boolean; hasChanges: boolean };
@@ -72,16 +70,6 @@ async function editPortableDrawing(request: Request) {
 function PortableDrawing({ draft, request, initial, base, recovered, finish }: { draft: ReturnType<typeof openDraft>; request: Request; initial: InkDocument; base: string | null; recovered: boolean; finish: (r: DrawingResult) => void }) {
   const [ink, setInk] = useState(initial);
   const current = useRef(ink); current.current = ink;
-  const [undo, setUndo] = useState<InkDocument[]>([]), [redo, setRedo] = useState<InkDocument[]>([]);
-  const [tool, setTool] = useState<InkStroke["tool"] | "eraser" | "lasso">("pen"), [color, setColor] = useState(COLORS[0].value), [width, setWidth] = useState(4), [touch, setTouch] = useState(false);
-  const [pen, setPen] = useState<keyof typeof PENS>("pen");
-  const [eraser, setEraser] = useState<"object" | "pixel">("object");
-  const [eraserSize, setEraserSize] = useState(24);
-  const [eraserMenuOpen, setEraserMenuOpen] = useState(false);
-  const [selection, setSelection] = useState<{ indices: Set<number>; loop: InkPosition[] } | null>(null);
-  const [lasso, setLasso] = useState<InkPosition[]>([]);
-  const [penMenuOpen, setPenMenuOpen] = useState(false);
-  const { Icon: PenIcon, label: penLabel } = PENS[pen];
   const [error, setError] = useState(""), [saving, setSaving] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const requiresCopy = base !== (request.sourceId ?? null);
@@ -96,46 +84,9 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     dialog.current?.focus();
     return () => { siblings.forEach(el => el.removeAttribute("inert")); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
-  type Gesture = {
-    id: number; before: InkDocument; stroke: InkStroke | null; last?: InkPosition;
-    loop?: InkPosition[]; move?: NonNullable<typeof selection>; origin?: InkPosition;
-  };
-  const gesture = useRef<Gesture | null>(null);
   const paint = useRef<() => void>(() => {});
-  paint.current = () => {
-    const c = canvas.current;
-    if (!c) return;
-    const rect = c.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const dpr = window.devicePixelRatio;
-    const size = inkCanvasSize(ink, rect.width * dpr / ink.width, rect.height * dpr / ink.height);
-    if (c.width !== size.width) c.width = size.width;
-    if (c.height !== size.height) c.height = size.height;
-    paintInk(c, ink);
-    const loop = lasso.length ? lasso : selection?.loop;
-    const ctx = c.getContext("2d");
-    if (!loop?.length || !ctx) return;
-    const sx = rect.width / ink.width, sy = rect.height / ink.height;
-    const accent = getComputedStyle(c).getPropertyValue("--primary").trim();
-    ctx.save();
-    ctx.scale(c.width / rect.width, c.height / rect.height);
-    ctx.beginPath();
-    ctx.moveTo(loop[0].x * sx, loop[0].y * sy);
-    for (const p of loop.slice(1)) ctx.lineTo(p.x * sx, p.y * sy);
-    if (!lasso.length) {
-      ctx.closePath();
-      ctx.fillStyle = accent;
-      ctx.globalAlpha = .12;
-      ctx.fill("evenodd");
-      ctx.globalAlpha = 1;
-    }
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 4]);
-    ctx.stroke();
-    ctx.restore();
-  };
-  useEffect(() => { paint.current(); }, [ink, lasso, selection]);
+  useEffect(() => { paint.current(); });
+
   useEffect(() => {
     const resize = () => paint.current();
     const observer = new ResizeObserver(resize);
@@ -165,62 +116,27 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     catch { setError("Local draft storage is full. Keep this window open and use Done to save."); return false; }
   };
   const update = (next: InkDocument) => { current.current = next; setInk(next); changed.current = true; checkpoint(next); };
-  const clearSelection = () => { setSelection(null); setLasso([]); };
-  const chooseTool = (next: typeof tool) => { clearSelection(); setTool(next); };
-  const cancel = () => {
-    const g = gesture.current;
-    if (!g) return;
-    gesture.current = null;
-    setLasso([]);
-    if (g.move) setSelection(g.move);
-    if (current.current !== g.before) update(g.before);
-  };
   const position = (e: PointerEvent) => {
     const rect = canvas.current!.getBoundingClientRect();
+    const doc = current.current;
     return {
-      x: Math.max(0, Math.min(ink.width, (e.clientX - rect.left) * ink.width / rect.width)),
-      y: Math.max(0, Math.min(ink.height, (e.clientY - rect.top) * ink.height / rect.height)),
+      x: Math.max(0, Math.min(doc.width, (e.clientX - rect.left) * doc.width / rect.width)),
+      y: Math.max(0, Math.min(doc.height, (e.clientY - rect.top) * doc.height / rect.height)),
     };
   };
-  const sample = (e: PointerEvent) => {
-    const g = gesture.current;
-    if (!g || !canvas.current || e.pointerId !== g.id) return;
-    const point = position(e);
-    const { x, y } = point;
-    const last = g.last ?? point;
-    if (g.last && x === last.x && y === last.y && !g.stroke) return;
-    g.last = point;
-    const doc = current.current;
-    const replace = (strokes: InkDocument["portable"]["strokes"]) =>
-      update({ ...doc, portable: { ...doc.portable, strokes } });
-    if (g.loop) {
-      g.loop.push(point);
-      setLasso([...g.loop]);
-    } else if (g.move && g.origin) {
-      const dx = x - g.origin.x, dy = y - g.origin.y;
-      const { indices, loop } = g.move;
-      if (!dx && !dy) {
-        if (doc !== g.before) update(g.before);
-        setSelection(g.move);
-        return;
-      }
-      const strokes = g.before.portable.strokes.map((stroke, i) => indices.has(i) ? translateInk(stroke, dx, dy) : stroke);
-      replace(strokes);
-      setSelection({ indices, loop: loop.map(p => ({ x: p.x + dx, y: p.y + dy })) });
-    } else if (g.stroke) {
-      g.stroke.points.push({ x, y, pressure: e.pointerType === "mouse" ? .75 : Math.max(.05, e.pressure) });
-      replace([...g.before.portable.strokes, g.stroke]);
-    } else {
-      const original = doc.portable.strokes;
-      const strokes = eraser === "pixel"
-        ? original.flatMap(stroke => eraseInkPixels(stroke, last, point, eraserSize / 2))
-        : original.filter(stroke => !hitInk(stroke, x, y));
-      if (eraser === "pixel" && strokes.length === original.length && strokes.every((stroke, i) => stroke === original[i])) return;
-      if (eraser === "pixel" && (strokes.length > 20000 || strokes.reduce((count, stroke) => count + stroke.points.length, 0) > 500000
-        || strokes.reduce((count, stroke) => count + ("kind" in stroke
-          ? (stroke.mask?.length ?? 0) + (stroke.cuts?.reduce((sum, cut) => sum + cut.length, 0) ?? 0) : 0), 0) > 500000)) return;
-      replace(strokes);
-    }
+  const editor = useInkEditor({ ink, current, update, toPoint: position, disabled: saving });
+  const { selection, clearSelection, cancel } = editor;
+  paint.current = () => {
+    const c = canvas.current;
+    if (!c) return;
+    const rect = c.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = window.devicePixelRatio;
+    const size = inkCanvasSize(ink, rect.width * dpr / ink.width, rect.height * dpr / ink.height);
+    if (c.width !== size.width) c.width = size.width;
+    if (c.height !== size.height) c.height = size.height;
+    paintInk(c, ink);
+    paintLasso(c, editor, p => ({ x: p.x * c.width / ink.width, y: p.y * c.height / ink.height }));
   };
   const close = () => { cancel(); if (changed.current && !checkpoint(current.current)) return; finish({ status: "cancel", hasChanges: changed.current, expectedSourceId: base, asCopy: false }); };
   // A close request can arrive while this canvas is still loading. Preserve
@@ -237,7 +153,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     finish({ status: "discarded", hasChanges: false, expectedSourceId: base, asCopy: false });
   };
   const save = async (copy: boolean) => {
-    if (gesture.current) return;
+    if (editor.busy()) return;
     setSaving(true); setError("");
     try {
       const doc = parseInk({ ...current.current, version: 2 });
@@ -248,7 +164,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     } catch (e) { setError(String(e)); setSaving(false); }
   };
   return <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Drawing editor" className="fixed inset-0 z-[100] flex flex-col bg-background text-foreground" onPointerDownCapture={e => {
-    if (selection && e.target !== canvas.current && !gesture.current) clearSelection();
+    if (selection && e.target !== canvas.current && !editor.busy()) clearSelection();
   }} onKeyDown={e => {
       e.stopPropagation();
       if ((e.target as HTMLElement).closest("[data-drawing-popup]")) return;
@@ -260,16 +176,11 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
       }
       if (saving) return;
       if (e.key === "Escape") {
-        if (tool === "lasso" && (selection || gesture.current)) { cancel(); clearSelection(); }
+        if (editor.tool === "lasso" && (selection || editor.busy())) { cancel(); clearSelection(); }
         else close();
       }
-      if ((e.key === "Delete" || e.key === "Backspace") && selection && !gesture.current) {
-        e.preventDefault();
-        setUndo([...undo, ink]);
-        setRedo([]);
-        update({ ...ink, portable: { ...ink.portable, strokes: ink.portable.strokes.filter((_, i) => !selection.indices.has(i)) } });
-        clearSelection();
-      } }}>
+      if ((e.key === "Delete" || e.key === "Backspace") && editor.deleteSelection()) e.preventDefault();
+    }}>
     <header className={`min-h-12 shrink-0 items-center gap-x-2 gap-y-1 px-3 py-1 ${requiresCopy ? "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] sm:flex" : "flex"}`}>
       <Button variant="ghost" size="sm" disabled={saving} onClick={close}>Close</Button>
       <div className="flex min-w-0 flex-1 flex-col">
@@ -283,7 +194,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
           <Ellipsis />
         </DropdownMenuTrigger>
         <DropdownMenuContent container={dialog} align="end" className="w-max" data-drawing-popup>
-          <Menu.CheckboxItem role="switch" aria-label="Touch drawing" checked={touch} onCheckedChange={setTouch} closeOnClick
+          <Menu.CheckboxItem role="switch" aria-label="Touch drawing" checked={editor.touch} onCheckedChange={editor.setTouch} closeOnClick
             className="flex cursor-default items-center justify-between gap-3 rounded-md px-1.5 py-1 text-sm outline-none select-none focus:bg-accent focus:text-accent-foreground">
             Touch drawing
             <Menu.CheckboxItemIndicator><Check className="size-4" /></Menu.CheckboxItemIndicator>
@@ -292,8 +203,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
             <Menu.GroupLabel className="px-1.5 py-1 text-xs text-muted-foreground">Paper style</Menu.GroupLabel>
             {(Object.keys(PAPER_STYLES) as PaperStyle[]).map(style => (
               <DropdownMenuRadioItem key={style} value={style} onClick={() => {
-                if (style === ink.paperStyle) return;
-                setUndo([...undo, ink]); setRedo([]); update({ ...ink, paperStyle: style });
+                if (style !== ink.paperStyle) editor.edit({ ...ink, paperStyle: style });
               }}>{PAPER_STYLES[style]}</DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
@@ -320,118 +230,15 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     </AlertDialog.Root>
     <div className="relative flex-1 overflow-auto bg-muted p-4 pb-20">
       {error && <p role="alert" className={`sticky top-0 z-10 mx-auto mb-3 w-fit max-w-full wrap-anywhere ${surfaceClass} px-3 py-1.5 text-sm text-destructive`}>{error}</p>}
-      <canvas ref={canvas} aria-label="Drawing paper" className="mx-auto block bg-white" style={{ width: "min(100%, 1024px)", aspectRatio: `${ink.width} / ${ink.height}`, height: "auto", touchAction: touch ? "none" : "pan-y" }}
+      <canvas ref={canvas} aria-label="Drawing paper" className="mx-auto block bg-white" style={{ width: "min(100%, 1024px)", aspectRatio: `${ink.width} / ${ink.height}`, height: "auto", touchAction: editor.touch ? "none" : "pan-y" }}
         onPointerEnter={e => { if (e.pointerType === "pen") e.currentTarget.style.touchAction = "none"; }}
+        {...editor.pointer}
         onPointerDown={e => {
-          if (saving || gesture.current || e.button !== 0 || (e.pointerType === "touch" && (!touch || !e.isPrimary || e.width > 30 || e.height > 30))) return;
-          e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
-          dialog.current?.focus({ preventScroll: true });
-          const before = current.current;
-          const g: Gesture = {
-            id: e.pointerId, before, stroke: tool === "eraser" || tool === "lasso" ? null : { tool, color, width, points: [] },
-          };
-          if (tool === "lasso") {
-            const point = position(e.nativeEvent);
-            if (selection && insideLasso(point, selection.loop)) {
-              g.move = selection;
-              g.origin = point;
-            } else {
-              clearSelection();
-              g.loop = [];
-            }
-          }
-          gesture.current = g;
-          sample(e.nativeEvent);
-        }}
-        onPointerMove={e => { if (gesture.current?.id !== e.pointerId) return; const events = e.nativeEvent.getCoalescedEvents?.() ?? []; for (const event of events.length ? events : [e.nativeEvent]) sample(event); }}
-        onPointerUp={e => {
-          const g = gesture.current;
-          if (!g || g.id !== e.pointerId) return;
-          sample(e.nativeEvent);
-          gesture.current = null;
-          if (g.loop && g.loop.length >= 3) {
-            const loop = g.loop;
-            const indices = new Set<number>();
-            g.before.portable.strokes.forEach((stroke, i) => { if (lassoInk(stroke, loop)) indices.add(i); });
-            if (indices.size) setSelection({ indices, loop });
-          }
-          setLasso([]);
-          if (current.current !== g.before) { setUndo([...undo, g.before]); setRedo([]); }
-        }}
-        onPointerCancel={e => { if (gesture.current?.id === e.pointerId) cancel(); }} onLostPointerCapture={e => { if (gesture.current?.id === e.pointerId) cancel(); }} />
-      <Button className="mx-auto mt-3 block" variant="ghost" disabled={ink.height >= 8192 || saving} onClick={() => { setUndo([...undo, ink]); setRedo([]); update({ ...ink, height: ink.height + 1440 }); }}>Add paper</Button>
+          editor.pointer.onPointerDown(e);
+          if (editor.busy()) dialog.current?.focus({ preventScroll: true });
+        }} />
+      <Button className="mx-auto mt-3 block" variant="ghost" disabled={ink.height >= 8192 || saving} onClick={() => editor.edit({ ...ink, height: ink.height + 1440 })}>Add paper</Button>
     </div>
-    <div role="toolbar" aria-label="Ink" className="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-full floating-surface bg-popover/80 px-1.5 py-1 shadow-md backdrop-blur-md">
-      <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Undo" title="Undo" disabled={!undo.length || saving} onClick={() => { clearSelection(); const previous = undo[undo.length-1]; setRedo([...redo, ink]); setUndo(undo.slice(0,-1)); update(previous); }}><Undo2 /></Button>
-      <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Redo" title="Redo" disabled={!redo.length || saving} onClick={() => { clearSelection(); const next = redo[redo.length-1]; setUndo([...undo, ink]); setRedo(redo.slice(0,-1)); update(next); }}><Redo2 /></Button>
-      <Popover.Root open={penMenuOpen} onOpenChange={open => {
-        if (open && tool !== pen) chooseTool(pen);
-        else setPenMenuOpen(open);
-      }}>
-        <Popover.Trigger render={<Button variant="ghost" size="icon-lg" className={toolButtonClass} />}
-          aria-label={penLabel} title={penLabel} aria-pressed={tool === pen} disabled={saving}><PenIcon /></Popover.Trigger>
-        <Popover.Portal container={dialog}>
-          <Popover.Positioner side="top" sideOffset={8} className="z-20">
-            <Popover.Popup aria-label="Pen variants" className={`${surfaceClass} min-w-32 p-1 outline-none`} data-drawing-popup>
-              {(["pen", "pencil", "marker"] as const).map(variant => {
-                const { label, Icon } = PENS[variant];
-                return <button key={variant} type="button" className={menuRowClass} aria-pressed={pen === variant} onClick={() => {
-                  setPen(variant);
-                  chooseTool(variant);
-                  setPenMenuOpen(false);
-                }}>
-                  <Icon />{label}{pen === variant && <Check aria-hidden="true" className="ml-auto" />}
-                </button>;
-              })}
-            </Popover.Popup>
-          </Popover.Positioner>
-        </Popover.Portal>
-      </Popover.Root>
-      <Popover.Root open={eraserMenuOpen} onOpenChange={open => {
-        if (open && tool !== "eraser") chooseTool("eraser");
-        else setEraserMenuOpen(open);
-      }}>
-        <Popover.Trigger render={<Button variant="ghost" size="icon-lg" className={toolButtonClass} />}
-          aria-label="Eraser" title="Eraser" aria-pressed={tool === "eraser"} disabled={saving}><Eraser /></Popover.Trigger>
-        <Popover.Portal container={dialog}>
-          <Popover.Positioner side="top" sideOffset={8} className="z-20">
-            <Popover.Popup aria-label="Eraser variants" className={`${surfaceClass} w-max p-1 outline-none`} data-drawing-popup>
-              {(["object", "pixel"] as const).map(variant => (
-                <button key={variant} type="button" className={menuRowClass} aria-pressed={eraser === variant} onClick={() => {
-                  setEraser(variant);
-                  setEraserMenuOpen(false);
-                }}>
-                  {variant === "object" ? "Object eraser" : "Pixel eraser"}
-                  {eraser === variant && <Check aria-hidden="true" className="ml-auto" />}
-                </button>
-              ))}
-            </Popover.Popup>
-          </Popover.Positioner>
-        </Popover.Portal>
-      </Popover.Root>
-      <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Lasso" title="Lasso"
-        aria-pressed={tool === "lasso"} disabled={saving} onClick={() => chooseTool("lasso")}><Lasso /></Button>
-      <Popover.Root>
-        <Popover.Trigger render={<Button variant="ghost" size="icon-lg" className={toolButtonClass} />}
-          aria-label="Colour and thickness" title="Colour and thickness" disabled={saving}>
-          <InkDot color={color} diameter={Math.max(5, width * 1.4)} />
-        </Popover.Trigger>
-        <Popover.Portal container={dialog}>
-          <Popover.Positioner side="top" sideOffset={8} className="z-20">
-            <Popover.Popup className={`${surfaceClass} max-h-(--available-height) max-w-(--available-width) space-y-2 overflow-auto p-3 outline-none`} data-drawing-popup>
-              {tool === "eraser" && eraser === "pixel" ? (
-                <label className="flex min-w-40 flex-col gap-1 text-sm font-medium">
-                  Eraser size
-                  <input type="range" min={4} max={72} value={eraserSize} onChange={e => setEraserSize(e.currentTarget.valueAsNumber)} className="w-full accent-control-accent" />
-                </label>
-              ) : <InkChoices color={color} width={width} min={2} max={14} onWidth={setWidth} onColor={value => {
-                setColor(value);
-                if (tool !== pen) chooseTool(pen);
-              }} />}
-            </Popover.Popup>
-          </Popover.Positioner>
-        </Popover.Portal>
-      </Popover.Root>
-    </div>
+    <InkToolbar editor={editor} container={dialog} />
   </div>;
 }

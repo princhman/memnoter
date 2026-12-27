@@ -226,7 +226,7 @@ impl Recorder {
         download.model = None;
     }
 
-    fn start(&self, module_id: String) -> Result<(), String> {
+    fn start(&self, module_id: String, name: Option<String>, folder: Option<String>) -> Result<(), String> {
         if !self.settings.lock().unwrap().enabled {
             return Err("Lecture recording is off".into());
         }
@@ -235,8 +235,11 @@ impl Recorder {
             return Err("A lecture is already being recorded".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let name = memnoter_core::free_recording_name(self.core.data_dir(), &self.core.db, chrono::Local::now().format("Lecture %-d %b, %H:%M").to_string())?;
-        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id.clone()), name, store::PART_SAMPLES)?;
+        let name = name.filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| chrono::Local::now().format("Lecture %-d %b, %H:%M").to_string());
+        // Each module can have its own "Lecture 1".
+        let name = memnoter_core::free_recording_name(self.core.data_dir(), &self.core.db, name, Some(module_id.clone()))?;
+        let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id.clone()), folder.filter(|folder| !folder.is_empty()), name, store::PART_SAMPLES)?;
         let meter = Arc::new(capture::Meter::default());
         let (started, result) = std::sync::mpsc::channel();
         let thread = {
@@ -537,8 +540,8 @@ pub async fn recording_seconds(recorder: tauri::State<'_, Arc<Recorder>>, docume
 }
 
 #[tauri::command]
-pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String) -> Result<(), String> {
-    recorder.start(module_id)?;
+pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String, name: Option<String>, folder: Option<String>) -> Result<(), String> {
+    recorder.start(module_id, name, folder)?;
     let _ = app.emit("recording-changed", ());
     Ok(())
 }

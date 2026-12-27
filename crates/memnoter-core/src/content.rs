@@ -92,7 +92,7 @@ pub fn delete_module_data(
     files_dir: &Path,
     module_id: &str,
 ) -> CommandResult<()> {
-    delete_module_data_inner(conn, files_dir, module_id, true)
+    delete_module_data_inner(conn, files_dir, module_id, true, false)
 }
 
 pub(crate) fn delete_remote_module_data(
@@ -100,7 +100,7 @@ pub(crate) fn delete_remote_module_data(
     files_dir: &Path,
     module_id: &str,
 ) -> CommandResult<()> {
-    delete_module_data_inner(conn, files_dir, module_id, false)
+    delete_module_data_inner(conn, files_dir, module_id, false, false)
 }
 
 fn delete_module_data_inner(
@@ -108,6 +108,7 @@ fn delete_module_data_inner(
     files_dir: &Path,
     module_id: &str,
     local: bool,
+    onboarding: bool,
 ) -> CommandResult<()> {
     let tx = conn.transaction().map_err(db_err)?;
     let ownership = sync::ownership_mode(&tx)?;
@@ -239,6 +240,15 @@ fn delete_module_data_inner(
     .map_err(db_err)?;
     tx.execute("delete from search_index where module_id = ?1", [module_id])
         .map_err(db_err)?;
+    // Ordinary module deletion preserves todos. The offline tour owns every
+    // todo captured into its temporary module, including across reloads.
+    if onboarding {
+        tx.execute(
+            "delete from todos where json_extract(data, '$.module_id') = ?1",
+            [module_id],
+        )
+        .map_err(db_err)?;
+    }
     // Foreign keys cascade to the document snapshot and all pending updates.
     tx.execute("delete from modules where id = ?1", [module_id])
         .map_err(db_err)?;
@@ -271,6 +281,18 @@ pub fn delete_module(data_dir: &Path, db: &Db, module_id: String) -> CommandResu
     delete_module_data(&mut conn, &files_dir, &module_id)?;
     drop(conn);
     Ok(())
+}
+
+pub(crate) fn delete_onboarding_module(
+    data_dir: &Path,
+    db: &Db,
+    module_id: String,
+) -> CommandResult<()> {
+    let mut conn = db.lock()?;
+    if !sync::offline_preview(&conn)? {
+        return Err("The onboarding walkthrough requires an offline preview vault".into());
+    }
+    delete_module_data_inner(&mut conn, &data_dir.join("files"), &module_id, true, true)
 }
 
 pub fn get_content(db: &Db, module_id: String) -> CommandResult<GetContentResponse> {

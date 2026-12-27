@@ -6,7 +6,8 @@ this file; they get `AGENTS.md` automatically.
 ## Ship flow
 
 Unless the user says otherwise, finished work goes through these steps without
-being asked each time:
+being asked each time. Visible changes need the user's approval first ("Show
+first, test after approval" in `AGENTS.md`):
 
 1. Commit only your own changes on the feature branch. If the user asks for
    "everything on the branch", list what you'd include first.
@@ -38,7 +39,11 @@ After a requested merge, clean up merged work. For a requested release, follow t
    to the user, and ask before tagging. Tag with
    `scripts/tag-release.sh v<x.y.z> <notes.md>`: the tag message becomes the
    GitHub release notes, and `release.yml` refuses a tag without them. The
-   tag runs desktop installers and TestFlight. There is no Linear release.
+   tag runs desktop installers and TestFlight. `release-ios` then gives the
+   build to the `testers` TestFlight group (with beta review if it is external)
+   and submits it to App Review; a new version goes public once approved. Both
+   show the notes to iOS users, so tell the user that when asking to tag. If
+   only that job fails, rerun it alone. There is no Linear release.
    memnoter.com follows the latest GitHub release by itself.
 2. Clean up on the Mac and minipc: remove merged
    worktrees (`scripts/prune-worktrees.sh --apply`) and unused memnoter sibling
@@ -238,8 +243,9 @@ compare before recording; preserve local edits when updating the checkout.
   in `apps/ios/README.md`. The recorder only writes frames when the screen
   changes, so drive the scenario while recording.
 - **minipc** can make Chromium/WebKit proof only (no iOS, no macOS).
-- **Uploads:** share proof in the user's Workbench session as described in
-  `AGENTS.md`. Delete local recordings and screenshots after successful upload.
+- **Uploads:** share proof in the user's Workbench session and add it to
+  the issue's **Evidence** section, both as described in `AGENTS.md`.
+  Delete local recordings and screenshots after successful upload.
 
 **Profiling** (verified on the Mac 2026-11-11 unless marked):
 

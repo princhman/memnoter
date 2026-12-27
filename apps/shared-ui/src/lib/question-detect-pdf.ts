@@ -46,7 +46,14 @@ function contentRegions(canvas: HTMLCanvasElement, { x, y, width, height }: Crop
     let from = first, to = end;
     while (from > 0 && first - from < margin && rows[from - 1] === Ink.Blank) from--;
     while (to < h && to - end < margin && rows[to] === Ink.Blank) to++;
-    return { x, y: (top + from) / canvas.height, width, height: Math.min((to - from) / canvas.height, 1 - (top + from) / canvas.height) };
+    // Start at the printed text, so an indented part's crop has no blank strip in front.
+    let ink = w;
+    for (let row = first; row < end; row++) {
+      for (let column = 0; column < ink; column++) if (dark((row * w + column) * 4)) { ink = column; break; }
+    }
+    const cut = ink === w ? 0 : Math.max(0, ink - margin);
+    return { x: (left + cut) / canvas.width, y: (top + from) / canvas.height, width: Math.max(1, w - cut) / canvas.width,
+      height: Math.min((to - from) / canvas.height, 1 - (top + from) / canvas.height) };
   });
 }
 

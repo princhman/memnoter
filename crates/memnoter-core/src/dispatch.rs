@@ -95,6 +95,7 @@ commands! { core;
     modules() => crate::modules(&core.db);
     rename_module(module_id: String, name: String) => crate::rename_module(&core.db, module_id, name);
     delete_module(module_id: String) => crate::delete_module(core.data_dir(), &core.db, module_id);
+    delete_onboarding_module(module_id: String) => crate::content::delete_onboarding_module(core.data_dir(), &core.db, module_id);
     get_content(module_id: String, base64: Option<bool>) => crate::get_content(&core.db, module_id).map(|content| content_response(content, base64.unwrap_or(false)));
     add_update(module_id: String, bytes: Vec<u8>) => crate::add_update(&core.db, module_id, bytes);
     save_compaction(module_id: String, new_state: Vec<u8>, update_id: i64) => crate::save_compaction(&core.db, module_id, new_state, update_id);

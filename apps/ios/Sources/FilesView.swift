@@ -105,10 +105,12 @@ struct FilesView: View {
     let modules: [NoteModule]
     @Binding var moduleFilter: String?
     let busy: Bool
+    /// A full-screen preview keeps only its back button and name in the bar.
+    var hidesCreate = false
     let open: (LibraryDocument) -> Void
-    let addFiles: (String) -> Void
-    let create: (NewDocumentKind, String) -> Void
-    let createHandwriting: (HandwritingLayout, String) -> Void
+    let addFiles: (String?) -> Void
+    let create: (NewDocumentKind, String?) -> Void
+    let createHandwriting: (HandwritingLayout, String?) -> Void
     var previewId: String? = nil
     var previewChanged: ((LibraryDocument?) -> Void)? = nil
     @State private var documents: [LibraryDocument] = []
@@ -163,7 +165,7 @@ struct FilesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .syncDidApply)) { _ in revision += 1 }
         .toolbar {
             // RootView's breadcrumb already offers module selection on both devices.
-            if !modules.isEmpty {
+            if !modules.isEmpty && !hidesCreate {
                 ToolbarItem(placement: .topBarTrailing) { createMenu.disabled(busy || saving) }
             }
         }
@@ -252,7 +254,7 @@ struct FilesView: View {
             }
             .swipeActions {
                 Button("Delete") { deletingFolder = folder }.tint(.red)
-                Button("Rename") { beginFolder(.rename(folder)) }
+                Button("Rename") { beginFolder(.rename(folder)) }.tint(.gray)
             }
             .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
         }
@@ -294,7 +296,7 @@ struct FilesView: View {
         }
         .swipeActions {
             Button("Delete") { deleting = document }.tint(.red)
-            Button("Rename") { beginRename(document) }
+            Button("Rename") { beginRename(document) }.tint(.gray)
         }
     }
 
@@ -323,26 +325,27 @@ struct FilesView: View {
     }
 
     /// Desktop's file menu: blank documents of each editable kind, then the picker.
-    /// New files always belong to a module, as on desktop.
+    /// In all files, pick the module first, or Unassigned for a file of none.
     private var createMenu: some View {
         Menu {
-            if let id = moduleFilter ?? (modules.count == 1 ? modules.first?.id : nil) {
-                createActions(id)
+            if let moduleFilter {
+                createActions(moduleFilter)
             } else {
-                ForEach(modules) { module in Menu(module.name) { createActions(module.id) } }
+                ForEach(modules) { module in
+                    Menu(module.name.isEmpty ? "Untitled module" : module.name) { createActions(module.id) }
+                }
+                Divider()
+                Menu("Unassigned") { createActions(nil) }
             }
         } label: { Label("Create or add files", systemImage: "doc.badge.plus") }
     }
-    @ViewBuilder private func createActions(_ moduleId: String) -> some View {
+    @ViewBuilder private func createActions(_ moduleId: String?) -> some View {
         ForEach(NewDocumentKind.allCases) { kind in
             Button(kind.label, systemImage: kind.symbol) { create(kind, moduleId) }
         }
         if UIDevice.current.userInterfaceIdiom == .pad {
-            Menu {
-                ForEach(HandwritingLayout.allCases) { layout in
-                    Button(layout.title, systemImage: layout.symbol) { createHandwriting(layout, moduleId) }
-                }
-            } label: { Label("New handwriting document", systemImage: "signature") }
+            Button("New handwriting document", systemImage: "signature") { createHandwriting(.continuous, moduleId) }
+            Button("New whiteboard", systemImage: "square.on.circle") { createHandwriting(.whiteboard, moduleId) }
         }
         Button("Add files…", systemImage: "square.and.arrow.down") { addFiles(moduleId) }
         Button("New folder", systemImage: "folder.badge.plus") { beginFolder(.create(parent: nil, module: moduleId)) }

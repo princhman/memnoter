@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ImageIcon, PanelRightClose, Pencil, Volume2 } from "lucide-react";
+import { ImageIcon, Network, Sigma, Volume2 } from "lucide-react";
 import { Fragment, memo, type ReactNode } from "react";
 import { cardHistory, type BrowseCard } from "@/lib/card-state";
 import type { CardPayload, Segment } from "@/lib/cards";
@@ -7,8 +7,6 @@ import { formatInterval, GRADES } from "@/lib/fsrs";
 import { renderLatex } from "@/lib/latex-render";
 import { CardFace } from "../card-face";
 import type { StoredCard } from "@/lib/fsrs";
-import { Button } from "../ui/button";
-import { ToolButton } from "../ui/tool-button";
 import "./card-browser.css";
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -32,7 +30,14 @@ function usableMath(tex: string) {
   return html.startsWith('<span class="katex-error"') ? undefined : html;
 }
 
+// A formula stacked over several lines is taller than a row; a one-line one,
+// even if the note sets it apart, still fits inline.
+const tallMath = (tex: string) => /\\\\|\\begin\{|\\(?:infer|prooftree)\b/.test(tex);
+
 const InlineMath = memo(function InlineMath({ tex }: { tex: string }) {
+  // A one-line row names a tall formula instead of drawing it.
+  if (tex.includes("{prooftree}")) return <span className="cards-media"><Network aria-hidden="true" />Proof tree</span>;
+  if (tallMath(tex)) return <span className="cards-media"><Sigma aria-hidden="true" />Formula</span>;
   const html = usableMath(tex);
   return html ? <span className="cards-math" dangerouslySetInnerHTML={{ __html: html }} /> : <span aria-label="Equation">ƒ</span>;
 });
@@ -118,18 +123,12 @@ export function CardDetails({ card, now }: { card: StoredCard; now: number }) {
   </>;
 }
 
-export function CardPreview({ card, close, edit, now }: {
+export function CardPreview({ card, now }: {
   card: BrowseCard;
-  close: () => void;
-  edit: () => void;
   now: number;
 }) {
   const source = [card.moduleName || "Untitled module", ...card.section.slice(-2)].join(" / ");
   return <aside className="cards-preview" aria-label="Card details">
-    <div className="cards-preview-toolbar">
-      <Button size="sm" variant="ghost" onClick={edit}><Pencil />Edit in note</Button>
-      <ToolButton label="Close card details" onClick={close}><PanelRightClose /></ToolButton>
-    </div>
     <div className="cards-preview-body app-scroll-container">
       <p className="text-xs leading-relaxed text-muted-foreground">{source}</p>
       <section className="cards-preview-faces" aria-label="Question and answer">

@@ -2579,7 +2579,7 @@ checksum = "88904434abc2901f197fe8cc55f0445e7ded921dba5911dad2e2b39b48e663c4"
 
 [[package]]
 name = "memnoter"
-version = "0.2.1"
+version = "0.2.3"
 dependencies = [
  "block2",
  "chrono",
@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "memnoter-core"
-version = "0.2.1"
+version = "0.2.3"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2640,7 +2640,7 @@ dependencies = [
 
 [[package]]
 name = "memnoter-ffi"
-version = "0.2.1"
+version = "0.2.3"
 dependencies = [
  "memnoter-core",
  "serde_json",

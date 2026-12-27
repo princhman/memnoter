@@ -1,3 +1,4 @@
+import { isOnboardingModule } from "@/lib/onboarding";
 import { MiddleTruncate } from "@/components/middle-truncate";
 import { Kbd } from "@/components/ui/kbd";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -40,17 +41,11 @@ import { studyDay, type CardFlag, type CardStateEdit } from "@/lib/card-state";
 import { ReviewSession, type HistoryStep } from "@/lib/review-session";
 import { REVIEW_CARD_KEYS, reviewCardKey } from "@/lib/review-keys";
 
-import { cardStudySource } from "@/lib/card-study-selection";
+import { reviewSource } from "@/lib/card-study-selection";
 
 import { flushSaves } from "@/lib/saves";
 import { prepareReviewHome, ReviewHome } from "@/components/review-home";
 import { useBackToReview } from "@/hooks/use-statistics";
-import type { ReviewSource } from "@/lib/card-state";
-
-function reviewSource(search: ReviewSearch): ReviewSource | undefined {
-  return search.cardStudy ? cardStudySource(search.cardStudy)
-    : { moduleId: search.module, section: search.section, headingId: search.heading };
-}
 
 export const Route = createFileRoute("/review")({
   validateSearch: (search: Record<string, unknown>): ReviewSearch => ({
@@ -329,7 +324,7 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
   </div>;
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-2 pt-2 sm:pt-8">
+    <div data-onboarding-review={isOnboardingModule(moduleId) || undefined} className="mx-auto flex min-h-full w-full max-w-(--page-width) flex-col gap-5 pb-2">
       {headerActions && createPortal(cardActions, headerActions)}
       <div className="flex flex-col gap-5">
         {!selection && unindexed.length > 0 && (

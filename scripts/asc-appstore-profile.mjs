@@ -6,41 +6,16 @@
 // Usage: asc-appstore-profile.mjs <bundle id> <certificate serial hex> <profile name>
 // Env: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH (the .p8 file).
 // Prints the installed profile's name.
-import { createPrivateKey, sign } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { api } from './asc-api.mjs';
 
 const [bundleIdentifier, serialArg, profileName] = process.argv.slice(2);
 if (!bundleIdentifier || !serialArg || !profileName) {
   console.error('Usage: asc-appstore-profile.mjs <bundle id> <certificate serial> <profile name>');
   process.exit(2);
 }
-const { ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH } = process.env;
-const key = createPrivateKey(readFileSync(ASC_KEY_PATH));
-
-function token() {
-  const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const now = Math.floor(Date.now() / 1000);
-  const body = `${b64({ alg: 'ES256', kid: ASC_KEY_ID, typ: 'JWT' })}.${b64({
-    iss: ASC_ISSUER_ID, iat: now, exp: now + 600, aud: 'appstoreconnect-v1',
-  })}`;
-  const signature = sign('sha256', Buffer.from(body), { key, dsaEncoding: 'ieee-p1363' });
-  return `${body}.${signature.toString('base64url')}`;
-}
-
-async function api(method, path, body) {
-  const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
-    method,
-    headers: { authorization: `Bearer ${token()}`, 'content-type': 'application/json' },
-    body: body && JSON.stringify(body),
-  });
-  if (!response.ok) {
-    throw new Error(`${method} ${path.split('?')[0]} failed: ${response.status} ${await response.text()}`);
-  }
-  return response.status === 204 ? null : response.json();
-}
-
 const normalizeSerial = (serial) => serial.replace(/^serial=/i, '').replace(/^0+/, '').toUpperCase();
 const serial = normalizeSerial(serialArg);
 

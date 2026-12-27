@@ -11,3 +11,10 @@ body { margin: 0; }
   /* SwiftUI lays rating controls below the web surface. */
   padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
 }
+
+/* The Review home, sized for touch: rows a finger can hit, as in iPad lists. */
+.review-touch [data-review-row] { min-height: 44px; font-size: 1rem; }
+.review-touch [data-review-row] .text-xs { font-size: .875rem; }
+.review-touch [data-review-fold] { width: 2.5rem; }
+.review-touch [data-review-fold] svg { width: 1.125rem; height: 1.125rem; }
+.review-touch h2 { font-size: 1.125rem; }
