@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { canTakeOnboardingTour, takeOnboardingTour } from "@/lib/onboarding";
+import { canTakeOnboardingTour, onboardingTourLabel, takeOnboardingTour } from "@/lib/onboarding";
 import { settingsCopy } from "./settings-copy";
 import { BetaNotice } from "@/components/beta-notice";
 import { openExternalLink } from "@/lib/backend";
@@ -17,7 +17,7 @@ export default function AboutSection() {
       <p className="text-sm text-muted-foreground"><BetaNotice /></p>
       {canTakeOnboardingTour && <div className="pt-1">
         <Button id="replay-onboarding" variant="secondary" size="sm"
-          onClick={takeOnboardingTour}>Take the tour</Button>
+          onClick={takeOnboardingTour}>{onboardingTourLabel}</Button>
       </div>}
       <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-sm">
         {Object.entries({ "Privacy Policy": "privacy", Support: "support" }).map(([label, path]) => (

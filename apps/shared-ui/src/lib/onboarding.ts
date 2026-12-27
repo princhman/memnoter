@@ -28,13 +28,15 @@ export const onboardingAvailable = !IS_IOS && (isTauri()
   : import.meta.env.DEV && window.__MEMNOTER_ONBOARDING_PREVIEW__ === true);
 export const REPLAY_ONBOARDING = "memnoter:replay-onboarding";
 export const ONBOARDING_SEEN = "app-preference:onboardingSeen";
-export const canTakeOnboardingTour = !IS_IOS && !isOnboardingSandbox() &&
+export const canTakeOnboardingTour = !IS_IOS &&
   (onboardingAvailable || (isTauri() && !isSecondaryWindow()));
+// The tour window offers to start over instead of opening another tour.
+export const onboardingTourLabel = isOnboardingSandbox() ? "Restart the tour" : "Take the tour";
 
 export async function takeOnboardingTour() {
   try {
     // The debug copy and browser preview still replay in their current window.
-    if (onboardingAvailable && (!isTauri() || (await call<{ offlinePreview: boolean }>("sync_status")).offlinePreview)) {
+    if (onboardingAvailable && (isOnboardingSandbox() || !isTauri() || (await call<{ offlinePreview: boolean }>("sync_status")).offlinePreview)) {
       window.dispatchEvent(new Event(REPLAY_ONBOARDING));
     } else {
       await invoke("launch_onboarding_sandbox");

@@ -105,6 +105,12 @@ function Tour({ onClose }: { onClose: () => void }) {
     setPaused(false);
     setPhase("tour");
   }, []);
+  // The tour window's Help menu restarts the tour from the welcome.
+  useEffect(() => {
+    const restart = () => setPhase("intro");
+    window.addEventListener(REPLAY_ONBOARDING, restart);
+    return () => window.removeEventListener(REPLAY_ONBOARDING, restart);
+  }, []);
 
   // Closes what an interrupted step left open.
   const closeTransient = useCallback(() => {
