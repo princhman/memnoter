@@ -197,3 +197,32 @@ body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
 
 .tour-cursor { transition: opacity 180ms ease-out; }
 .tour-cursor[data-typing] { opacity: 0; transition-duration: 260ms; }
+
+/* Keycaps for the shortcut the tour is pressing. */
+.tour-keys {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  scale: 0.92;
+  transform-origin: top left;
+  pointer-events: none;
+  transition: opacity 160ms ease-out, scale 160ms var(--tour-ease);
+}
+.tour-keys[data-on] { opacity: 1; scale: 1; transition-duration: 120ms; }
+.tour-keys kbd {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--popover);
+  box-shadow: 0 2px 0 var(--border), 0 6px 16px rgb(0 0 0 / 25%);
+  color: var(--popover-foreground);
+  font: 600 14px/1 var(--font-sans);
+}

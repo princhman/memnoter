@@ -14,7 +14,7 @@ import { documentsKey } from "@/lib/use-documents";
 import { cellSlides, handout, labNotes, pdfName, pdfQuote, presentationName, wordName } from "./demo-files";
 import { beginOnboardingModule, isOnboardingModule, restoreTourAgent } from "@/lib/onboarding";
 import { agentSettings, setAgentPanel, setAgentSettings } from "@/lib/agent/settings";
-import { action } from "@/lib/shortcuts";
+import { action, formatKeys } from "@/lib/shortcuts";
 import { IS_MAC } from "@/lib/platform";
 import { replayFor, steps, type StepId } from "./script";
 
@@ -241,6 +241,29 @@ export async function runWalkthrough({
     selection.removeAllRanges();
     selection.addRange(range);
   }
+  // Keycaps beside the cursor teach the shortcut the tour is pressing.
+  const keycast = cursor.parentElement!.querySelector<HTMLElement>(".tour-keys") ?? (() => {
+    const element = document.createElement("div");
+    element.className = "tour-keys";
+    element.setAttribute("aria-hidden", "true");
+    cursor.parentElement!.append(element);
+    return element;
+  })();
+  let keycastTimer = 0;
+  async function press(combo: string, act: () => void) {
+    keycast.replaceChildren(...combo.split("-").map(part => {
+      const cap = document.createElement("kbd");
+      cap.textContent = part.length === 1 ? part.toUpperCase() : formatKeys(part);
+      return cap;
+    }));
+    keycast.style.transform = `translate(${Math.min(point.x + 18, window.innerWidth - 160)}px, ${point.y + 24}px)`;
+    window.clearTimeout(keycastTimer);
+    keycast.dataset.on = "";
+    await wait(450);
+    act();
+    keycastTimer = window.setTimeout(() => delete keycast.dataset.on, reduced ? 0 : 1300);
+    await wait(700);
+  }
   async function type(text: string, insert: (text: string) => void) {
     if (reduced) {
       insert(text);
@@ -335,10 +358,10 @@ export async function runWalkthrough({
   }
   // Pastes rich text through the editor's own paste handling, like Cmd+V.
   async function paste(html: string) {
-    await wait(500);
+    await wait(300);
     const note = activeNote();
     note.commands.focus();
-    if (!note.view.pasteHTML(html)) note.commands.insertContent(html);
+    await press("Mod-v", () => { if (!note.view.pasteHTML(html)) note.commands.insertContent(html); });
     note.commands.scrollIntoView();
     await caret();
     await wait(1400);
@@ -510,11 +533,12 @@ export async function runWalkthrough({
       const end = note.view.coordsAtPos(to);
       await move({ x: end.left, y: (end.top + end.bottom) / 2 }, true);
       note.commands.setTextSelection({ from, to });
-      for (const [label, mark] of [["Bold", "bold"], ["Highlight", "highlight"]]) {
-        const format = await until(() => visible<HTMLButtonElement>(`[aria-label="Text formatting"] button[aria-label="${label}"]`), label);
-        if (format.getAttribute("aria-pressed") !== "true") await activate(format);
+      await until(() => visible('[aria-label="Text formatting"]'), "the formatting menu");
+      await wait(500);
+      for (const [combo, mark] of [["Mod-b", "bold"], ["Mod-Shift-h", "highlight"]] as const) {
+        if (!note.isActive(mark)) await press(combo, () => mark === "bold" ? note.commands.toggleBold() : note.commands.toggleHighlight());
         await until(() => note.isActive(mark), `the ${mark} formatting`);
-        await wait(1000);
+        await wait(700);
       }
       note.commands.focus("end");
     },
@@ -545,7 +569,7 @@ export async function runWalkthrough({
       await newLine(organelles);
       const note = activeNote();
       const count = note.view.dom.querySelectorAll('img[alt="Cell diagram.png"]').length;
-      await click(() => pastePicture(note, file), false);
+      await press("Mod-v", () => pastePicture(note, file));
       await until(() => [...note.view.dom.querySelectorAll<HTMLImageElement>('img[alt="Cell diagram.png"]')]
         .filter(image => image.naturalWidth).length > count, "the pasted diagram", true);
     },
@@ -673,7 +697,7 @@ export async function runWalkthrough({
       const answer = await until(() => showButton() ?? gradeButton("Good"), "Show answer");
       await move(answer);
       await wait(900);
-      if (answer === showButton()) await click(() => answer.click());
+      if (answer === showButton()) await press("Space", () => answer.click());
       reviewStarted = true;
     },
     grade: async () => {
@@ -773,12 +797,12 @@ export async function runWalkthrough({
       await caret();
       const place = captureTodoPlace(note.view.dom);
       if (place.moduleId !== moduleId() || !place.source) throw new Error("Could not link the todo to the tour note.");
-      await click(() => openTodoCapture(place));
+      await press(action("todo.add").keys, () => openTodoCapture(place));
       const input = await until(() => visible<HTMLInputElement>('input[aria-label="Add a todo"]'), "Add to Todo");
       await move(input, true, 0.12);
       const title = "Sketch a cell from memory";
       await typeIn(input, title);
-      await click(() => sendTourKey(input, "Enter"));
+      await press("Enter", () => sendTourKey(input, "Enter"));
       await until(() => !input.closest('[data-slot="dialog-content"][data-open]'), "the closed todo capture");
       await activate(await sidebar("Todo"));
       const todo = await until(() => visible(`[data-todo-row][aria-label="${title}"]`), "the captured todo");
@@ -789,7 +813,7 @@ export async function runWalkthrough({
       const key = action("palette.open").keys.split("-").pop()!;
       const open = new KeyboardEvent("keydown", { key, metaKey: IS_MAC, ctrlKey: !IS_MAC, bubbles: true, cancelable: true });
       tourKeys.add(open);
-      document.body.dispatchEvent(open);
+      await press(action("palette.open").keys, () => document.body.dispatchEvent(open));
       const input = await until(() => visible<HTMLInputElement>('input[aria-label="Search modules and commands"]'), "search");
       await move(input, true, 0.1);
       await typeIn(input, "cell");
