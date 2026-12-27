@@ -1,10 +1,16 @@
+import { useRef, useState } from "react";
+import { useSelector } from "@tanstack/react-store";
+import { AudioLines, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { IS_LINUX } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { lectureCommand, useLectureStatus, type LectureModel } from "@/lib/lecture";
-import { SettingSwitch } from "./setting-switch";
-import { settingsCopy } from "./settings-copy";
+import { Input } from "@/components/ui/input";
+import { DEFAULT_LECTURE_NAME, LECTURE_FIELDS, lectureFolder, lectureName, lectureNames, setLectureNames } from "@/lib/lecture-names";
+import { LabFeature } from "./lab-feature";
+import { settingsCopy, type SettingCopy } from "./settings-copy";
 
 const details: Record<string, string> = {
   "parakeet-ultra": "25 European languages. By Moondream, CC BY 4.0.",
@@ -42,13 +48,81 @@ function ModelRow({ model, selected }: { model: LectureModel; selected: boolean 
   );
 }
 
+/** A name with fields filled in when a recording starts. */
+function TemplateField({ setting, value, placeholder, example, onSave }: {
+  setting: SettingCopy; value: string; placeholder: string; example: (template: string) => string; onSave: (value: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const caret = useRef<number>(undefined);
+  const [draft, setDraft] = useState<string>();
+  const text = draft ?? value;
+  const save = () => {
+    if (draft !== undefined && draft !== value) onSave(draft);
+    setDraft(undefined);
+  };
+  // An input keeps its selection while the menu has the focus.
+  const insert = (field: string) => {
+    const start = input.current?.selectionStart ?? text.length;
+    const token = `{${field}}`;
+    caret.current = start + token.length;
+    setDraft(text.slice(0, start) + token + text.slice(input.current?.selectionEnd ?? start));
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1">
+        <label htmlFor={setting.id} className="font-medium">{setting.label}</label>
+        {setting.description && <p className="text-muted-foreground">{setting.description}</p>}
+      </div>
+      <div className="flex items-center gap-2">
+        <Input ref={input} id={setting.id} value={text} placeholder={placeholder} maxLength={120} autoComplete="off" spellCheck={false}
+          aria-describedby={`${setting.id}-example`}
+          onFocus={() => {
+            if (caret.current === undefined) return;
+            input.current?.setSelectionRange(caret.current, caret.current);
+            caret.current = undefined;
+          }}
+          onChange={event => setDraft(event.target.value)} onBlur={save}
+          onKeyDown={event => {
+            if (event.key === "Enter") save();
+            if (event.key === "Escape" && draft !== undefined) { event.stopPropagation(); setDraft(undefined); }
+          }} />
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button type="button" variant="secondary" size="sm" className="shrink-0" aria-label={`Insert into ${setting.label.toLowerCase()}`} />}>
+            Insert<ChevronDown />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" finalFocus={input}>
+            {LECTURE_FIELDS.map(([field, label]) => <DropdownMenuItem key={field} onClick={() => insert(field)}>{label}</DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <p id={`${setting.id}-example`} className="text-muted-foreground">{example(text)}</p>
+    </div>
+  );
+}
+
+function LectureNameSettings() {
+  const { name, folder } = useSelector(lectureNames, state => state);
+  const sample = { module: "Logic", number: 1, now: new Date() };
+  return <>
+    <TemplateField setting={settingsCopy.lectureName} value={name} placeholder={DEFAULT_LECTURE_NAME}
+      example={template => `Example: ${lectureName(template, sample)}`}
+      onSave={name => setLectureNames({ name: name.trim() || DEFAULT_LECTURE_NAME })} />
+    <TemplateField setting={settingsCopy.lectureFolder} value={folder} placeholder="No folder"
+      example={template => {
+        const path = lectureFolder(template, sample);
+        return path ? `Example: ${path.split("/").join(" / ")}` : "Use / for a folder inside a folder.";
+      }}
+      onSave={folder => setLectureNames({ folder })} />
+  </>;
+}
+
 export default function LectureSection() {
   const status = useLectureStatus();
   if (!status) return null;
   return (
-    <div className="flex flex-col gap-3">
-      <SettingSwitch setting={settingsCopy.lecture} checked={status.enabled}
-        onCheckedChange={enabled => run("recording_configure", { enabled, model: status.model })} />
+    <LabFeature icon={AudioLines} setting={settingsCopy.lecture} checked={status.enabled}
+      onCheckedChange={enabled => run("recording_configure", { enabled, model: status.model })}>
+      {status.enabled && <LectureNameSettings />}
       {(status.enabled || status.models.some(model => model.downloaded)) && (
         <fieldset className="flex flex-col gap-3">
           <legend className="mb-2 text-sm font-medium">Speech model</legend>
@@ -59,6 +133,6 @@ export default function LectureSection() {
           </p>}
         </fieldset>
       )}
-    </div>
+    </LabFeature>
   );
 }

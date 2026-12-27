@@ -26,6 +26,9 @@ pub type Live = Arc<Mutex<Option<String>>>;
 pub struct Meta {
     pub module_id: Option<String>,
     pub name: String,
+    /// Folders in Files to put it in, outermost first, separated by "/".
+    #[serde(default)]
+    pub folder: Option<String>,
     /// The document exists (or did, if the user has since deleted it).
     pub added: bool,
     /// Already deleted from audio decoded from a stored recording.
@@ -149,6 +152,7 @@ pub struct Writer {
     live: Live,
     module_id: Option<String>,
     name: String,
+    folder: Option<String>,
     part: u16,
     part_samples: u64,
     written: u64,
@@ -157,9 +161,9 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub fn create(root: &Path, live: Live, first: String, module_id: Option<String>, name: String, part_samples: u64) -> Result<Self, String> {
-        let file = Self::open(root, &live, &first, &Meta { module_id: module_id.clone(), name: name.clone(), added: false, cuts: Vec::new() })?;
-        Ok(Self { root: root.into(), live, module_id, name, part: 1, part_samples, written: 0, unsynced: 0, file })
+    pub fn create(root: &Path, live: Live, first: String, module_id: Option<String>, folder: Option<String>, name: String, part_samples: u64) -> Result<Self, String> {
+        let file = Self::open(root, &live, &first, &Meta { module_id: module_id.clone(), name: name.clone(), folder: folder.clone(), added: false, cuts: Vec::new() })?;
+        Ok(Self { root: root.into(), live, module_id, name, folder, part: 1, part_samples, written: 0, unsynced: 0, file })
     }
 
     fn open(root: &Path, live: &Live, id: &str, meta: &Meta) -> Result<File, String> {
@@ -176,7 +180,7 @@ impl Writer {
             if self.written == self.part_samples {
                 self.file.sync_data().map_err(text)?;
                 self.part += 1;
-                let meta = Meta { module_id: self.module_id.clone(), name: format!("{} (part {})", self.name, self.part), added: false, cuts: Vec::new() };
+                let meta = Meta { module_id: self.module_id.clone(), name: format!("{} (part {})", self.name, self.part), folder: self.folder.clone(), added: false, cuts: Vec::new() };
                 self.file = Self::open(&self.root, &self.live, &uuid::Uuid::new_v4().to_string(), &meta)?;
                 self.written = 0;
             }
@@ -532,6 +536,12 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
             let mut meta: Meta = serde_json::from_slice(&bytes).map_err(text)?;
             if !meta.added {
                 memnoter_core::add_recording(core.data_dir(), &core.db, id.clone(), meta.module_id.clone(), meta.name.clone(), encode(&dir)?)?;
+                if let Some(folder) = &meta.folder {
+                    // It is safe in Files either way.
+                    if let Err(error) = memnoter_core::file_in_folder(&core.db, &id, folder) {
+                        eprintln!("Filing {id} in {folder}: {error}");
+                    }
+                }
                 meta.added = true;
                 write_json(&dir.join("meta.json"), &meta)?;
                 fs::remove_file(dir.join("audio.m4a")).map_err(text)?;
@@ -587,7 +597,7 @@ pub fn step(core: &Core, root: &Path, live: &Live, model: Option<&mut dyn Transc
             let pcm = decode(&path, &dir)?;
             fs::write(dir.join("audio.pcm"), pcm).map_err(text)?;
             // Written last: a half-decoded directory has no metadata and is redone.
-            write_json(&dir.join("meta.json"), &Meta { module_id: None, name: String::new(), added: true, cuts })
+            write_json(&dir.join("meta.json"), &Meta { module_id: None, name: String::new(), folder: None, added: true, cuts })
         })();
         match result {
             Ok(()) => done.worked = true,
@@ -715,8 +725,8 @@ pub fn recover_folders(core: &Core, root: &Path, live: &Live) -> Result<(), Stri
         if copy || empty {
             fs::remove_dir_all(dir).map_err(text)?;
         } else {
-            let name = memnoter_core::free_recording_name(core.data_dir(), &core.db, "Recovered lecture".into())?;
-            write_json(&dir.join("meta.json"), &Meta { module_id: None, name, added: false, cuts: Vec::new() })?;
+            let name = memnoter_core::free_recording_name(core.data_dir(), &core.db, "Recovered lecture".into(), None)?;
+            write_json(&dir.join("meta.json"), &Meta { module_id: None, name, folder: None, added: false, cuts: Vec::new() })?;
         }
     }
     Ok(())
@@ -763,7 +773,7 @@ mod tests {
     #[test]
     fn a_sentence_cut_between_chunks_is_one_line_with_its_own_start_time() {
         let (core, root, id) = setup();
-        let mut writer = Writer::create(&root, Live::default(), id.clone(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        let mut writer = Writer::create(&root, Live::default(), id.clone(), None, None, "Lecture".into(), PART_SAMPLES).unwrap();
         writer.write(&tone(40)).unwrap();
         drop(writer);
         let mut model = Script(vec![
@@ -827,7 +837,7 @@ mod tests {
     }
 
     fn record(root: &Path, live: &Live, id: &str, seconds: usize) -> Writer {
-        let mut writer = Writer::create(root, live.clone(), id.into(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        let mut writer = Writer::create(root, live.clone(), id.into(), None, None, "Lecture".into(), PART_SAMPLES).unwrap();
         writer.write(&tone(seconds)).unwrap();
         writer
     }
@@ -883,7 +893,7 @@ mod tests {
         let (_, root, first) = setup();
         let live = Live::default();
         let input = tone(5);
-        let mut writer = Writer::create(&root, live.clone(), first.clone(), None, "Lecture".into(), 3 * RATE as u64).unwrap();
+        let mut writer = Writer::create(&root, live.clone(), first.clone(), None, None, "Lecture".into(), 3 * RATE as u64).unwrap();
         for block in input.chunks(7000) {
             writer.write(block).unwrap();
         }
@@ -900,7 +910,7 @@ mod tests {
     fn a_recording_cut_off_by_a_crash_is_filed_and_transcribed_at_next_launch() {
         let (core, root, id) = setup();
         let live = Live::default();
-        let mut writer = Writer::create(&root, live.clone(), id.clone(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        let mut writer = Writer::create(&root, live.clone(), id.clone(), None, None, "Lecture".into(), PART_SAMPLES).unwrap();
         writer.write(&tone(70)).unwrap();
         // Nothing runs after a crash: no drop, and half a sample on disk.
         std::mem::forget(writer);
@@ -920,7 +930,7 @@ mod tests {
     fn audio_waits_for_the_model_and_a_deleted_recording_stays_deleted() {
         let (core, root, id) = setup();
         let live = Live::default();
-        let mut writer = Writer::create(&root, live.clone(), id.clone(), None, "Lecture".into(), PART_SAMPLES).unwrap();
+        let mut writer = Writer::create(&root, live.clone(), id.clone(), None, None, "Lecture".into(), PART_SAMPLES).unwrap();
         writer.write(&tone(40)).unwrap();
         // Only whole chunks, short ones, are read while the recording is still going.
         let mut model = Fake(Vec::new());
@@ -937,7 +947,7 @@ mod tests {
 
         memnoter_core::delete_document(core.data_dir(), &core.db, id.clone()).unwrap();
         fs::create_dir_all(root.join(&id)).unwrap();
-        write_json(&root.join(&id).join("meta.json"), &Meta { module_id: None, name: "Lecture".into(), added: true, cuts: Vec::new() }).unwrap();
+        write_json(&root.join(&id).join("meta.json"), &Meta { module_id: None, name: "Lecture".into(), folder: None, added: true, cuts: Vec::new() }).unwrap();
         drain(&core, &root, &live, &mut model);
         assert!(documents(&core).is_empty());
     }
