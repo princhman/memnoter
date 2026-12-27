@@ -24,6 +24,7 @@ import { Selection } from "@tiptap/pm/state";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { capabilities, isTauri, isWebHost } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { useSelector } from "@tanstack/react-store";
 import { sectionFocusKey } from "@/lib/section-focus";
 import { NoteContentsPage } from "./note-contents-page";
@@ -156,7 +157,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   } : {}) }), [filesContext, editor, launchDrawing]);
 
   // Labs: the whole-note view is a table of contents; a section opens on its own.
-  const contentsLab = useSelector(appStore, state => isTauri() && !host.isNative && !beside && opensAsContents(state, moduleId));
+  const contentsLab = useSelector(appStore, state => (isTauri() || hasWebShell()) && !host.isNative && !beside && opensAsContents(state, moduleId));
   const wholeNote = useEditorState({ editor, selector: ({ editor }) => !!editor && sectionFocusKey.getState(editor.state) == null }) ?? false;
   const showContents = contentsLab && wholeNote && isSuccess && !newerVersion && !!editor;
 

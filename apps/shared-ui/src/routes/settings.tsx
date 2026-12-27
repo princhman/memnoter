@@ -3,12 +3,13 @@ import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
 import { Input } from "@/components/ui/input";
-import { SettingSwitch } from "@/components/settings/setting-switch";
+import { DesktopOnlyLab } from "@/components/settings/lab-feature";
+import { DesktopOnlySetting, SettingSwitch } from "@/components/settings/setting-switch";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
 import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowDownUp, Compass, FlaskConical, Info, Layers, PencilLine, RefreshCw, Search } from "lucide-react";
+import { ArrowDownUp, AudioLines, Compass, FlaskConical, Info, Layers, MessageSquare, PencilLine, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import AboutSection from "@/components/settings/about-section";
@@ -49,7 +50,7 @@ const hasSwipeSetting = IS_MAC && isTauri();
 // The desktop and web apps offer every setting that needs no native window.
 const fullSettings = isTauri() || hasWebShell();
 const backupSettings = isWebHost()
-  ? [settingsCopy.webBackups, settingsCopy.exportBackup, settingsCopy.restoreBackupFile]
+  ? [settingsCopy.webBackups, settingsCopy.exportBackup, settingsCopy.restoreBackupFile, settingsCopy.localBackup]
   : [settingsCopy.backups, settingsCopy.backupNow];
 const cardTransfers = [
   ...(capabilities.folderImport ? [{ setting: settingsCopy.importCards, button: "Import…", run: () => requestApp(IMPORT_ANKI_EVENT) }] : []),
@@ -69,8 +70,9 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     review: [...(fullSettings ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
-      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval, copy.noteOutline] : []),
-      ...(canRecordLectures() ? lectureSettings : []),
+      ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval] : [copy.agentChat]),
+      copy.noteOutline,
+      ...(canRecordLectures() ? lectureSettings : isTauri() ? [] : [copy.lecture]),
     ],
     about: [copy.about],
   };
@@ -113,7 +115,7 @@ function lastSection(): SettingsSection {
   try {
     const stored = localStorage.getItem(LAST_SECTION_KEY);
     const section = settingsSections.find(section => section.id === stored);
-    if (section && (section.id !== "labs" || isTauri())) return section.id;
+    if (section && (section.id !== "labs" || fullSettings)) return section.id;
   } catch { /* Storage may be unavailable. */ }
   return "sync-backups";
 }
@@ -140,7 +142,7 @@ function Settings() {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
   const index = searching ? settingsIndex(secondary, autoCorrectPastedImages) : undefined;
-  const availableSections = settingsSections.filter(section => section.id === "labs" ? isTauri() : section.id !== "import-export" || cardTransfers.length);
+  const availableSections = settingsSections.filter(section => section.id === "labs" ? fullSettings : section.id !== "import-export" || cardTransfers.length);
   const matches = index ? availableSections.flatMap(section => {
     const match = (value: string) => terms.every(term => value.toLocaleLowerCase().includes(term));
     if (match(section.label)) return [{ ...section, entries: index[section.id], matchSection: true }];
@@ -211,6 +213,7 @@ function Settings() {
               ) : <SyncSection />}</div>
               {capabilities.localBackup && <div hidden={!showSetting(settingsCopy.localBackup, settingsCopy.automaticBackup, settingsCopy.splitBackup, settingsCopy.checkBackup)}><LocalBackupSection /></div>}
               {!secondary && <div hidden={!showSetting(...backupSettings)}><BackupsSection /></div>}
+              {isWebHost() && <div hidden={!showSetting(settingsCopy.localBackup)}><DesktopOnlySetting setting={settingsCopy.localBackup} /></div>}
             </div>
           </section>
           <section id="settings-section-navigation" aria-labelledby="settings-nav-navigation" tabIndex={-1} hidden={!showSection("navigation")}>
@@ -246,12 +249,15 @@ function Settings() {
               ))}
             </div>
           </section>}
-          {isTauri() && <section id="settings-section-labs" aria-labelledby="settings-nav-labs" tabIndex={-1} hidden={!showSection("labs")}>
+          {fullSettings && <section id="settings-section-labs" aria-labelledby="settings-nav-labs" tabIndex={-1} hidden={!showSection("labs")}>
             {searchHeading("labs")}
             <div className="flex flex-col gap-4">
               {!searching && <p className="text-sm text-muted-foreground">New features you can try early. They are off until you turn them on, and may change.</p>}
               {showSetting(settingsCopy.noteOutline) && <NoteOutlineLabs />}
-              <AgentsSection visible={setting => showSetting(setting)} shown={showSection("labs")} />
+              {isTauri() ? <AgentsSection visible={setting => showSetting(setting)} shown={showSection("labs")} /> : <>
+                {showSetting(settingsCopy.agentChat) && <DesktopOnlyLab icon={MessageSquare} setting={settingsCopy.agentChat} />}
+                {showSetting(settingsCopy.lecture) && <DesktopOnlyLab icon={AudioLines} setting={settingsCopy.lecture} />}
+              </>}
               {canRecordLectures() && (visitedSections.has("labs") || searching) && showSetting(...lectureSettings) && <LectureSection />}
             </div>
           </section>}

@@ -4,6 +4,7 @@ import NumberingSection from "@/components/settings/numbering-section";
 import OutlineSection, { ContentsPageSection } from "@/components/settings/outline-section";
 import { useSelector } from "@tanstack/react-store";
 import { isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { appStore } from "@/lib/store";
 import { settingsCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { Input } from "@/components/ui/input";
@@ -27,7 +28,7 @@ function SettingColumn({ setting, label }: { setting: SettingCopy; label: string
 export function ModulePicker() {
   const [query, setQuery] = useState("");
   const { data, isPending, error } = useModules();
-  const contents = useSelector(appStore, state => isTauri() && state.openNotesAsOutline);
+  const contents = useSelector(appStore, state => (isTauri() || hasWebShell()) && state.openNotesAsOutline);
   const row = contents ? contentsRowClass : rowClass;
   const terms = query.toLocaleLowerCase().trim().split(/\s+/);
   const modules = data?.filter(module => terms.every(term => moduleTitle(module.name).toLocaleLowerCase().includes(term)));

@@ -6,6 +6,19 @@ import type { SettingCopy } from "./settings-copy";
 
 export const settingRowClass = "flex scroll-mt-4 items-start justify-between gap-4";
 
+/** Names a feature this build lacks and says where it works, in place of its switch. */
+export function DesktopOnlySetting({ setting }: { setting: SettingCopy }) {
+  return (
+    <div id={setting.id} className={settingRowClass}>
+      <div className="flex flex-col gap-1">
+        <h2 className="font-medium">{setting.label}</h2>
+        {setting.description && <p className="text-sm text-muted-foreground">{setting.description}</p>}
+      </div>
+      <span className="shrink-0 text-sm leading-6 text-muted-foreground">Desktop only</span>
+    </div>
+  );
+}
+
 export function SettingSwitch({ setting, checked, disabled, onCheckedChange, moduleName }: {
   setting: SettingCopy;
   checked: boolean;
