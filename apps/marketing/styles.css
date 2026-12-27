@@ -203,7 +203,7 @@ code { padding: 1px 6px; border-radius: 6px; background: #f0eef4; color: var(--i
 }
 .home-nav a { padding-block: 14px; }
 .source-link, .landing .nav-button { justify-self: end; }
-.source-link { gap: 7px; padding-block: 14px; }
+.source-link { width: 44px; height: 44px; justify-content: center; }
 .bar:has([data-header-download]:not([hidden])) .source-link { display: none; }
 .home-nav a:hover, .source-link:hover { color: var(--accent); }
 main.home { width: 100%; flex: 1; }
