@@ -39,7 +39,7 @@ export function TourPanel({ step, paused, speed, container, onWelcome, onJump, o
       frame = requestAnimationFrame(() => {
         // Also the PDF viewer's quote bar, when it reaches under the panel.
         const left = panel.current?.getBoundingClientRect().left ?? window.innerWidth;
-        const tops = [...document.querySelectorAll("[data-sonner-toast], .pdf-hint")]
+        const tops = [...document.querySelectorAll("[data-sonner-toast], .pdf-hint, [data-pdf-quote-controls] > [role=status]")]
           .map(toast => toast.getBoundingClientRect()).filter(box => box.height && box.right > left - 8).map(box => box.top);
         const lift = tops.length ? Math.max(0, window.innerHeight - Math.min(...tops) - 4) : 0;
         panel.current?.style.setProperty("--tour-toasts", `${lift}px`);
