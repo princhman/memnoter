@@ -170,10 +170,13 @@ test("the desktop setting hides cloze highlights except on the caret's line, and
     }, clozeNote());
     const origin = `http://localhost:${server.httpServer.address().port}`;
     const line = text => page.locator(".tiptap > p", { hasText: text });
-    const openNote = async () => {
-      await page.goto(`${origin}/m1`);
+    const noteShown = async () => {
       await page.locator(".tiptap .cloze-math-block .katex-display").waitFor();
       await line("Energy").locator(".cloze-math .katex").waitFor();
+    };
+    const openNote = async () => {
+      await page.goto(`${origin}/m1`);
+      await noteShown();
     };
     // Which clozes are marked, in note order, and where every line sits.
     const read = () => page.evaluate(async () => {
@@ -211,11 +214,14 @@ test("the desktop setting hides cloze highlights except on the caret's line, and
       }, text);
     };
     const setHidden = async hidden => {
-      await page.goto(`${origin}/settings`);
+      await page.getByRole("link", { name: "Settings", exact: true }).click();
       await page.getByRole("searchbox", { name: "Search settings" }).fill("cloze highlights");
       const toggle = checked => page.getByRole("switch", { name: "Hide cloze highlights", checked });
       await toggle(!hidden).click();
       await toggle(hidden).waitFor();
+      // Back within the running app, so the open window must apply the change.
+      await page.goBack();
+      await noteShown();
     };
 
     await openNote();
@@ -224,10 +230,12 @@ test("the desktop setting hides cloze highlights except on the caret's line, and
     assert.deepEqual({ ...shown, lines: null }, { text: true, mathText: true, math: true, formula: true, lines: null }, "highlights show by default");
 
     await setHidden(true);
-    await openNote();
     await clickLine("Plain line");
     const hidden = { text: false, mathText: false, math: false, formula: false, lines: shown.lines };
-    assert.deepEqual(await read(), hidden);
+    assert.deepEqual(await read(), hidden, "applies without a reload");
+    await openNote();
+    await clickLine("Plain line");
+    assert.deepEqual(await read(), hidden, "survives a reload");
     await clickLine("Plants");
     assert.deepEqual(await read(), { ...hidden, text: true });
     await clickLine("Energy");
@@ -239,7 +247,6 @@ test("the desktop setting hides cloze highlights except on the caret's line, and
     assert.deepEqual(editing, { text: false, mathText: false, math: false, formula: true });
 
     await setHidden(false);
-    await openNote();
     await clickLine("Plain line");
     assert.deepEqual(await read(), shown);
   } finally { await browser?.close(); await server.close(); }
