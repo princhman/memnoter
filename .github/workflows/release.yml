@@ -16,6 +16,10 @@ on:
         type: string
         default: ''
 
+# The shared-ui build needs more than Node's default heap on the macOS runners.
+env:
+  NODE_OPTIONS: --max-old-space-size=6144
+
 jobs:
   # Release notes are the annotated tag's message after its first line:
   #   git tag -a v1.2.3 -F notes.txt   (line 1 "Memnoter v1.2.3", blank line, notes)
