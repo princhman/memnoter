@@ -163,6 +163,30 @@ export async function runWalkthrough({
   // Subtitles never cover the action: they move to the top edge while it happens
   // near the bottom, and back once it is near the top.
   const subtitleZone = 150;
+  // Scrolls the page under the subtitles instead, so the action stays where
+  // the eye expects it. Only when nothing can scroll do the subtitles move.
+  function scroller(from: Element) {
+    for (let element = from.parentElement; element; element = element.parentElement) {
+      const { overflowY } = getComputedStyle(element);
+      if ((overflowY === "auto" || overflowY === "scroll") && element.scrollHeight > element.clientHeight) return element;
+    }
+    return document.scrollingElement;
+  }
+  let lastScroll = 0;
+  async function scrollClear(from: Element, top: number, bottom: number, settle = true) {
+    const limit = window.innerHeight - subtitleZone;
+    if (bottom <= limit) return clearSubtitle(top, bottom);
+    // A smooth scroll is still running: don't stack another on it.
+    if (performance.now() - lastScroll < 450) return;
+    lastScroll = performance.now();
+    const box = scroller(from);
+    const room = box ? box.scrollHeight - box.clientHeight - box.scrollTop : 0;
+    // A generous step, so typing down the page scrolls now and then, not every line.
+    const delta = Math.min(room, bottom - limit + window.innerHeight * 0.3);
+    if (!box || delta < bottom - limit) return clearSubtitle(top, bottom);
+    box.scrollBy({ top: delta, behavior: reduced ? "instant" : "smooth" });
+    if (settle) await wait(reduced ? 0 : 380);
+  }
   function clearSubtitle(top: number, bottom: number) {
     const atTop = "top" in subtitle.dataset;
     const covers = atTop ? top < subtitleZone : bottom > window.innerHeight - subtitleZone;
@@ -197,9 +221,13 @@ export async function runWalkthrough({
     target: HTMLElement | Point, beam = false, xFraction = 0.5,
     drag?: (point: Point) => void,
   ) {
-    const rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
+    let rect = target instanceof HTMLElement ? target.getBoundingClientRect() : undefined;
+    if (rect && target instanceof HTMLElement && !drag) {
+      await scrollClear(target, rect.top, rect.bottom);
+      rect = target.getBoundingClientRect();
+    }
     const end = rect ? { x: rect.left + rect.width * xFraction, y: rect.top + rect.height / 2 } : target as Point;
-    clearSubtitle(rect ? rect.top : end.y - 12, rect ? rect.bottom : end.y + 12);
+    if (!rect) clearSubtitle(end.y - 12, end.y + 12);
     const start = point;
     const dx = end.x - start.x;
     const dy = end.y - start.y;
@@ -289,7 +317,7 @@ export async function runWalkthrough({
       insert(character);
       redrawCaret();
       const caretBox = document.getSelection()?.rangeCount ? document.getSelection()!.getRangeAt(0).getBoundingClientRect() : undefined;
-      if (caretBox?.height) clearSubtitle(caretBox.top, caretBox.bottom);
+      if (caretBox?.height && document.activeElement) await scrollClear(document.activeElement, caretBox.top, caretBox.bottom, false);
       await wait(55 + Math.random() * 70 + (character === " " ? 45 : 0) + (".,:?".includes(character) ? 180 : 0));
     }
   }
@@ -368,6 +396,8 @@ export async function runWalkthrough({
   }
   async function caret() {
     const note = activeNote();
+    const before = note.view.coordsAtPos(note.state.selection.to);
+    await scrollClear(note.view.dom, before.top, before.bottom);
     const at = note.view.coordsAtPos(note.state.selection.to);
     await move({ x: at.left, y: (at.top + at.bottom) / 2 }, true);
   }
