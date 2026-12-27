@@ -192,6 +192,7 @@ function Tour({ onClose }: { onClose: () => void }) {
       setSidebarOpen(true);
       await runWalkthrough({
         wait: tourClock(signal, () => playback.current),
+        playback: () => playback.current,
         signal,
         cursor: arrow,
         subtitle: line,

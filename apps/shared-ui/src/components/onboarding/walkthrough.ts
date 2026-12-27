@@ -12,6 +12,7 @@ import { sectionFocusKey } from "@/lib/section-focus";
 import { requestStudyMore } from "@/lib/study-more";
 import { documentsKey } from "@/lib/use-documents";
 import { cellSlides, handout, labNotes, pastPaper, pastPaperName, pastPaperQuestion, pdfName, pdfQuote, presentationName, wordName } from "./demo-files";
+import { playVoice, voiceFor } from "./voice";
 import { beginOnboardingModule, isOnboardingModule, restoreTourAgent } from "@/lib/onboarding";
 import { agentSettings, setAgentSettings } from "@/lib/agent/settings";
 import { action, formatKeys } from "@/lib/shortcuts";
@@ -136,6 +137,7 @@ type Walkthrough = {
   editor: () => { editor: Editor; id: string } | undefined;
   bankEnabled: () => boolean;
   navigate: (where: "note" | "review" | "settings" | "files" | "questions", id?: string) => Promise<void>;
+  playback: () => { paused: boolean; speed: number };
 };
 
 // `snapshots` holds the note as it was before each step, so going back undoes later steps.
@@ -146,8 +148,9 @@ const inNote = new Set<StepId>(["headings", "contents", "focus", "format", "inse
 
 export async function runWalkthrough({
   wait: play, signal, step, startAt, session, cursor, subtitle, returnHref, sidebarOpen,
-  reduced: prefersReduced, editor, bankEnabled, navigate,
+  reduced: prefersReduced, editor, bankEnabled, navigate, playback,
 }: Walkthrough) {
+  let voice: ReturnType<typeof playVoice> | undefined;
   let reduced = prefersReduced;
   let replaying = false;
   let spent = 0;
@@ -1159,16 +1162,25 @@ export async function runWalkthrough({
         const current = editor();
         if (!current || current.id !== session.module || !current.editor.view.dom.getClientRects().length) await openNote();
       }
-      if (!replaying) say(line);
+      if (!replaying) {
+        say(line);
+        voice?.stop();
+        const clip = voiceFor(id);
+        voice = clip ? playVoice(clip, playback) : undefined;
+      }
       spent = 0;
       const before = editor();
       if (before && before.id === session.module) session.snapshots.set(id, before.editor.getJSON());
       await actions[id]();
       session.done.add(id);
-      // Leave time to read the line, or to hear it once it has a recording.
-      await wait(Math.max(1600, 1400 + line.split(" ").length * 340 - spent));
+      // Leave time to hear the recording, or to read the line without one.
+      if (voice) {
+        while (!voice.done) await wait(100);
+        await wait(500);
+      } else await wait(Math.max(1600, 1400 + line.split(" ").length * 340 - spent));
     }
   } finally {
+    voice?.stop();
     restoreTourAgent();
   }
 }

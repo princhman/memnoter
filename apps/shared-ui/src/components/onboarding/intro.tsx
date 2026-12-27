@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import icon from "@/assets/memnoter-icon.png";
+import { voiceFor } from "./voice";
 
 const hold = 3400;
 const exit = 420;
@@ -13,8 +14,17 @@ export function OnboardingIntro({ onDone }: { onDone: () => void }) {
       const timeout = window.setTimeout(onDone, exit);
       return () => window.clearTimeout(timeout);
     }
-    const timeout = window.setTimeout(() => setLeaving(true), hold);
-    return () => window.clearTimeout(timeout);
+    // With a recorded welcome, stay until it has been said.
+    const clip = voiceFor("welcome");
+    const audio = clip ? new Audio(clip) : undefined;
+    let held = false, heard = !audio;
+    const leave = () => { if (held && heard) setLeaving(true); };
+    if (audio) {
+      audio.onended = audio.onerror = () => { heard = true; leave(); };
+      void audio.play().catch(() => { heard = true; leave(); });
+    }
+    const timeout = window.setTimeout(() => { held = true; leave(); }, hold);
+    return () => { window.clearTimeout(timeout); audio?.pause(); };
   }, [leaving, onDone]);
 
   return <div className="tour-welcome" data-leaving={leaving || undefined}>
