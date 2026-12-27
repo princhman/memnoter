@@ -126,7 +126,7 @@ struct RootView: View {
         // A previewed PDF reserves room for its tools once they show, so the
         // breadcrumb keeps its width while the file is switching.
         if (libraryPdf && librarySession?.pdfReader != nil) || session?.pdfReader != nil {
-            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 112)
+            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 132) + lectureInNoteTools
         } else if selected == "questions" {
             trailing = 180
         } else {
@@ -134,9 +134,13 @@ struct RootView: View {
         }
         return max(100, detailWidth - leading - trailing)
     }
+    /// A recording lecture joins the note's tool group, so the bar leaves room for it.
+    private var lectureInNoteTools: CGFloat {
+        store.lecture != nil && showsLectureControl && lectureJoinsNoteTools ? 52 : 0
+    }
     private var tabletPdfToolsWidth: CGFloat {
         // Leave room for the breadcrumb, sidebar and the pane toggle in the navigation bar.
-        max(88, detailWidth - (primaryFileContent ? 320 : 410) - (tabletShowsSidebarButton && tabletBackAction != nil ? 48 : 0))
+        return max(88, detailWidth - (primaryFileContent ? 320 : 410) - lectureInNoteTools - (tabletShowsSidebarButton && tabletBackAction != nil ? 48 : 0))
     }
     private var currentSection: String {
         if selected == "questions" { return primaryFileContent ? "files" : "questions" }
