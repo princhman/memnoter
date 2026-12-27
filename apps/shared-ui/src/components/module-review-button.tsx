@@ -25,16 +25,22 @@ export function ModuleReviewButton() {
     </Button>
   );
 
+  const counts = forModule(moduleId);
+  const due = (part: { learning: number; review: number; new: number }) => part.learning + part.review + part.new;
+  // With cards due, start this module's review straight away; back returns here.
+  const startNow = due(counts) + (counts.laterToday ? due(counts.laterToday) : 0) > 0;
   return (
     <Button
       size="xs"
       variant="ghost"
       className="text-muted-foreground"
       nativeButton={false}
-      render={<Link to="/review" search={{ module: moduleId }} />}
+      render={startNow
+        ? <Link to="/review" search={{ module: moduleId, today: true }} state={{ reviewFromNote: true }} />
+        : <Link to="/review" search={{ module: moduleId }} />}
     >
       Review
-      <CardCounts counts={forModule(moduleId)} />
+      <CardCounts counts={counts} />
     </Button>
   );
 }
