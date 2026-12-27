@@ -62,6 +62,19 @@ const tourReview = "[data-onboarding-review]";
 const nameDialog = '[data-slot="dialog-content"]';
 const noteLine = "The cell membrane controls what gets in and out.";
 const organelles = "Organelles";
+// Pasted from lecture slides, the way most notes start.
+const structurePaste = `<p>Every cell has a membrane, cytoplasm and genetic material. There are two kinds:</p>
+<ul>
+<li><p><strong>Prokaryotic</strong>: no nucleus, the DNA floats in the cytoplasm. Bacteria and archaea, usually 1–10 µm.</p></li>
+<li><p><strong>Eukaryotic</strong>: DNA sits inside a nucleus, with membrane-bound organelles. Plants, animals and fungi, usually 10–100 µm.</p></li>
+</ul>
+<p><strong>Cell theory</strong> (Schleiden and Schwann, 1839): all living things are made of cells, and new cells only come from existing ones.</p>`;
+const organellesPaste = `<ul>
+<li><p><strong>Ribosomes</strong> build proteins from amino acids, following instructions copied from DNA.</p></li>
+<li><p><strong>Endoplasmic reticulum</strong>: the rough ER is studded with ribosomes and folds proteins; the smooth ER makes lipids.</p></li>
+<li><p><strong>Golgi apparatus</strong> sorts and packages proteins, then ships them in vesicles.</p></li>
+<li><p><strong>Chloroplasts</strong> (plants only) capture light energy.</p></li>
+</ul>`;
 const cardLine = "What do mitochondria do? :: Release energy from nutrients";
 const clozeLine = "Plants make sugar by photosynthesis.";
 const hiddenWord = "photosynthesis";
@@ -306,6 +319,16 @@ export async function runWalkthrough({
     note.chain().focus().setTextSelection(at).scrollIntoView().run();
     await caret();
   }
+  // Pastes rich text through the editor's own paste handling, like Cmd+V.
+  async function paste(html: string) {
+    await wait(500);
+    const note = activeNote();
+    note.commands.focus();
+    if (!note.view.pasteHTML(html)) note.commands.insertContent(html);
+    note.commands.scrollIntoView();
+    await caret();
+    await wait(1400);
+  }
   async function heading(title: string) {
     activeNote().commands.setHeading({ level: 1 });
     await type(title, insert);
@@ -416,10 +439,13 @@ export async function runWalkthrough({
       await click(() => activeNote().commands.focus("start"));
       await heading("Cell structure");
       await type(noteLine, insert);
-      await wait(1000);
+      activeNote().commands.enter();
+      await paste(structurePaste);
       await newLine();
       await heading(organelles);
-      await type("The nucleus holds DNA.", insert);
+      await type("The nucleus holds the DNA and controls what the cell does.", insert);
+      activeNote().commands.enter();
+      await paste(organellesPaste);
     },
     focus: async () => {
       const note = activeNote();
