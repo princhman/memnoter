@@ -2,12 +2,16 @@ import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
-import { Plus } from "lucide-react";
+import { undo as yUndo } from "@tiptap/y-tiptap";
+import { ChevronDown, ChevronRight, Ellipsis, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "./ui/button";
-import { SidebarSectionLabel } from "./sidebar-section-row";
+import { cn } from "@/lib/utils";
+import { MiddleTruncate } from "./middle-truncate";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 import { editorFragment, liveSidebarSections, resolveSidebarSection, type SidebarSection } from "@/lib/sidebar-section-data";
 import { getFoldedIds, getFoldedRanges } from "@/lib/heading-fold";
+import { outline } from "@/lib/outline";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { editorHost } from "@/lib/editor-host";
 
@@ -15,6 +19,14 @@ type Drop = { key: string; edge: "before" | "after"; top: number; left: number; 
 type Drag = { key: string; title: string; number?: string; startX: number; startY: number; x: number; y: number; width: number; moved: boolean };
 
 const DRAG_THRESHOLD = 4;
+// Unfolded sections per note, kept while the app runs.
+const openSections = new Map<string, Set<string>>();
+
+// The row look of Review's "Review one part" list (`review-home.tsx`).
+const rowClass = "flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-left text-sm hover:bg-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+const foldRowClass = "flex min-w-0 flex-1 rounded-md hover:bg-muted/50";
+const foldClass = "flex w-6 shrink-0 self-stretch items-center justify-center rounded-l-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&_svg]:size-3.5";
+const actionClass = "absolute inset-y-0 right-0 my-auto flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring pointer-fine:opacity-0 group-hover/contents-row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 [&_svg]:size-4";
 
 /** A note's whole-note view as a table of contents: open a section to read and edit it on its own. */
 export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Editor; moduleId: string; numbered?: boolean }) {
@@ -25,17 +37,43 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
       item.key === b[index].key && item.title === b[index].title && item.level === b[index].level && item.number === b[index].number),
   }) ?? [];
   const list = useRef<HTMLOListElement>(null);
+  const [open, setOpen] = useState(() => new Set(openSections.get(moduleId)));
   const [drag, setDrag] = useState<Drag | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
   const [moving, setMoving] = useState(false);
-  const canMove = editor.isEditable && sections.filter(section => section.level === 1).length > 1;
+  // The row a right-click landed on; none for the page around the rows.
+  const [menuRow, setMenuRow] = useState<SidebarSection | null>(null);
+  const editable = editor.isEditable;
+  const canMove = editable && sections.filter(section => section.level === 1).length > 1;
+
+  const toggle = (key: string) => setOpen(previous => {
+    const next = new Set(previous);
+    if (!next.delete(key)) next.add(key);
+    openSections.set(moduleId, next);
+    return next;
+  });
+
+  // Each row sits under the listed rows above it with a lower level.
+  const rows: { section: SidebarSection; parents: string[]; foldable: boolean }[] = [];
+  const stack: SidebarSection[] = [];
+  sections.forEach((section, index) => {
+    while (stack.length && stack[stack.length - 1].level >= section.level) stack.pop();
+    rows.push({ section, parents: stack.map(parent => parent.key), foldable: (sections[index + 1]?.level ?? 0) > section.level });
+    stack.push(section);
+  });
+  const visible = rows.filter(row => row.parents.every(key => open.has(key)));
 
   const scrollToTop = () => {
     const container = editorHost.scrollContainer(editor.view.dom);
     if (container) container.scrollTop = 0;
   };
 
-  const open = (section: SidebarSection) => {
+  const headingOf = (section: SidebarSection) => {
+    const heading = resolveSidebarSection(editor.state, section.target);
+    return heading ? outline(editor.state.doc).find(item => item.pos === heading.pos) ?? null : null;
+  };
+
+  const openSection = (section: SidebarSection) => {
     const heading = resolveSidebarSection(editor.state, section.target);
     if (!heading) return;
     const hidden = new Set(getFoldedRanges(editor.state)
@@ -46,24 +84,36 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     scrollToTop();
   };
 
-  const add = () => {
+  // A new heading at `pos`, opened on its own for typing its name.
+  const insertSection = (pos: number, level: number) => {
     if (!editor.isEditable) {
       toast.error("This note is read-only. A section could not be added.");
       return;
     }
-    const end = editor.state.doc.content.size;
     editor.chain()
-      .insertContentAt(end, { type: "heading", attrs: { level: 1, "data-toc-id": crypto.randomUUID() } })
-      .setTextSelection(end + 1).showSection(end).focus().run();
+      .insertContentAt(pos, { type: "heading", attrs: { level, "data-toc-id": crypto.randomUUID() } })
+      .setTextSelection(pos + 1).showSection(pos).focus().run();
     scrollToTop();
+  };
+
+  const addBelow = (section: SidebarSection) => {
+    const heading = headingOf(section);
+    if (heading) insertSection(heading.end, heading.level);
+  };
+
+  const remove = (section: SidebarSection) => {
+    const heading = headingOf(section);
+    if (!heading || !editor.isEditable) return;
+    editor.chain().deleteRange({ from: heading.pos, to: heading.end }).run();
+    toast(`Removed ${section.title}`, { action: { label: "Undo", onClick: () => { yUndo(editor.state); } } });
   };
 
   // Where a dragged chapter would land: before or after the nearest other chapter.
   const dropAt = (y: number, source: string): Drop | null => {
-    const rows = [...list.current?.querySelectorAll<HTMLElement>("[data-contents-chapter]") ?? []];
+    const chapters = [...list.current?.querySelectorAll<HTMLElement>("[data-contents-chapter]") ?? []];
     let best: Drop | null = null;
     let distance = Infinity;
-    for (const row of rows) {
+    for (const row of chapters) {
       const key = row.dataset.contentsChapter!;
       if (key === source) continue;
       const rect = row.getBoundingClientRect();
@@ -95,13 +145,14 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     if (moved) setDrop(dropAt(event.clientY, drag.key));
   };
 
-  const endDrag = (section: SidebarSection) => {
+  const endDrag = (event: ReactPointerEvent, section: SidebarSection) => {
     const current = drag;
     const target = drop;
     setDrag(null);
     setDrop(null);
-    if (!current?.moved) {
-      open(section);
+    if (!current) return;
+    if (!current.moved) {
+      if (event.button === 0) openSection(section);
       return;
     }
     if (!target) return;
@@ -111,42 +162,76 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
       .finally(() => setMoving(false));
   };
 
+  const label = (section: SidebarSection) => <>
+    {numbered && section.number && <span className="shrink-0 text-xs tabular-nums">{section.number}</span>}
+    <span className="min-w-0 flex-1"><MiddleTruncate text={section.title} /></span>
+  </>;
+
   return (
-    <nav aria-label="Contents" className="mx-auto w-full max-w-3xl px-6 py-10">
-      {sections.length ? (
-        <ol ref={list} className="flex flex-col">
-          {sections.map(section => (
-            <li key={section.key} data-contents-chapter={section.level === 1 ? section.key : undefined}
-              className={drag?.moved && drag.key === section.key ? "opacity-40" : undefined}>
-              <button type="button" data-contents-section={section.key}
-                className={`flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:bg-muted focus-visible:outline-none ${
-                  section.level === 1 ? "text-base font-medium" : "text-sm text-muted-foreground"}`}
-                style={{ paddingInlineStart: 8 + (section.level - 1) * 20 }}
-                title={numbered && section.number ? `${section.number} ${section.title}` : section.title}
-                onPointerDown={event => startDrag(event, section)}
-                onPointerMove={moveDrag}
-                onPointerUp={() => endDrag(section)}
-                onPointerCancel={() => { setDrag(null); setDrop(null); }}
-                onClick={event => { if (event.detail === 0) open(section); }}>
-                <SidebarSectionLabel title={section.title} number={numbered ? section.number : undefined} />
-              </button>
-            </li>
-          ))}
-        </ol>
-      ) : <p className="px-2 py-1.5 text-sm text-muted-foreground">No sections yet.</p>}
-      {editor.isEditable && (
-        <Button variant="ghost" size="sm" className="mt-2 text-muted-foreground" onClick={add}>
-          <Plus aria-hidden />Add section
-        </Button>
-      )}
+    <ContextMenu>
+      <ContextMenuTrigger render={<nav aria-label="Contents" className="mx-auto -mt-6 min-h-[60dvh] w-full max-w-3xl px-6 pb-10" />}
+        onContextMenu={event => {
+          const key = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-contents-row]")?.dataset.contentsRow : undefined;
+          setMenuRow(sections.find(section => section.key === key) ?? null);
+        }}>
+        {sections.length ? (
+          <ol ref={list}>
+            {visible.map(({ section, parents, foldable }) => {
+              const isOpen = open.has(section.key);
+              return (
+                <li key={section.key} data-contents-row={section.key} data-contents-chapter={section.level === 1 ? section.key : undefined}
+                  className={cn("group/contents-row relative flex", drag?.moved && drag.key === section.key && "opacity-40")}
+                  style={{ paddingInlineStart: 16 * parents.length }}>
+                  <div className={foldable ? foldRowClass : "flex min-w-0 flex-1"}>
+                    {foldable && <button type="button" className={foldClass} aria-expanded={isOpen}
+                      aria-label={`${isOpen ? "Hide" : "Show"} sections in ${section.title}`} onClick={() => toggle(section.key)}>
+                      {isOpen ? <ChevronDown /> : <ChevronRight />}
+                    </button>}
+                    <button type="button" data-contents-section={section.key}
+                      className={cn(rowClass, foldable && "rounded-l-none pl-1", editable && "pr-9")}
+                      title={numbered && section.number ? `${section.number} ${section.title}` : section.title}
+                      onPointerDown={event => startDrag(event, section)}
+                      onPointerMove={moveDrag}
+                      onPointerUp={event => endDrag(event, section)}
+                      onPointerCancel={() => { setDrag(null); setDrop(null); }}
+                      onClick={event => { if (event.detail === 0 || !canMove || section.level !== 1) openSection(section); }}>
+                      {label(section)}
+                    </button>
+                  </div>
+                  {editable && <DropdownMenu>
+                    <DropdownMenuTrigger render={<button type="button" className={actionClass} aria-label={`Actions for ${section.title}`} />}>
+                      <Ellipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem onClick={() => addBelow(section)}><Plus />Add section below</DropdownMenuItem>
+                        <DropdownMenuItem variant="destructive" onClick={() => remove(section)}><Trash2 />Remove section</DropdownMenuItem>
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>}
+                </li>
+              );
+            })}
+          </ol>
+        ) : <p className="px-2 py-1.5 text-sm text-muted-foreground">No sections yet. Right-click to add one.</p>}
+      </ContextMenuTrigger>
+      {editable && <ContextMenuContent>
+        <ContextMenuGroup>
+          {menuRow ? <>
+            <ContextMenuItem onClick={() => addBelow(menuRow)}><Plus />Add section below</ContextMenuItem>
+            <ContextMenuItem variant="destructive" onClick={() => remove(menuRow)}><Trash2 />Remove section</ContextMenuItem>
+          </> : <ContextMenuItem onClick={() => insertSection(editor.state.doc.content.size, 1)}><Plus />Add section</ContextMenuItem>}
+        </ContextMenuGroup>
+      </ContextMenuContent>}
       {drag?.moved && createPortal(<>
         {drop && <span aria-hidden className="pointer-events-none fixed z-[998] h-0.5 bg-primary"
           style={{ left: drop.left + 4, width: drop.width - 8, top: drop.top - 1 }} />}
         <div aria-hidden inert style={{ left: drag.x + 8, top: drag.y - 14, width: Math.min(drag.width, 320) }}
-          className="floating-surface pointer-events-none fixed z-[999] flex cursor-grabbing items-baseline gap-2 rounded-md px-2 py-1.5 text-base font-medium">
-          <SidebarSectionLabel title={drag.title} number={drag.number} />
+          className="floating-surface pointer-events-none fixed z-[999] flex min-h-8 cursor-grabbing items-center gap-2.5 rounded-md px-2 text-sm">
+          {numbered && drag.number && <span className="shrink-0 text-xs tabular-nums">{drag.number}</span>}
+          <MiddleTruncate text={drag.title} />
         </div>
       </>, document.body)}
-    </nav>
+    </ContextMenu>
   );
 }
