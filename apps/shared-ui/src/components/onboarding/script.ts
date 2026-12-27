@@ -37,7 +37,7 @@ const outline = [
   ] },
   { id: "review", title: "Review", icon: ChartColumn, steps: [
     { id: "review", title: "Review cards", needs: ["occlusion"],
-      subtitle: "Open Review and pick Biology to start its cards. Think of your answer, then press the space bar." },
+      subtitle: "Review starts right from your note. Think of your answer, then press the space bar." },
     { id: "grade", title: "Grade your answer", needs: ["review"],
       subtitle: "How well did you remember it? Your rating helps Memnoter decide when to show that card again." },
     { id: "studyMore", title: "Study more", needs: ["grade"],

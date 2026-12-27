@@ -741,13 +741,24 @@ export async function runWalkthrough({
     },
     review: async () => {
       await flushCardSyncs();
-      // Review > Biology, as a person would: the module's row starts its cards right away.
-      await activate(await sidebar("Review"));
-      await until(() => location.pathname === "/review", "Review");
-      const row = await until(() => [...document.querySelectorAll<HTMLButtonElement>("main li button:not(:disabled)")]
-        .find(button => button.querySelector("span")?.textContent?.trim() === "Biology" && button.getClientRects().length), "Biology in Review");
-      await wait(600);
-      await activate(row);
+      await openNote();
+      // The note's Review button starts this module's cards straight away.
+      const reviewLink = () => [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/review?"][href*="today=true"]')]
+        .find(link => link.textContent?.startsWith("Review") && link.getClientRects().length);
+      // Due counts refresh shortly after the cards are saved.
+      for (let tries = 0; tries < 75 && !reviewLink(); tries++) {
+        signal.throwIfAborted();
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      const start = reviewLink();
+      if (start) await activate(start);
+      else {
+        // Nothing counted as due yet: Review > Biology starts it the same way.
+        await activate(await sidebar("Review"));
+        await until(() => location.pathname === "/review", "Review");
+        await activate(await until(() => [...document.querySelectorAll<HTMLButtonElement>("main li button:not(:disabled)")]
+          .find(button => button.querySelector("span")?.textContent?.trim() === "Biology" && button.getClientRects().length), "Biology in Review"));
+      }
       const answer = await until(() => showButton() ?? gradeButton("Good"), "Show answer");
       await move(answer);
       await wait(900);
