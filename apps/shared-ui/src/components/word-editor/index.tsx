@@ -69,12 +69,13 @@ function Chrome({ store, controls, header, tools, beside, fullscreen, title }: {
   const documentControls = <WordDocumentControls {...props} zoomInMenu={zoomInMenu} beside={beside} paneHistory={!fullscreen || IS_IOS} />;
   const historyHost = fullscreen && !IS_MAC && !IS_IOS ? document.getElementById("history-actions") : null;
   const readerTools = <>{tools}{title && <span className="word-reader-title">{title}</span>}{documentControls}</>;
-  const leading = IS_IOS ? readerTools : fullscreen && IS_MAC && <WordHistory {...props} />;
+  // Two rows everywhere: the document's controls, then the formatting tools.
+  const leading = fullscreen && IS_MAC && <WordHistory {...props} />;
   return <>
     {historyHost && createPortal(<WordHistory {...props} />, historyHost)}
-    {!IS_IOS && (fullscreen && header
+    {fullscreen && header
       ? createPortal(<>{tools}{documentControls}</>, header)
-      : <div className="word-reader-tools">{readerTools}</div>)}
+      : <div className="word-reader-tools">{readerTools}</div>}
     <WordToolbar {...props} setZoomInMenu={setZoomInMenu} leading={leading} />
   </>;
 }

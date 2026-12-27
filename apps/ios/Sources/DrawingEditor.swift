@@ -876,6 +876,7 @@ struct DrawingEditor: View {
     let discard: () async throws -> Void
     @State private var exportDocument: DrawingJSONDocument?
     @State private var exporting = false
+    private let preferences: UserDefaults
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -884,7 +885,7 @@ struct DrawingEditor: View {
          publish: @escaping (String, String, String, String?, Bool) async throws -> Void,
          discard: @escaping () async throws -> Void) {
         _model = State(initialValue: DrawingModel(request: request, directory: directory, client: client, preferences: preferences))
-        self.publish = publish; self.discard = discard
+        self.publish = publish; self.discard = discard; self.preferences = preferences
     }
     var body: some View {
         GeometryReader { geometry in
@@ -895,12 +896,11 @@ struct DrawingEditor: View {
                 if !model.loaded || model.saving {
                     Color.white.opacity(0.001).contentShape(Rectangle()).ignoresSafeArea()
                 }
+                // The same palette as handwriting and worksheets.
+                WorksheetToolPalette(model: model, viewport: geometry.size, placement: .note, preferences: preferences)
                 VStack {
                     drawingActions
                     Spacer()
-                    DrawingToolBar(model: model)
-                        .frame(maxWidth: min(780, max(0, geometry.size.width - 24)))
-                        .padding(.horizontal, 12).padding(.bottom, 16)
                 }
                 if !model.loaded {
                     VStack(spacing: 16) {
@@ -911,6 +911,7 @@ struct DrawingEditor: View {
                         .shadow(color: .black.opacity(0.08), radius: 20)
                 }
             }
+            .coordinateSpace(name: DrawingPalettePlacement.note.coordinateSpace)
         }
         .background(.white)
         .tint(DrawingStyle.accent)

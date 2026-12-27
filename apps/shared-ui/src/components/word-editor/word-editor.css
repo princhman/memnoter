@@ -248,6 +248,7 @@
   .word-formatting-toolbar { margin-inline-end: 3rem; }
   .word-hide-keyboard { display: flex; }
 }
+.word-editor[data-word-ios] .word-reader-tools { height: 48px; }
 .word-editor[data-word-ios] .word-formatting-toolbar button {
   min-height: 44px;
   min-width: 44px;

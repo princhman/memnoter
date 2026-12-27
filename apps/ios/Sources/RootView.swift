@@ -23,7 +23,8 @@ struct RootView: View {
     @State private var sidebarOnScreen = true
     @AppStorage("selectedDestination") private var savedDestination = "home"
     private var selected: String? {
-        get { savedDestination }
+        // The sidebar has no Home row: on iPad, Home's place opens Review, as on the computer.
+        get { savedDestination == "home" && !isPhone && !store.modules.isEmpty ? "review" : savedDestination }
         nonmutating set {
             if selected == "todo", newValue != "todo" { todoSourceRequest.cancel() }
             savedDestination = newValue ?? "home"
@@ -53,7 +54,6 @@ struct RootView: View {
     @State private var todoPdf: TodoPdfDestination?
     @State private var search = ""
     @State private var hits: [SearchHit] = []
-    @State private var showSearch = false
     @State private var showSettings = false
     @State private var editingName = false
     @State private var rename: NoteModule?
@@ -139,7 +139,8 @@ struct RootView: View {
         return selected ?? "home"
     }
     private var breadcrumbItem: String? {
-        if libraryPdf { return previewFile?.displayName }
+        // A previewed file names itself in the breadcrumb, so it needs no title row.
+        if selected == "files", !isPhone, let previewFile { return previewFile.displayName }
         guard module != nil || selected == "questions" else { return nil }
         if primaryFileContent { return session?.pdfReader?.activeId != nil ? session?.pdfReader?.title : nil }
         if selected == "questions" { return session?.worksheetChrome?.title }
@@ -499,20 +500,8 @@ struct RootView: View {
         .background { SidebarPresenceProbe(onScreen: $sidebarOnScreen) }
         .refreshable { await manualSync() }
         .environment(\.editMode, $sidebarEditMode)
-        .searchable(text: $search, isPresented: $showSearch, prompt: "Search notes")
         .background {
-            Button("Search modules") {
-                if isPhone { phoneColumn = .sidebar }
-                columnVisibility = .all
-                showSearch = true
-            }
-                .keyboardShortcut("k").hidden().accessibilityHidden(true)
             Button("New module", action: newModule).keyboardShortcut("n").hidden().accessibilityHidden(true)
-        }
-        .task(id: search) {
-            guard let client = store.client else { return }
-            do { let results: [SearchHit] = try await client.call("search_notes", SearchArgs(query: search)); if !Task.isCancelled { hits = results } }
-            catch { store.error = String(describing: error) }
         }
         .rootViewBoundary()
         .navigationTitle("Memnoter")
@@ -578,7 +567,6 @@ struct RootView: View {
 
     private var sidebarDestinations: AnyView {
         AnyView(Group {
-            destinationLink("home") { Label("Home", systemImage: "house") }
             destinationLink("files") { Label("Files", systemImage: "doc.text") }
             if session != nil {
                 destinationLink("questions") { Label("Questions", systemImage: "questionmark.circle") }
@@ -1013,6 +1001,15 @@ struct RootView: View {
             }
             if libraryPdf, let viewer = librarySession {
                 tabletPaneToolbar(viewer)
+            } else if !isPhone, selected == "files", previewFile != nil, !immersive {
+                // As for a PDF: the preview's own buttons sit in the bar, not in a row above it.
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(previewExpanded ? "Exit full screen" : "Open full screen",
+                           systemImage: previewExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                        previewExpanded.toggle()
+                    }
+                    Button("Close preview", systemImage: "xmark", action: closeLibraryPreview)
+                }
             }
             if let session, module != nil || selected == "questions",
                !session.questionsOpen || session.questionsModuleId != nil || session.pdfReader != nil
@@ -1173,7 +1170,9 @@ struct RootView: View {
         !isPhone && selected == "questions" && session?.pdfReader == nil && !(session?.filesOpen == true && session?.worksheetChrome == nil)
     }
     private var tabletShowsSidebarButton: Bool {
-        canToggleSidebar && (columnVisibility == .detailOnly || !sidebarOnScreen)
+        // The iPad sidebar lies over the page, so the button stays put and the
+        // bar doesn't shift when it opens.
+        canToggleSidebar && (!isPhone || columnVisibility == .detailOnly || !sidebarOnScreen)
     }
     private var returnToFiles: Bool { primaryLibraryDocumentId != nil && primaryFileContent }
     private var fileBackLabel: String {
@@ -1513,9 +1512,10 @@ struct RootView: View {
         guard module?.id == destination else { return }
         beginPdfImport(destination)
     }
-    private func beginPdfImport(_ moduleId: String) {
-        guard !busy, store.modules.contains(where: { $0.id == moduleId }) else { return }
-        pdfImportModuleId = moduleId
+    /// A nil module imports unassigned files; "" marks that while the picker is open.
+    private func beginPdfImport(_ moduleId: String?) {
+        guard !busy, moduleId.map({ id in store.modules.contains { $0.id == id } }) ?? true else { return }
+        pdfImportModuleId = moduleId ?? ""
         showingPdfImporter = true
     }
     private func importPdfs(_ result: Result<[URL], Error>) {
@@ -1526,7 +1526,8 @@ struct RootView: View {
             if let cancellation = error as? CocoaError, cancellation.code == .userCancelled { return }
             store.error = String(describing: error)
         case .success(let urls):
-            guard !urls.isEmpty, let destination, let client = store.client else { return }
+            guard !urls.isEmpty, let scope = destination, let client = store.client else { return }
+            let destination = scope.isEmpty ? nil : scope
             busy = true
             Task {
                 defer { busy = false }
@@ -1547,7 +1548,7 @@ struct RootView: View {
                         failures.append("\(url.lastPathComponent): \(message)")
                     }
                 }
-                if imported, let session, session.ready {
+                if imported, let destination, let session, session.ready {
                     do { _ = try await session.callEditor(.refreshDocuments, ["moduleId": destination], parameters: ["moduleId"]) }
                     catch { failures.append("Files were imported, but the files list could not be refreshed: \(error)") }
                 }
@@ -1620,12 +1621,12 @@ struct RootView: View {
         .accessibilityValue(item.collapsed ? "Collapsed" : "Expanded")
         .selectionDisabled()
         .contextMenu {
-            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }
+            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }.tint(.gray)
             Button("Delete folder", role: .destructive) { deletingFolder = item }
         }
         .swipeActions {
             Button("Delete") { deletingFolder = item }.tint(.red)
-            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }
+            Button("Rename") { folder = item; folderName = item.name ?? ""; editingFolder = true }.tint(.gray)
         }
     }
     @ViewBuilder private func moduleRow(_ module: NoteModule, inFolder: Bool, showsSections: Bool = false) -> some View {
@@ -1645,7 +1646,7 @@ struct RootView: View {
         }
         .contextMenu { moduleActions(module) }
         // A destructive swipe removes the row before confirmation, losing its presenter.
-        .swipeActions { Button("Delete") { deleting = module }.tint(.red); Button("Rename") { rename = module; name = module.name; editingName = true } }
+        .swipeActions { Button("Delete") { deleting = module }.tint(.red); Button("Rename") { rename = module; name = module.name; editingName = true }.tint(.gray) }
         .alert("Delete module and its notes?", isPresented: Binding(get: { isPhone && deleting?.id == module.id }, set: { if !$0 && deleting?.id == module.id { deleting = nil } })) {
             Button("Delete", role: .destructive) { deleteModule(module) }
             Button("Cancel", role: .cancel) { deleting = nil }
@@ -1818,19 +1819,6 @@ struct RootView: View {
     private func libraryPane(_ file: LibraryDocument, _ viewer: WebSession) -> some View {
         GeometryReader { _ in
             VStack(spacing: 0) {
-                if !immersive && file.kind != "pdf" {
-                    HStack(spacing: 6) {
-                        Button("Close preview", systemImage: "xmark", action: closeLibraryPreview)
-                            .frame(width: 40, height: 44)
-                        Text(file.displayName).lineLimit(1).truncationMode(.middle).font(.subheadline.weight(.medium))
-                        Spacer(minLength: 0)
-                        Button(previewExpanded ? "Exit full screen" : "Open full screen",
-                               systemImage: previewExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                            previewExpanded.toggle()
-                        }.frame(width: 40, height: 44)
-                    }.labelStyle(.iconOnly).buttonStyle(.plain).padding(.horizontal, 4)
-                    Divider()
-                }
                 WebSurface(session: viewer)
                     .opacity(previewLoaded ? 1 : 0)
                     .overlay {
@@ -1936,8 +1924,8 @@ struct RootView: View {
         }
     }
     /// Like desktop, a new blank document opens as soon as it is stored.
-    private func createLibraryDocument(_ kind: NewDocumentKind, in moduleId: String) {
-        guard !busy, let client = store.client, store.modules.contains(where: { $0.id == moduleId }) else { return }
+    private func createLibraryDocument(_ kind: NewDocumentKind, in moduleId: String?) {
+        guard !busy, let client = store.client, moduleId.map({ id in store.modules.contains { $0.id == id } }) ?? true else { return }
         busy = true
         Task {
             let document: LibraryDocument
@@ -1951,8 +1939,8 @@ struct RootView: View {
             openLibraryDocument(document)
         }
     }
-    private func createLibraryHandwriting(_ layout: HandwritingLayout, in moduleId: String) {
-        guard !busy, !isPhone, let client = store.client, store.modules.contains(where: { $0.id == moduleId }) else { return }
+    private func createLibraryHandwriting(_ layout: HandwritingLayout, in moduleId: String?) {
+        guard !busy, !isPhone, let client = store.client, moduleId.map({ id in store.modules.contains { $0.id == id } }) ?? true else { return }
         busy = true
         Task {
             defer { busy = false }

@@ -8,7 +8,7 @@ enum HandwritingLayout: String, Codable, CaseIterable, Identifiable, Sendable {
     var title: String { rawValue.capitalized }
     var symbol: String { self == .continuous ? "arrow.up.and.down.text.horizontal" : "arrow.up.left.and.down.right.magnifyingglass" }
 
-    @MainActor func create(in moduleId: String, client: CoreClient) async throws -> LibraryDocument {
+    @MainActor func create(in moduleId: String?, client: CoreClient) async throws -> LibraryDocument {
         let archive = HandwritingArchive(layout: self, paper: .blank, origin: .zero, drawing: PKDrawing(), images: [])
         let name = "Untitled \(self == .continuous ? "handwriting" : "whiteboard").memink"
         let document = try await archive.addDocument(named: name, in: moduleId, includePreview: false, client: client)

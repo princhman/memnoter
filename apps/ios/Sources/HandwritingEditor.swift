@@ -150,7 +150,13 @@ import SwiftUI
         let handsOnly = navigating || selectingImages
         canvas.drawingGestureRecognizer.isEnabled = !handsOnly
         canvas.panGestureRecognizer.minimumNumberOfTouches = handsOnly || !fingerDrawing ? 1 : 2
+        // The scroll view takes fingers only; with Pan on, the pen moves the page too.
+        let pan = canvas.panGestureRecognizer
+        if fingerPanTypes == nil { fingerPanTypes = pan.allowedTouchTypes }
+        let pencil = NSNumber(value: UITouch.TouchType.pencil.rawValue)
+        pan.allowedTouchTypes = navigating ? (fingerPanTypes ?? []) + [pencil] : fingerPanTypes ?? pan.allowedTouchTypes
     }
+    @ObservationIgnored private var fingerPanTypes: [NSNumber]?
 
     func load() async {
         guard loading else { return }

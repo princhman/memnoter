@@ -57,78 +57,6 @@ enum DrawingInk: String, CaseIterable, Identifiable {
     }
 }
 
-struct DrawingToolBar: View {
-    @Bindable var model: DrawingModel
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            tools.fixedSize()
-            ScrollView(.horizontal, showsIndicators: false) { tools }
-        }
-        .padding(10)
-        .modifier(DrawingGlass())
-        .shadow(color: .black.opacity(0.1), radius: 18, y: 4)
-        .disabled(!model.loaded || model.saving)
-        .allowsHitTesting(!model.usingTool)
-    }
-
-    private var tools: some View {
-        HStack(spacing: 5) {
-            icon("Undo", "arrow.uturn.backward", enabled: model.canUndo) { model.undo() }
-            icon("Redo", "arrow.uturn.forward", enabled: model.canRedo) { model.redo() }
-            divider
-            ForEach(DrawingTool.allCases) { tool in
-                icon(tool.title, tool.symbol, selected: model.tool == tool) { model.tool = tool }
-            }
-            divider
-            ForEach(DrawingInk.allCases) { ink in
-                Button {
-                    model.ink = ink
-                    if !model.tool.usesInk { model.tool = .pen }
-                } label: {
-                    Circle().fill(ink == .black && colorScheme == .dark ? Color.white : Color(uiColor: ink.color)).frame(width: 21, height: 21)
-                        .overlay { if model.ink == ink { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(ink == .black && colorScheme == .dark ? .black : .white) } }
-                        .frame(width: 34, height: 40).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).accessibilityLabel("\(ink.title) ink")
-                .accessibilityAddTraits(model.ink == ink ? .isSelected : [])
-            }
-            divider
-            Button { model.showInkOptions = true } label: {
-                Circle().fill(Color(uiColor: model.ink.color))
-                    .frame(width: max(3, model.inkWidth * 1.5), height: max(3, model.inkWidth * 1.5))
-                    .frame(width: 40, height: 40).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Stroke width")
-                .popover(isPresented: $model.showInkOptions, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 20) {
-                        Text(model.tool == .eraser ? "Eraser size" : "Stroke width").font(.headline)
-                        Slider(value: $model.activeWidth, in: model.activeWidthRange, step: 0.5).accessibilityLabel("Stroke width")
-                        HStack {
-                            ForEach([CGFloat(1.5), 3, 6], id: \.self) { width in
-                                Button { model.inkWidth = width } label: {
-                                    Capsule().fill(Color(uiColor: model.ink.color)).frame(width: 50, height: width)
-                                        .frame(width: 64, height: 44).contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityLabel("\(width.formatted()) point stroke")
-                            }
-                        }
-                    }.padding(24).frame(width: 280)
-                }
-        }
-    }
-    private var divider: some View { Rectangle().fill(.primary.opacity(0.08)).frame(width: 1, height: 24).padding(.horizontal, 4) }
-    private func icon(_ title: String, _ symbol: String, selected: Bool = false, enabled: Bool = true, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
-                .foregroundStyle(selected ? DrawingStyle.accent : .primary.opacity(enabled ? 0.75 : 0.2))
-                .frame(width: 40, height: 40)
-                .background(selected ? DrawingStyle.accent.opacity(0.1) : .clear, in: selectionShape(compactRadius: 12))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!enabled).accessibilityLabel(title)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
 struct DrawingGlass: ViewModifier {
     var prominent = false
     var interactive = true
@@ -268,13 +196,18 @@ extension DrawingModel: WorksheetToolPaletteModel {
 }
 
 enum DrawingPalettePlacement {
-    case worksheet, handwriting
+    case worksheet, handwriting, note
 
     static let inset: CGFloat = 8
     static let thickness: CGFloat = 44
-    var topInset: CGFloat { self == .worksheet ? 68 : 0 }
-    var coordinateSpace: String { self == .worksheet ? "WorksheetDrawingCanvas" : "HandwritingCanvas" }
-    var preferenceKey: String { self == .worksheet ? "worksheet.palette.edge" : "handwriting.palette.edge" }
+    /// A note's drawing keeps its close and Done buttons along the top.
+    var topInset: CGFloat { self == .handwriting ? 0 : 68 }
+    var coordinateSpace: String {
+        switch self { case .worksheet: "WorksheetDrawingCanvas"; case .handwriting: "HandwritingCanvas"; case .note: "NoteDrawingCanvas" }
+    }
+    var preferenceKey: String {
+        switch self { case .worksheet: "worksheet.palette.edge"; case .handwriting: "handwriting.palette.edge"; case .note: "drawing.palette.edge" }
+    }
 }
 
 /// Touch controls remain separate from the background that moves the palette.
