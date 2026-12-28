@@ -18,12 +18,26 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
 
     var symbol: String {
         switch kind {
-        case "docx": "doc.richtext"
-        case "pptx": "rectangle.on.rectangle"
+        case "pdf": "doc.fill"
+        case "markdown": "number"
+        case "docx": "doc.richtext.fill"
+        case "pptx": "rectangle.on.easel.fill"
         case "latex": "function"
         case "handwriting": "signature"
         case "recording": "waveform"
         default: "doc.text"
+        }
+    }
+
+    var fileColor: Color {
+        switch kind {
+        case "pdf": .red
+        case "docx": .blue
+        case "pptx": .orange
+        case "markdown": .secondary
+        case "latex": .teal
+        case "recording": .pink
+        default: .secondary
         }
     }
 
@@ -129,7 +143,7 @@ struct FilesView: View {
     @State private var deletingFolder: FileFolder?
     @State private var saving = false
     @State private var revision = 0
-    @State private var dragged: FileMoveSource?
+    private var dragged: FileMoveSource? { dropAreas.source }
     @State private var dropTarget: FileDropHover?
     @State private var dropAreas = FileDropAreas()
     /// Folded folders, kept across visits like desktop's per-folder fold state.
@@ -298,7 +312,7 @@ struct FilesView: View {
                 if document.kind == "handwriting" {
                     HandwritingThumbnail(document: document, client: client)
                 } else {
-                    Image(systemName: document.symbol).foregroundStyle(.secondary).frame(width: 24)
+                    Image(systemName: document.symbol).foregroundStyle(dragsFiles ? document.fileColor : .secondary).frame(width: 24)
                 }
                 Text(document.displayName)
                     .foregroundStyle(.primary)
@@ -338,7 +352,7 @@ struct FilesView: View {
 
     private var dragsFiles: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private func dragSource(_ source: FileMoveSource) -> FileDragSource {
-        FileDragSource(enabled: dragsFiles) { dragged = source }
+        FileDragSource(enabled: dragsFiles, source: source, areas: dropAreas)
     }
     private func dropArea(_ id: String, _ resolve: @escaping (CGFloat, CGFloat) -> FileDropTarget) -> FileDropArea {
         FileDropArea(id: id, enabled: dragsFiles, areas: dropAreas, hovered: dropTarget?.area == id ? dropTarget?.target : nil) { y, height in
@@ -361,7 +375,6 @@ struct FilesView: View {
     }
     private func drop(at target: FileDropTarget) {
         guard let source = dragged, accepts(target) else { return }
-        dragged = nil
         switch (source, target) {
         case (.document(let moving), .beside(let id, let after)):
             guard let anchor = documents.first(where: { $0.id == id }) else { return }
@@ -583,18 +596,29 @@ private struct FileDragSource: ViewModifier {
     /// Only this app's list understands the drag, so nothing lands in a note or another app.
     static let type = UTType(exportedAs: "com.memnoter.file-row")
     let enabled: Bool
-    let begin: () -> Void
+    let source: FileMoveSource
+    let areas: FileDropAreas
 
     func body(content: Content) -> some View {
         if enabled {
-            content.onDrag {
-                begin()
+            content.id(source.id).onDrag {
                 let provider = NSItemProvider()
+                areas.register(provider, source: source)
                 provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { done in
                     done(Data(), nil)
                     return nil
                 }
                 return provider
+            } preview: {
+                Group {
+                    switch source {
+                    case .document(let document):
+                        Label(document.displayName, systemImage: document.symbol)
+                    case .folder(let folder, _):
+                        Label(folder.name, systemImage: "folder")
+                    }
+                }
+                .lineLimit(1).truncationMode(.middle).padding()
             }
         } else { content }
     }
@@ -608,6 +632,21 @@ private struct FileDropHover: Equatable {
 /// Where the visible rows are. List doesn't deliver drops to its rows, so the
 /// list takes the drop and finds the row under the finger here.
 @MainActor private final class FileDropAreas {
+    // A second lift can start before the original drag ends. Only move the
+    // item belonging to this list and this exact single-item session.
+    private weak var provider: NSItemProvider?
+    private(set) var source: FileMoveSource?
+
+    func register(_ provider: NSItemProvider, source: FileMoveSource) {
+        self.provider = provider
+        self.source = source
+    }
+
+    func matches(_ session: UIDropSession) -> Bool {
+        session.localDragSession != nil && session.items.count == 1 &&
+            session.items.first?.itemProvider === provider && provider != nil
+    }
+
     struct Area {
         var frame: CGRect
         var resolve: (CGFloat, CGFloat) -> FileDropTarget?
@@ -711,9 +750,13 @@ private struct FileDropLayer: UIViewRepresentable {
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-            session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifiers: [FileDragSource.type.identifier])
+            layerState?.areas.matches(session) == true
         }
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+            guard layerState?.areas.matches(session) == true else {
+                finish()
+                return UIDropProposal(operation: .cancel)
+            }
             y = session.location(in: self).y
             updateScrolling()
             return UIDropProposal(operation: updateHover() == nil ? .cancel : .move)
@@ -722,9 +765,11 @@ private struct FileDropLayer: UIViewRepresentable {
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) { finish() }
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
             y = session.location(in: self).y
-            let target = layerState?.areas.hover(at: CGPoint(x: 0, y: y))?.target
+            guard let layerState, layerState.areas.matches(session),
+                  let shown = layerState.hover,
+                  shown == layerState.areas.hover(at: CGPoint(x: 0, y: y)) else { return finish() }
             finish()
-            if let target { layerState?.perform(target) }
+            layerState.perform(shown.target)
         }
 
         @discardableResult private func updateHover() -> FileDropHover? {
