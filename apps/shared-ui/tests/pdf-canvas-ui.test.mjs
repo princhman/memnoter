@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { chromium } from 'playwright';
 import * as Y from 'yjs';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
@@ -7,13 +7,20 @@ import { zoomPdfOut } from './support/pdf-view.mjs';
 import { textPdfBytes } from './browser/pdf-text-selection-pdf.mjs';
 import { readPdfCanvasMarks, createPdfCanvasMark, updatePdfTextBox } from '../src/lib/pdf-canvas-marks.ts';
 
+const { createServer } = browserHarness(import.meta.url);
+// One server for the whole file: every test still gets its own browser and
+// storage, but the app's modules are compiled once.
+let server;
+before(async () => {
+  server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  await server.listen();
+});
+
 test('PDF workspace draws across page edges, edits boxes, pans, and reopens without losing marks', async () => {
-  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   const disk = new Y.Doc();
   let saves = 0;
   try {
-    await server.listen();
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.exposeFunction('annotationBackend', (command, args) => {
@@ -144,17 +151,15 @@ test('PDF workspace draws across page edges, edits boxes, pans, and reopens with
     await page.waitForFunction(() => !document.querySelector('.tiptap').textContent.includes('Keep note undo'));
     assert.equal(readPdfCanvasMarks(disk).length, 0, 'note undo does not change PDF marks');
 
-  } finally { await browser?.close(); await server.close(); disk.destroy(); }
+  } finally { await browser?.close(); disk.destroy(); }
 });
 
 async function regression(run, ios = false, engine = chromium) {
   let remoteBody;
-  const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   const disk = new Y.Doc();
   let saves = 0;
   try {
-    await server.listen();
     browser = await engine.launch();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, ...(ios ? { hasTouch: true, userAgent: typeof ios === 'string' ? ios : 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' } : {}) });
     await page.exposeFunction('annotationBackend', (command, args) => {
@@ -175,7 +180,7 @@ async function regression(run, ios = false, engine = chromium) {
     await page.goto(url);
     await page.locator('[data-pdf-page="1"] .textLayer span').first().waitFor();
     await run({ page, disk, url, remote: body => { remoteBody = body; } });
-  } finally { await browser?.close(); await server.close(); disk.destroy(); }
+  } finally { await browser?.close(); disk.destroy(); }
 }
 for (const engineName of ['webkit', 'chromium']) test(`Desktop PDF stops at half-page margins and keeps wider annotations reachable (${engineName})`, async () => {
   const engine = engineName === 'webkit' ? browserHarness(import.meta.url).webkit : chromium;
@@ -275,7 +280,11 @@ test('PDF reopen restores a vertical fraction across zoom and viewport changes',
     await page.setViewportSize({ width: 1100, height: 650 });
     await page.evaluate(() => { const state = JSON.parse(localStorage.getItem('pdf-view:workspace')); state.zoom = 1.5; localStorage.setItem('pdf-view:workspace', JSON.stringify(state)); });
     await page.goto(url);
-    await page.getByLabel('Zoom level').filter({ hasText: '150%' }).waitFor();
+    // On the computer the page fits the pane again instead of the saved 150%.
+    await page.waitForFunction(() => {
+      const sheet = document.querySelector('[data-pdf-page="2"]'), pane = document.querySelector('.pdf-viewport');
+      return sheet && Math.abs(sheet.getBoundingClientRect().width - pane.clientWidth) < 1;
+    });
     await page.waitForFunction(() => document.querySelector('.pdf-viewport')?.scrollTop > 600);
     const fraction = await page.locator('.pdf-viewport').evaluate(el => { const p = el.querySelector('[data-pdf-page="2"]'); return (el.scrollTop - p.offsetTop) / p.offsetHeight; });
     assert.ok(Math.abs(fraction - saved.vertical) < .003, JSON.stringify({ fraction, saved }));
