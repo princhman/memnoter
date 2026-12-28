@@ -351,7 +351,7 @@ const NormalRootLayout = () => {
               <IconTooltip label="Toggle sidebar" hint={formatKeys(action("sidebar.toggle").keys)} side="bottom">
                 <SidebarTrigger aria-label="Toggle sidebar" />
               </IconTooltip>
-              {isTauri() && IS_MAC ? <NavigationButtons backToReview={reviewSubview && !reviewFromNote ? backToReview : undefined} /> : reviewSubview
+              {isTauri() ? <NavigationButtons backToReview={reviewSubview && !reviewFromNote ? backToReview : undefined} /> : reviewSubview
                 ? <ToolButton label={reviewFromNote ? backAction.title : "Back to Review"} side="bottom"
                     onClick={reviewFromNote ? () => router.history.back() : backToReview}><ArrowLeft /></ToolButton>
                 : returnTo === "cards" &&

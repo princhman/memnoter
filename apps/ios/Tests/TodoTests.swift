@@ -67,6 +67,57 @@ final class TodoTests: XCTestCase {
         XCTAssertTrue(all.first { $0.0 == .none }!.1.contains { $0.id == "no module" })
     }
 
+    func testDeadlineThatHasComeGroupsAnOpenTodoUnderToday() {
+        let today = "2026-12-21"
+        func row(_ id: String, due: String? = nil, deadline: String? = nil, created: Int64 = 0,
+                 completed: Int64? = nil) -> TodoItem {
+            TodoItem(id: id, title: id, moduleId: nil, source: nil, dueOn: due, deadlineOn: deadline,
+                     createdAt: created, completedAt: completed)
+        }
+        let items = [
+            row("missed", deadline: "2026-12-20", created: 1),
+            row("due, planned later", due: "2026-12-24", deadline: today, created: 2),
+            row("overdue", due: "2026-12-20", deadline: "2026-12-20"),
+            row("later, planned", due: "2026-12-22", deadline: "2026-12-23"),
+            row("later", deadline: "2026-12-23"),
+            row("done", deadline: "2026-12-20", completed: 1)
+        ]
+        let on = TodoGroup.sections(items, moduleId: nil, today: today, deadlines: true)
+        XCTAssertEqual(on.map(\.0), [.overdue, .today, .upcoming, .none, .done])
+        XCTAssertEqual(on.map { $0.1.map(\.id) },
+                       [["overdue"], ["missed", "due, planned later"], ["later, planned"], ["later"], ["done"]])
+        let off = TodoGroup.sections(items, moduleId: nil, today: today)
+        XCTAssertEqual(off.map(\.0), [.overdue, .upcoming, .none, .done])
+        XCTAssertEqual(off.map { $0.1.map(\.id) },
+                       [["overdue"], ["later, planned", "due, planned later"], ["missed", "later"], ["done"]])
+    }
+
+    @MainActor func testDeadlineIsSavedClearedAndLeavesThePlannedDate() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = try await CoreClient.open(directory)
+        let store = TodoStore()
+        store.today = try XCTUnwrap(TodoDate().date("2026-12-22"))
+        let composer = store.composer(in: nil)
+        var draft = TodoDraft(text: "Hand in essay")
+        draft.choose("2026-12-26", for: .date)
+        draft.choose("2026-12-22", for: .deadline)
+        composer.setDraft(draft)
+        await composer.add(draft.text, store: store, client: client)?.value
+        let saved = try XCTUnwrap(store.items.first)
+        XCTAssertEqual([saved.dueOn, saved.deadlineOn], ["2026-12-26", "2026-12-22"])
+        XCTAssertEqual(store.dueCount(deadlines: true), 1)
+        XCTAssertEqual(store.dueCount(deadlines: false), 0)
+
+        let cleared = await store.update(saved.id, [.deadlineOn(nil)], client: client).value
+        XCTAssertTrue(cleared)
+        XCTAssertNil(store.items.first?.deadlineOn)
+        XCTAssertEqual(store.items.first?.dueOn, "2026-12-26")
+
+        draft.text = ""
+        XCTAssertNil(draft.deadline)
+    }
+
     @MainActor func testUntouchedEditAndClearedDraftDoNotWriteStaleValues() {
         let now = TodoDate().date("2026-12-22")!
         let item = TodoItem(id: "original", title: "Read proofs today", moduleId: "logic", source: nil,

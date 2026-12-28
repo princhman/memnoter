@@ -18,13 +18,16 @@ export type Todo = {
   title: string;
   moduleId?: string;
   source?: TodoSource;
+  // The day it is planned for, which moves on when it passes.
   dueOn?: string;
+  // The last day it can be done, which never moves by itself.
+  deadlineOn?: string;
   createdAt: number;
   completedAt?: number;
   deleted: boolean;
 };
 
-type TodoInput = Pick<Todo, "title" | "moduleId" | "dueOn" | "source">;
+type TodoInput = Pick<Todo, "title" | "moduleId" | "dueOn" | "deadlineOn" | "source">;
 type GroupId = "overdue" | "today" | "upcoming" | "none" | "done";
 type WireSource =
   | { type: "heading"; module_id: string; heading_id: string; label: string }
@@ -34,6 +37,7 @@ type WireTodo = Pick<Todo, "id" | "title" | "deleted"> & {
   module_id?: string;
   source?: WireSource;
   due_on?: string;
+  deadline_on?: string;
   created_at: number;
   completed_at?: number;
 };
@@ -85,8 +89,8 @@ export const todosQuery = {
     while (saving) await saving;
     signal.throwIfAborted();
     const records = await call<WireTodo[]>("todos");
-    return records.map(({ id, title, module_id, source, due_on, created_at, completed_at, deleted }) => ({
-      id, title, moduleId: module_id, source: toSource(source), dueOn: due_on,
+    return records.map(({ id, title, module_id, source, due_on, deadline_on, created_at, completed_at, deleted }) => ({
+      id, title, moduleId: module_id, source: toSource(source), dueOn: due_on, deadlineOn: deadline_on,
       createdAt: created_at, completedAt: completed_at, deleted,
     }));
   },
@@ -100,22 +104,26 @@ export function useTodos(): { todos: Todo[]; isPending: boolean; error: Error | 
   return { todos: query.data ?? empty, isPending: query.isPending, error: query.error };
 }
 
+// A deadline that has come brings its todo into Today, whatever day it is planned for.
+export const deadlineReached = (todo: Pick<Todo, "deadlineOn">, today: string) => !!todo.deadlineOn && todo.deadlineOn <= today;
+
 export function groupTodos(
   todos: Todo[],
-  { moduleId, today }: { moduleId?: string; today: string },
+  { moduleId, today, deadlines = false }: { moduleId?: string; today: string; deadlines?: boolean },
 ): { id: GroupId; todos: Todo[] }[] {
   const groups: Record<GroupId, Todo[]> = { overdue: [], today: [], upcoming: [], none: [], done: [] };
   for (const todo of todos) {
     if (todo.deleted || (moduleId !== undefined && todo.moduleId !== moduleId)) continue;
     const date = todo.dueOn;
     const group = todo.completedAt != null ? "done"
-      : !date ? "none"
-      : date < today ? "overdue" : date === today ? "today" : "upcoming";
+      : date && date < today ? "overdue"
+      : date === today || (deadlines && deadlineReached(todo, today)) ? "today"
+      : date ? "upcoming" : "none";
     groups[group].push(todo);
   }
   const byDate = (a: Todo, b: Todo) => (a.dueOn ?? "").localeCompare(b.dueOn ?? "") || a.createdAt - b.createdAt;
   groups.overdue.sort(byDate);
-  groups.today.sort(byDate);
+  groups.today.sort((a, b) => a.createdAt - b.createdAt);
   groups.upcoming.sort(byDate);
   groups.none.sort((a, b) => b.createdAt - a.createdAt);
   groups.done.sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0));
@@ -125,10 +133,11 @@ export function groupTodos(
 
 const todayKey = () => dateKey(new Date());
 
-export function useTodoCount(): number {
+export function useTodoCount(deadlines: boolean): number {
   const { todos } = useTodos();
   const today = useSyncExternalStore(subscribeDay, todayKey);
-  return todos.filter(todo => todo.completedAt == null && todo.dueOn && todo.dueOn <= today).length;
+  return todos.filter(todo => todo.completedAt == null
+    && ((todo.dueOn && todo.dueOn <= today) || (deadlines && deadlineReached(todo, today)))).length;
 }
 
 // An open todo whose day has passed moves to today, each day, on every device.
@@ -153,6 +162,7 @@ function toWirePatch(patch: Patch) {
     module_id: "moduleId" in patch ? patch.moduleId ?? null : undefined,
     source: "source" in patch ? toWireSource(patch.source) ?? null : undefined,
     due_on: "dueOn" in patch ? patch.dueOn ?? null : undefined,
+    deadline_on: "deadlineOn" in patch ? patch.deadlineOn ?? null : undefined,
     completed_at: "completedAt" in patch ? patch.completedAt ?? null : undefined,
   };
 }
@@ -207,7 +217,7 @@ function apply(todos: Todo[], previous: History, { kind, edit, record }: Action)
   const write = before ? { patch: { id: edit.id, change: toWirePatch(patch), expected: expected && toWirePatch(expected) } } : {
     todo: {
       id: todo.id, title: todo.title, module_id: todo.moduleId, source: toWireSource(todo.source),
-      due_on: todo.dueOn, created_at: todo.createdAt, completed_at: todo.completedAt, deleted: todo.deleted,
+      due_on: todo.dueOn, deadline_on: todo.deadlineOn, created_at: todo.createdAt, completed_at: todo.completedAt, deleted: todo.deleted,
     } satisfies WireTodo,
   };
   return { todos: before ? todos.map(row => row.id === edit.id ? todo : row) : [...todos, todo], history: next, write };
