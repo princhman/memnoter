@@ -1,10 +1,17 @@
 import { browserHarness, installTestBridge, waitForEditorSelection } from "./support/browser.mjs";
 import { execFileSync } from "node:child_process";
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import * as Y from 'yjs';
 
 const { createServer, webkit } = browserHarness(import.meta.url);
+// One server for the whole file: every test still gets its own browser and
+// storage, but the app's modules are compiled once.
+let server;
+before(async () => {
+  server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  await server.listen();
+});
 
 test('checked-in Swift bridge matches the web protocol', () => {
   execFileSync(process.execPath, [new URL('../../../scripts/generate-bridge-protocol.mjs', import.meta.url).pathname, '--check']);
@@ -39,10 +46,9 @@ test('Files transfers text and image quotes without overwriting an unfinished no
 });
 
 test('native entry installs its API and ready signal before initialization returns', async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen(); browser = await webkit.launch();
+    browser = await webkit.launch();
     const page = await browser.newPage();
     await page.addInitScript(() => {
       window.messages = [];
@@ -58,7 +64,7 @@ test('native entry installs its API and ready signal before initialization retur
         readyEvents: window.messages.filter(message => message.event === 'ready').length };
     });
     assert.deepEqual(startup, { apiAvailable: true, readyEvents: 1 });
-  } finally { await browser?.close(); await server.close(); }
+  } finally { await browser?.close(); }
 });
 
 test('native sidebar reads closed chapters and focuses or adds them only in the requested note', async () => {
@@ -86,10 +92,8 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
   future.getXmlFragment('default').insert(0, [new Y.XmlElement('futureBlock')]);
   const newer = Array.from(Y.encodeStateAsUpdate(future));
   future.destroy();
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 430, height: 932 }, hasTouch: true });
     page.on('pageerror', error => console.error(error));
@@ -209,7 +213,6 @@ test('native sidebar reads closed chapters and focuses or adds them only in the 
     assert.match((await latest()).error, /newer version/);
   } finally {
     await browser?.close();
-    await server.close();
   }
 });
 
@@ -238,10 +241,8 @@ test('native sidebar reorders sections with their content in open and closed not
     return bytes;
   };
   const states = { open: state('Open', ['first', 'second']), closed: state('Closed', ['duplicate', 'duplicate']) };
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true });
     await page.addInitScript(states => {
@@ -300,16 +301,12 @@ test('native sidebar reorders sections with their content in open and closed not
     assert.deepEqual(entries(await live()), reordered('Closed'));
   } finally {
     await browser?.close();
-    await server.close();
   }
 });
 
 test('WK host opens shared editors, publishes state and outline, and persists edits without desktop APIs', async t => {
-  const root = new URL('../', import.meta.url).pathname;
-  const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const context = await browser.newContext({ reducedMotion: "reduce", hasTouch: true });
     const page = await context.newPage();
@@ -1292,16 +1289,14 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
     assert.equal((await state()).suppressKeyboard, false);
     assert.deepEqual(errors, []);
   } finally {
-    await browser?.close(); await server.close();
+    await browser?.close();
   }
 });
 
 test('the native card flag palette fits above the bottom inset without moving the note', async () => {
-  const root = new URL('../', import.meta.url).pathname;
-  const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen(); browser = await webkit.launch();
+    browser = await webkit.launch();
     for (const viewport of [{ width: 390, height: 844 }, { width: 1024, height: 768 }]) {
       const page = await browser.newPage({ hasTouch: true, viewport });
       try {
@@ -1366,16 +1361,14 @@ test('the native card flag palette fits above the bottom inset without moving th
       } finally { await page.close(); }
     }
   } finally {
-    await browser?.close(); await server.close();
+    await browser?.close();
   }
 });
 
 test('native group card commands publish menu eligibility, preserve content and restore the text responder', { timeout: 60000 }, async () => {
-  const root = new URL('../', import.meta.url).pathname;
-  const server = await createServer({ root, server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen(); browser = await webkit.launch();
+    browser = await webkit.launch();
     const context = await browser.newContext({ hasTouch: true, reducedMotion: 'reduce' });
     await context.addInitScript(() => {
       window.messages = [];
@@ -1472,15 +1465,13 @@ test('native group card commands publish menu eligibility, preserve content and 
         assert.equal(await page.evaluate(() => window.memnoterEditor.exec('insertListCard')), false);
       } finally { await page.close(); }
     }
-  } finally { await browser?.close(); await server.close(); }
+  } finally { await browser?.close(); }
 });
 
 test('native Files opens a module Word document and a standalone presentation in the editors', async () => {
   const { readFileSync } = await import('node:fs');
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" });
     const files = ['docx', 'pptx'].map(kind => {
@@ -1512,16 +1503,19 @@ test('native Files opens a module Word document and a standalone presentation in
     });
     await page.locator('.word-editor .layout-page').first().waitFor();
     const row = page.getByRole('toolbar', { name: 'Document formatting' });
-    const editing = row.getByRole('button', { name: 'Editing', exact: true });
+    // The document's controls have their own row above the formatting tools.
+    const editing = page.getByRole('button', { name: 'Editing', exact: true });
+    const table = row.getByRole('button', { name: 'Table', exact: true });
     const bold = row.getByRole('button', { name: 'Bold', exact: true });
     await editing.waitFor();
     const paragraph = page.locator('.word-editor .layout-page .layout-paragraph').first();
     await paragraph.tap({ position: { x: 10, y: 8 } });
     const dismiss = page.getByRole('button', { name: 'Hide keyboard' });
     await dismiss.waitFor({ timeout: 5000 });
-    await bold.scrollIntoViewIfNeeded();
+    const controls = await editing.boundingBox();
+    assert.ok(controls.y + controls.height <= (await bold.boundingBox()).y, 'formatting sits below the document controls');
+    await table.scrollIntoViewIfNeeded();
     assert.ok(await row.evaluate(element => element.scrollLeft > 0), 'formatting scrolls into reach on the phone');
-    assert.equal((await editing.boundingBox()).y, (await bold.boundingBox()).y);
     await dismiss.tap();
     await dismiss.waitFor({ state: 'hidden', timeout: 3000 });
     assert.equal(await page.evaluate(() => document.activeElement.isContentEditable), false);
@@ -1535,85 +1529,80 @@ test('native Files opens a module Word document and a standalone presentation in
     await assert.rejects(page.evaluate(() => window.memnoterEditor.openDocument('missing')), /Document not found/);
   } finally {
     await browser?.close();
-    await server.close();
   }
 });
 
 test('iPad divider resizes a PDF beside a note and remembers the split through rotation and reopening', async () => {
   const { chromium } = await import('playwright');
   const { pdfBytes } = await import('./browser/pdf-region-selection-pdf.mjs');
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
-  try {
-    await server.listen();
-    for (const engine of [webkit, chromium]) {
-      const browser = await engine.launch();
-      try {
-        const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true, userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
-        page.setDefaultTimeout(10000);
-        await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (chunk => {
-          window.installTestBridge({ native(message) {
-            if (message.kind !== 'call') return;
-            const { command, id } = message;
-            let result = [];
-            if (command === 'modules') result = [{ id: 'math', name: 'Math' }];
-            if (command === 'get_content') result = { state: [], updates: [], files: [] };
-            if (command === 'list_documents') result = [{ id: 'book', moduleId: 'math', kind: 'pdf', name: 'Book.pdf', available: true, pageCount: 1 }];
-            if (command === 'read_pdf_chunk') result = chunk;
-            if (command === 'load_annotations') result = { state: null, revision: 0, generation: 'resize' };
-            queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
-          } });
-        })(${JSON.stringify({ total: pdfBytes(1).length, data: pdfBytes(1).toString('base64'), offset: 0 })});`);
-        await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
-        const open = async () => {
-          await page.waitForFunction(() => window.memnoterEditor);
-          await page.evaluate(() => window.memnoterEditor.open('math'));
-          await page.locator('[data-pdf-note="math"]').waitFor();
-          await page.evaluate(() => window.memnoterEditor.pdfCommand('openFile', 'book'));
-          await page.locator('.native-pdf-beside .pdf-page canvas').first().waitFor();
-        };
-        await open();
-        const divider = page.getByRole('separator', { name: 'Resize files panel' });
-        const pane = page.locator('.native-pdf-beside');
-        const start = (await pane.boundingBox()).width;
-        const grip = await divider.boundingBox();
-        const x = grip.x + 14, y = grip.y + grip.height / 2;
-        if (engine === chromium) {
-          const touch = await page.context().newCDPSession(page);
-          await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{x,y}] });
-          await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{x:x-220,y}] });
-          await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        } else {
-          await page.mouse.move(x,y); await page.mouse.down();
-          await page.mouse.move(x-220,y,{steps:8}); await page.mouse.up();
-        }
-        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth >= width - 1, start + 220);
-        const expanded = (await pane.boundingBox()).width;
-        await page.waitForFunction(width => {
-          const sheet = document.querySelector('.native-pdf-beside .pdf-page').getBoundingClientRect();
-          return Math.abs(sheet.width - width) < 1 && Math.abs(sheet.right - window.innerWidth) < 1;
-        }, expanded);
-        assert.ok(Math.abs(expanded - start - 220) <= 1);
-        await page.setViewportSize({ width: 820, height: 1180 });
-        await page.waitForFunction(() => document.querySelector('.native-pdf-beside')?.clientWidth === 460);
-        await page.setViewportSize({ width: 620, height: 820 });
-        await page.locator('.native-pdf-cover').waitFor();
-        assert.equal(await divider.count(), 0);
-        await page.setViewportSize({ width: 1180, height: 820 });
-        await pane.waitFor();
-        assert.equal((await pane.boundingBox()).width, expanded);
-        await page.evaluate(() => window.memnoterEditor.pdfCommand('zoomIn'));
-        await page.waitForFunction(width => document.querySelector('.pdf-page').clientWidth > width, expanded);
-        const manual = (await page.locator('.pdf-page').first().boundingBox()).width;
-        await page.reload(); await open();
-        await page.setViewportSize({ width: 1000, height: 800 });
-        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth < width, expanded);
-        assert.equal((await page.locator('.pdf-page').first().boundingBox()).width, manual);
-        await page.setViewportSize({ width: 1180, height: 820 });
-        await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth === width, expanded);
-        assert.equal((await pane.boundingBox()).width, expanded);
-      } finally { await browser.close(); }
-    }
-  } finally { await server.close(); }
+  for (const engine of [webkit, chromium]) {
+    const browser = await engine.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true, userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
+      page.setDefaultTimeout(10000);
+      await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (chunk => {
+        window.installTestBridge({ native(message) {
+          if (message.kind !== 'call') return;
+          const { command, id } = message;
+          let result = [];
+          if (command === 'modules') result = [{ id: 'math', name: 'Math' }];
+          if (command === 'get_content') result = { state: [], updates: [], files: [] };
+          if (command === 'list_documents') result = [{ id: 'book', moduleId: 'math', kind: 'pdf', name: 'Book.pdf', available: true, pageCount: 1 }];
+          if (command === 'read_pdf_chunk') result = chunk;
+          if (command === 'load_annotations') result = { state: null, revision: 0, generation: 'resize' };
+          queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+        } });
+      })(${JSON.stringify({ total: pdfBytes(1).length, data: pdfBytes(1).toString('base64'), offset: 0 })});`);
+      await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+      const open = async () => {
+        await page.waitForFunction(() => window.memnoterEditor);
+        await page.evaluate(() => window.memnoterEditor.open('math'));
+        await page.locator('[data-pdf-note="math"]').waitFor();
+        await page.evaluate(() => window.memnoterEditor.pdfCommand('openFile', 'book'));
+        await page.locator('.native-pdf-beside .pdf-page canvas').first().waitFor();
+      };
+      await open();
+      const divider = page.getByRole('separator', { name: 'Resize files panel' });
+      const pane = page.locator('.native-pdf-beside');
+      const start = (await pane.boundingBox()).width;
+      const grip = await divider.boundingBox();
+      const x = grip.x + 14, y = grip.y + grip.height / 2;
+      if (engine === chromium) {
+        const touch = await page.context().newCDPSession(page);
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{x,y}] });
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{x:x-220,y}] });
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await page.mouse.move(x,y); await page.mouse.down();
+        await page.mouse.move(x-220,y,{steps:8}); await page.mouse.up();
+      }
+      await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth >= width - 1, start + 220);
+      const expanded = (await pane.boundingBox()).width;
+      await page.waitForFunction(width => {
+        const sheet = document.querySelector('.native-pdf-beside .pdf-page').getBoundingClientRect();
+        return Math.abs(sheet.width - width) < 1 && Math.abs(sheet.right - window.innerWidth) < 1;
+      }, expanded);
+      assert.ok(Math.abs(expanded - start - 220) <= 1);
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await page.waitForFunction(() => document.querySelector('.native-pdf-beside')?.clientWidth === 460);
+      await page.setViewportSize({ width: 620, height: 820 });
+      await page.locator('.native-pdf-cover').waitFor();
+      assert.equal(await divider.count(), 0);
+      await page.setViewportSize({ width: 1180, height: 820 });
+      await pane.waitFor();
+      assert.equal((await pane.boundingBox()).width, expanded);
+      await page.evaluate(() => window.memnoterEditor.pdfCommand('zoomIn'));
+      await page.waitForFunction(width => document.querySelector('.pdf-page').clientWidth > width, expanded);
+      const manual = (await page.locator('.pdf-page').first().boundingBox()).width;
+      await page.reload(); await open();
+      await page.setViewportSize({ width: 1000, height: 800 });
+      await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth < width, expanded);
+      assert.equal((await page.locator('.pdf-page').first().boundingBox()).width, manual);
+      await page.setViewportSize({ width: 1180, height: 820 });
+      await page.waitForFunction(width => document.querySelector('.native-pdf-beside').clientWidth === width, expanded);
+      assert.equal((await pane.boundingBox()).width, expanded);
+    } finally { await browser.close(); }
+  }
 });
 
 test('iPad note links open without focusing the editor and regular text still edits', async () => {
@@ -1632,10 +1621,8 @@ test('iPad note links open without focusing the editor and regular text still ed
   note.getXmlFragment('default').insert(0, [paragraph, next]);
   const state = Array.from(Y.encodeStateAsUpdate(note));
   note.destroy();
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ hasTouch: true, userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
     page.setDefaultTimeout(6000);
@@ -1660,7 +1647,7 @@ test('iPad note links open without focusing the editor and regular text still ed
     assert.equal(await page.evaluate(() => window.focusCount), 0);
     await page.getByText('Edit here').tap();
     await page.waitForFunction(() => document.activeElement.matches('.tiptap'));
-  } finally { await browser?.close(); await server.close(); }
+  } finally { await browser?.close(); }
 });
 
 test('iPad inserts a section mention above the keyboard and sends its exact destination on tap', async () => {
@@ -1690,10 +1677,8 @@ test('iPad inserts a section mention above the keyboard and sends its exact dest
   const sourceState = Array.from(Y.encodeStateAsUpdate(source));
   source.destroy();
 
-  const server = await createServer({ logLevel: 'error' });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 820, height: 900 }, hasTouch: true,
       userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' });
@@ -1791,5 +1776,5 @@ test('iPad inserts a section mention above the keyboard and sends its exact dest
     // The iPad's Exit full screen button sends openBeside.
     await page.evaluate(() => window.memnoterEditor.pdfCommand('openBeside'));
     await page.getByRole('complementary', { name: 'Files' }).waitFor({ state: 'hidden' });
-  } finally { await browser?.close(); await server.close(); }
+  } finally { await browser?.close(); }
 });

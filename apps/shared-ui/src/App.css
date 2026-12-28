@@ -2005,6 +2005,18 @@ body {
     background-color: var(--inline-math-selection);
 }
 
+/* The Editor setting that hides cloze highlights away from the caret. Only the
+   colours go, so hover and selection still show and no text moves. */
+:root[data-hide-cloze-highlights] .tiptap :is(.card-block:not(.card-block-active), .cloze-math-block:not(.is-editing)) {
+    --cloze: transparent;
+    --cloze-bg: transparent;
+}
+
+/* A formula's hover fade would lag behind the text of its own cloze. */
+:root[data-hide-cloze-highlights] .tiptap .cloze-math.inline-math-widget {
+    transition: none;
+}
+
 .card-face .katex {
     font-size: 1.1em;
 }

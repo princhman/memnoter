@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
-import { appStore, setAutoCorrectPastedImages, setSwipeToNavigate } from "@/lib/store";
+import { appStore, setAutoCorrectPastedImages, setHideClozeHighlights, setSwipeToNavigate } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
 import { ArrowDownUp, Compass, FlaskConical, Info, Layers, PencilLine, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -59,7 +59,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
       ...(secondary ? [] : [copy.backups, copy.backupNow]),
     ],
     navigation: [...(hasSwipeSetting ? [copy.swipe] : []), ...(isTauri() ? [copy.sidebarHeadingDepth] : []), ...moduleSettings],
-    editor: [...(isTauri() ? [copy.paragraphSpacing] : []), copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
+    editor: [...(isTauri() ? [copy.paragraphSpacing, copy.hideClozeHighlights] : []), copy.images, ...(adaptImages ? [copy.adaptExistingImages] : []), ...(capabilities.spelling ? [copy.spelling] : [])],
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
@@ -130,6 +130,7 @@ function Settings() {
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
+  const hideClozeHighlights = useSelector(appStore, state => state.hideClozeHighlights);
   const secondary = isSecondaryWindow();
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const searching = terms.length > 0;
@@ -220,6 +221,8 @@ function Settings() {
             {searchHeading("editor")}
             {(visitedSections.has("editor") || (searching && showSection("editor"))) && <div className="flex flex-col gap-8">
               {isTauri() && showSetting(settingsCopy.paragraphSpacing) && <ParagraphSpacingSetting />}
+              {isTauri() && showSetting(settingsCopy.hideClozeHighlights) && <SettingSwitch setting={settingsCopy.hideClozeHighlights} checked={hideClozeHighlights}
+                onCheckedChange={setHideClozeHighlights} />}
               {showSetting(settingsCopy.images, settingsCopy.adaptExistingImages) && <ImageAdaptationSettings enabled={autoCorrectPastedImages} />}
               {showSetting(settingsCopy.spelling) && <SpellingSection />}
             </div>}
