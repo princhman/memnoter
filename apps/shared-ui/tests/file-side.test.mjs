@@ -266,23 +266,23 @@ test("one button, with tabs that keep the draft, the note and the last choice", 
   });
 });
 
-test("a zoom chosen for a wider pane fits a narrower one and stays saved", async () => {
+test("a PDF opens at the side pane's full width over a zoom saved in a wider one", async () => {
   await reader(false, async page => {
     const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("pdf-view:other")));
-    const fits = () => panelOf(page).locator(".pdf-viewport").evaluate(element => element.querySelector(".pdf-page").getBoundingClientRect().width <= element.clientWidth + 1);
+    const fits = () => panelOf(page).locator(".pdf-viewport").evaluate(element => element.querySelector(".pdf-page").getBoundingClientRect().width - element.clientWidth);
     await page.evaluate(() => localStorage.setItem("pdf-view:other", JSON.stringify({ page: 1, zoom: 2.5, width: 1200 })));
     await button(page, "Show side panel").click();
     await tab(page, "Files").click();
     await panelOf(page).getByText("Other", { exact: true }).click();
     await panelOf(page).locator(".pdf-page canvas").first().waitFor();
     await page.waitForTimeout(300);
-    assert.ok(await fits(), "the page fits the pane");
-    assert.deepEqual([(await stored()).zoom, (await stored()).width], [2.5, 1200]);
+    assert.ok(Math.abs(await fits()) < 1, "the page fills the pane");
+    const opened = await stored();
+    assert.ok(opened.zoom < 2.5 && opened.width < 1200, JSON.stringify(opened));
 
-    // A zoom picked here is this pane's own.
     await panelOf(page).getByRole("button", { name: "Zoom in" }).click();
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem("pdf-view:other")).width < 1200);
-    assert.ok((await stored()).zoom < 2.5);
+    await page.waitForFunction(zoom => JSON.parse(localStorage.getItem("pdf-view:other")).zoom > zoom, opened.zoom);
+    assert.ok(await fits() > 1, "a zoom picked here stays");
   });
 });
 
