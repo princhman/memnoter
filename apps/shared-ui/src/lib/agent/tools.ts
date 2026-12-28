@@ -1,5 +1,7 @@
 // Memnoter's tools for the chat agent. Each call is planned first, so the
 // approval check knows what it would change before anything happens.
+import { arrangeSlides, createFile, fileSource, saveFile, slideOrder } from "./files.ts";
+import { flushOpenDocument } from "../word-document-session.ts";
 import { call, fileUrl } from "../backend.ts";
 import { blockCards, blockMarkdown, listBlocks, preview, richContent, type Block, type NoteOperation } from "./note-blocks.ts";
 import { editNote, openEditor, previewNoteEdit, readNote, type NoteEffect, type NoteHost } from "./notes.ts";
@@ -309,6 +311,8 @@ const xmlText = (xml: string, paragraph: string) => xml
   .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 
 async function officeText(document: DocumentRecord) {
+  if (["markdown", "docx", "pptx"].includes(document.kind)) await flushOpenDocument(document.id);
+  if (document.kind === "markdown") return new TextDecoder("utf-8", { fatal: true }).decode(await fileBytes(document.id));
   const { default: JSZip } = await import("jszip");
   const zip = await JSZip.loadAsync(await fileBytes(document.id));
   if (document.kind === "docx") return xmlText(await zip.file("word/document.xml")!.async("string"), "</w:p>");
@@ -316,8 +320,7 @@ async function officeText(document: DocumentRecord) {
     const sources = Object.keys(zip.files).filter(name => /\.(tex|bib)$/i.test(name)).sort();
     return (await Promise.all(sources.map(async name => `% ${name}\n${await zip.file(name)!.async("string")}`))).join("\n\n");
   }
-  const slideNumber = (name: string) => Number(/slide(\d+)\.xml$/.exec(name)![1]);
-  const slides = Object.keys(zip.files).filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name)).sort((a, b) => slideNumber(a) - slideNumber(b));
+  const slides = await slideOrder(zip);
   return (await Promise.all(slides.map(async (name, index) => `Slide ${index + 1}\n${xmlText(await zip.file(name)!.async("string"), "</a:p>")}`))).join("\n\n");
 }
 
@@ -620,7 +623,7 @@ export const TOOLS: Tool[] = [
         }), { target: { moduleId: module.id, questions: true } });
     }),
 
-  tool("list_files", "Imported files: PDF, Word, slides, LaTeX. folderId is the folder each is in.", { moduleId: text(), offset: number() }, [], async args =>
+  tool("list_files", "Files including Markdown, Word, slides, PDF and LaTeX. folderId is the folder each is in.", { moduleId: text(), offset: number() }, [], async args =>
     read("Listed files", async () => {
       const { locations } = await folderLayout();
       return page((await listDocuments({ moduleId: args.moduleId }))
@@ -666,6 +669,49 @@ export const TOOLS: Tool[] = [
     { documentId: text(), page: number("first PDF page"), offset: number("first character, other files"), query: text() }, ["documentId"], async args => {
       const document = await documentOf(args.documentId);
       return read(`Read ${document.name}`, () => readFile(document, args));
+    }),
+  tool("create_file", "Create a module file. For Word and slides, fill the blank template with read_file_source and edit_file.",
+    { moduleId: text(), name: text(), kind: choice(["markdown", "docx", "pptx"]), markdown: text("initial Markdown only") },
+    ["name", "kind"], async (args, host) => {
+      const module = await moduleOf(args, host);
+      return change("write", `Created ${args.name}`, `Create ${args.name} (${args.kind}) in ${module.name}`,
+        () => createFile(module.id, args.kind, args.name, args.markdown),
+        { adds: args.markdown, target: result => ({ documentId: result.documentId }) });
+    }),
+  tool("read_file_source", "Read editable Markdown or Office XML for a module file. Returns contentId and editable parts (slides in display order, then notes). Defaults to the first part.",
+    { documentId: text(), part: text(), offset: number("character offset") }, ["documentId"], async args => {
+      const file = await documentOf(args.documentId);
+      return read(`Read ${file.name}`, async () => {
+        const { source, contentId, parts, part } = await fileSource(file, args.part);
+        const offset = args.offset ?? 0;
+        const end = offset + PAGE_CHARS;
+        return { contentId, parts, part, source: source.slice(offset, end), nextOffset: end < source.length ? end : null };
+      });
+    }),
+  tool("edit_file", "Replace one exact unique source span in a module Markdown file or Word/slide XML part. Use read_file_source first. Preserve unrelated XML and escape text. Omit before to rewrite the whole part or Markdown file.",
+    { documentId: text(), contentId: text(), part: text(), before: text(), after: text() },
+    ["documentId", "contentId", "after"], async args => {
+      const file = await documentOf(args.documentId);
+      const { source, encode, part } = await fileSource(file, args.part, args.contentId);
+      const before = args.before ?? source;
+      const at = source.indexOf(before);
+      if (at < 0 || at !== source.lastIndexOf(before)) throw new Error("Give an exact, unique span from read_file_source.");
+      const next = source.slice(0, at) + args.after + source.slice(at + before.length);
+      if (next === source) throw new Error("The file already contains that text.");
+      const bytes = await encode(next);
+      return change(before ? "delete" : "write", `Edited ${file.name}`, `Edit ${file.name}${part ? " (" + part + ")" : ""}`,
+        () => saveFile(file, args.contentId, bytes),
+        { removes: before, adds: args.after, target: { documentId: file.id } });
+    }),
+  tool("arrange_slides", "Change a module presentation using contentId from read_file_source. Slide numbers start at 1. Add or duplicate after slide. For move, to is the final slide number.",
+    { documentId: text(), contentId: text(), action: choice(["add", "duplicate", "move", "delete"]), slide: number(), to: number() },
+    ["documentId", "contentId", "action", "slide"], async args => {
+      const file = await documentOf(args.documentId);
+      const bytes = await arrangeSlides(file, args.contentId, args.action, args.slide, args.to);
+      const action = args.action === "add" ? "Add a slide after" : args.action === "move" ? "Move" : args.action === "duplicate" ? "Duplicate" : "Delete";
+      const label = `${action} slide ${args.slide}${args.action === "move" ? " to " + args.to : ""} in ${file.name}`;
+      return change(args.action === "delete" ? "delete" : "write", label, label,
+        () => saveFile(file, args.contentId, bytes), { target: { documentId: file.id } });
     }),
   tool("rename_file", "Rename a file.", { documentId: text(), name: text() }, ["documentId", "name"], async args => {
     const document = await documentOf(args.documentId);

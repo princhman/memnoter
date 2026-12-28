@@ -247,7 +247,8 @@ export function MarkdownDocument({ doc, leading, trailing, fullscreen = false }:
 
   useEffect(() => {
     const current = session.getSnapshot();
-    if (!current.bytes) return;
+    // Detaching the previous editor can advance the revision before this effect runs.
+    if (!current.bytes || current.revision !== snapshot.revision) return;
     setError(undefined);
     try {
       const opened = openMarkdown(current.bytes, current.revision, session);
