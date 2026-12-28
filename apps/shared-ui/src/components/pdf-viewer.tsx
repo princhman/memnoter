@@ -1,3 +1,4 @@
+import { highlight, usePassage } from "@/lib/agent/citation";
 import { DocumentZoom } from "./document-zoom";
 import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
 import { PDF_CANVAS_MARGIN, PdfCanvasLayer, writingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
@@ -10,7 +11,7 @@ import { QuestionCropDialog } from "./question-crop-dialog";
 import { QuestionDetectDialog } from "./question-detect-dialog";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { usePdfFind, PdfFindHighlights } from "./pdf-find";
-import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
+import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { pdfSelectionControls } from "@/lib/pdf-selection-controls";
 import { usePdfAnnotations } from "@/lib/pdf-annotation-store";
 import { parsePdfAnnotationColor, type PdfAnnotationColor, type PdfAnnotation, type PdfAnnotationAnchor } from "@/lib/pdf-annotations";
@@ -215,7 +216,7 @@ function ReaderTools({ children, fullscreen, leading, trailing }: { children: Re
 }
 
 function PdfToolGroup({ children, divided = false }: { children: ReactNode; divided?: boolean }) {
-  return <div className={!IS_MAC ? "contents" : `flex shrink-0 items-center gap-0.5 @max-[23rem]:[&>button]:size-6 ${
+  return <div className={IS_IOS ? "contents" : `flex shrink-0 items-center gap-0.5 @max-[23rem]:[&>button]:size-6 ${
     divided ? "before:mr-0.5 before:h-4 before:w-px before:bg-border/60" : ""
   }`}>{children}</div>;
 }
@@ -241,6 +242,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const quoteRegions = usePdfQuoteRegions(doc.moduleId, doc.id, paneModuleId);
   const navigateToQuote = usePdfQuoteNavigation(doc.moduleId);
   const root = useRef<HTMLDivElement>(null);
+  usePassage(doc.id, ({ page, text }) => highlight(root.current?.querySelector(`[data-pdf-page="${page}"] .textLayer`), text));
   const pageInput = useRef<HTMLInputElement>(null);
   const [selecting, setSelecting] = useState(false);
   const annotations = usePdfAnnotations(doc.id);

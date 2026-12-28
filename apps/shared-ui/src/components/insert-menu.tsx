@@ -8,7 +8,7 @@ import {
   ListChecks, ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
   BetweenVerticalStart, BookMinus, BookPlus, Braces, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
-  ListOrdered, ListTodo, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
+  ListOrdered, ListTodo, Mic, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
   Table2, Trash2, Type, Volume2, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
@@ -23,6 +23,7 @@ export type InsertCommandOptions = {
   // Saves picked images and inserts them at a position, as pasting does.
   insertImages: (editor: Editor, files: File[], position: number) => void;
   insertAudio?: InsertCommandOptions["insertImages"];
+  recordAudio?: () => void;
   insertDrawing?: (editor: Editor) => void;
   reviewSection?: (section: string[], heading?: string) => void;
   // Only answer editors opt into the embedded iOS worksheet bridge.
@@ -281,11 +282,19 @@ const ITEMS: InsertItem[] = [
     },
   },
   {
-    group: "Blocks", title: "Audio", icon: Volume2, keywords: ["sound", "mp3", "recording"], hint: "",
+    group: "Blocks", title: "Audio", icon: Volume2, keywords: ["sound", "mp3"], hint: "",
     when: (_editor, options) => !!options?.insertAudio,
     run: (editor, range, options) => {
       editor.chain().focus().deleteRange(range).run();
       pickMedia(audioPickerAccept, files => options.insertAudio?.(editor, files, editor.state.selection.from), true);
+    },
+  },
+  {
+    group: "Blocks", title: "Record audio", icon: Mic, keywords: ["audio", "voice", "microphone", "recording", "sound"], hint: "",
+    when: (_editor, options) => !!options?.recordAudio,
+    run: (editor, range, options) => {
+      editor.chain().focus().deleteRange(range).run();
+      options.recordAudio?.();
     },
   },
   {

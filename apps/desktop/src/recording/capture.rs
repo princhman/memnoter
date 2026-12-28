@@ -155,7 +155,7 @@ fn play_file(path: std::path::PathBuf, writer: &mut Writer, meter: &Meter) -> Re
 /// Records until stopped. `started` reports whether the input could be opened.
 pub fn run(mut writer: Writer, meter: Arc<Meter>, started: Sender<Result<(), String>>) {
     // Holds off App Nap and idle sleep for the length of the recording.
-    let _awake = Awake::new("Recording a lecture");
+    let _awake = Awake::new("Recording audio");
     if let Some(path) = file_input() {
         let _ = started.send(Ok(()));
         if let Err(error) = play_file(path, &mut writer, &meter) {

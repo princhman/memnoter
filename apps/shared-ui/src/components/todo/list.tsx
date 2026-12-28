@@ -1,13 +1,15 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
+import { useSelector } from "@tanstack/react-store";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from "react";
 import { capabilities } from "@/lib/backend";
 import { useModules } from "@/lib/modules";
 import { useNativeHistory } from "@/lib/native-history";
 import { acceptsAppShortcut, action, matchesShortcut } from "@/lib/shortcuts";
+import { appStore } from "@/lib/store";
 import { dateKey } from "@/lib/todo-date";
 import { useTodoSources } from "@/lib/todo-source";
-import { groupTodos, latestTodo, type Todo } from "@/lib/todos";
+import { deadlineReached, groupTodos, latestTodo, type Todo } from "@/lib/todos";
 import { cn } from "@/lib/utils";
 import { todoActions } from "./actions";
 import { Collapse } from "./collapse";
@@ -23,7 +25,7 @@ type Entry = { key: string } & ({ kind: "header"; group: Group } | { kind: "row"
 
 const labels: Record<Group, string> = { overdue: "Overdue", today: "Today", upcoming: "Upcoming", none: "No date", done: "Done" };
 
-type Editing = { id: string; caret?: number; place: Pick<Todo, "completedAt" | "dueOn" | "moduleId"> };
+type Editing = { id: string; caret?: number; place: Pick<Todo, "completedAt" | "dueOn" | "deadlineOn" | "moduleId"> };
 
 const noModules: never[] = [];
 
@@ -75,6 +77,7 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
   }, [held, !editing]);
   const { data: modules = noModules } = useModules();
   const sourceOf = useTodoSources(todos);
+  const deadlines = useSelector(appStore, state => state.todoDeadlines);
 
   // Midnight must not move the row being edited.
   const frozenDay = useRef(day);
@@ -86,7 +89,7 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
     // The row being edited stays where it was, whatever a sync brings.
     const grouped = todos.map(todo => todo.id === editing?.id ? { ...todo, ...editing.place }
       : held.has(todo.id) ? { ...todo, completedAt: held.get(todo.id) } : todo);
-    const all = groupTodos(grouped, { moduleId, today: dateKey(today) });
+    const all = groupTodos(grouped, { moduleId, today: dateKey(today), deadlines });
     const groups = onlyToday
       ? [{ id: "today" as const, todos: all.filter(group => group.id === "overdue" || group.id === "today").flatMap(group => group.todos) }]
           .filter(group => group.todos.length)
@@ -101,7 +104,7 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
     if (!entries.length) entries.push({ key: "empty", kind: "empty" });
     groups.filter(group => group.id === "done").forEach(add);
     return entries;
-  }, [todos, held, editing, moduleId, onlyToday, today, doneOpen]);
+  }, [todos, held, editing, moduleId, onlyToday, today, doneOpen, deadlines]);
   const [shown, removeShown] = usePresence(entries);
   // Back returns to where the list was, so it draws that far, and a window past
   // it, at once.
@@ -172,8 +175,8 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
         const { todos, held } = latest.current;
         const todo = todos.find(todo => todo.id === id);
         if (!todo) return;
-        const { dueOn, moduleId } = todo;
-        setEditing({ id, caret, place: { dueOn, moduleId, completedAt: held.has(id) ? held.get(id) : todo.completedAt } });
+        const { dueOn, deadlineOn, moduleId } = todo;
+        setEditing({ id, caret, place: { dueOn, deadlineOn, moduleId, completedAt: held.has(id) ? held.get(id) : todo.completedAt } });
       },
       stopEditing(focus) {
         setEditing(editing => {
@@ -267,12 +270,15 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
           const canOpen = !!source?.open;
           // Everything the row is drawn from.
           const overdue = !!todo.dueOn && todo.dueOn < todayKey;
-          const values = [todo, group, overdue, entering, leaving, today, moduleId, modules, source?.label, source?.fullLabel, source?.icon, canOpen, editable, caret, selected];
+          const deadlineMissed = !!todo.deadlineOn && todo.deadlineOn < todayKey;
+          // In Today for its deadline, the row still says which later day it is planned for.
+          const plannedLater = deadlines && deadlineReached(todo, todayKey) && !!todo.dueOn && todo.dueOn > todayKey;
+          const values = [todo, group, overdue, deadlines, deadlineMissed, plannedLater, entering, leaving, today, moduleId, modules, source?.label, source?.fullLabel, source?.icon, canOpen, editable, caret, selected];
           const last = drawn.current.get(key);
           if (last && values.every((value, index) => value === last.values[index])) return last.element;
           const element = (
             <Collapse key={key} entering={entering} leaving={leaving} onExited={() => removeShown(key)}>
-              <TodoRow todo={todo} today={today} overdue={overdue} hideDate={group === "today" && !overdue}
+              <TodoRow todo={todo} today={today} overdue={overdue} deadlines={deadlines} deadlineMissed={deadlineMissed} hideDate={group === "today" && !overdue && !plannedLater}
                 showModule={!moduleId} modules={modules} sourceLabel={source?.label} sourceFullLabel={source?.fullLabel} sourceIcon={source?.icon} canOpen={canOpen}
                 editing={editable} caret={caret} current={selected} actions={actions} />
             </Collapse>

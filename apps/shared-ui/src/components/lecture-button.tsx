@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AudioLines, Square } from "lucide-react";
 import { toast } from "sonner";
@@ -6,6 +6,7 @@ import { ToolButton } from "@/components/ui/tool-button";
 import { Button } from "@/components/ui/button";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { useActiveEditor } from "@/lib/active-editor-context";
+import { stopClip } from "@/lib/audio-clip";
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { listDocuments } from "@/lib/documents";
 import { lectureFolder, lectureName, lectureNames, nextLectureNumber } from "@/lib/lecture-names";
@@ -34,12 +35,15 @@ export function LectureButton({ notePage }: { notePage: boolean }) {
   const status = useLectureStatus();
   const { activeEditor } = useActiveEditor();
   const navigate = useNavigate();
-  const silent = status?.active?.silent ?? false;
+  const latestEditor = useRef(activeEditor);
+  useLayoutEffect(() => { latestEditor.current = activeEditor; });
+  const current = status?.active ?? status?.clip;
+  const silent = current?.silent ?? false;
   useEffect(() => {
     if (silent) toast.warning("No sound from the microphone", { id: "lecture-silent", description: microphoneHelp });
     else toast.dismiss("lecture-silent");
   }, [silent]);
-  const unwritten = status?.active?.unwritten ?? false;
+  const unwritten = current?.unwritten ?? false;
   useEffect(() => {
     if (unwritten) toast.error("The recording is not being saved", { id: "lecture-unwritten", duration: Infinity, description: "Free some space on this computer. What was recorded before is kept." });
     else toast.dismiss("lecture-unwritten");
@@ -59,7 +63,15 @@ export function LectureButton({ notePage }: { notePage: boolean }) {
   }, [unsaved]);
   if (!canRecordLectures() || !status) return null;
 
-  const { active } = status;
+  const { active, clip } = status;
+  if (clip) return (
+    <div className="flex shrink-0 items-center">
+      <ToolButton label="Stop recording" side="bottom" onClick={() => void stopClip(clip.name, () => latestEditor.current)}>
+        <Square aria-hidden className="size-3.5 fill-destructive text-destructive" />
+      </ToolButton>
+      <span className="px-1.5 text-sm tabular-nums">{clock(clip.seconds)}</span>
+    </div>
+  );
   if (active) return (
     <div className="flex shrink-0 items-center">
       <ToolButton label="Stop recording" side="bottom" onClick={() => void lectureCommand("recording_stop").catch(fail)}>
