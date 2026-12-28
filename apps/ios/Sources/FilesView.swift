@@ -603,9 +603,10 @@ private struct FileDragSource: ViewModifier {
 
     func body(content: Content) -> some View {
         if enabled {
-            content.id(source.id).onDrag {
+            content.id(source.id).background {
+                FileRowPress { areas.register(source, siblings: siblings) }
+            }.onDrag {
                 let provider = NSItemProvider()
-                areas.register(source, siblings: siblings)
                 provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { done in
                     done(Data([1]), nil)
                     return nil
@@ -617,6 +618,43 @@ private struct FileDragSource: ViewModifier {
                 Color.clear.frame(width: 1, height: 1)
             }
         } else { content }
+    }
+}
+
+/// A context menu can ask another row for a drag provider after the list
+/// scrolls. Capture the actual cell that received the initial press instead.
+private struct FileRowPress: UIViewRepresentable {
+    let pressed: () -> Void
+
+    func makeUIView(context: Context) -> Marker { Marker() }
+    func updateUIView(_ view: Marker, context: Context) { view.observer.pressed = pressed }
+
+    final class Marker: UIView {
+        let observer = PressObserver()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            observer.view?.removeGestureRecognizer(observer)
+            guard window != nil else { return }
+            var ancestor = superview
+            while let view = ancestor {
+                if let cell = view as? UICollectionViewCell {
+                    cell.addGestureRecognizer(observer)
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+    }
+
+    final class PressObserver: UIGestureRecognizer {
+        var pressed: (() -> Void)?
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            // Never compete with scrolling, native drag, context menus or taps.
+            pressed?()
+            state = .failed
+        }
     }
 }
 
