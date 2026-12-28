@@ -84,7 +84,7 @@ export function usePdfFind(pdf: PDFDocumentProxy | null, root: RefObject<HTMLDiv
 }
 
 // Ranges leave PDF.js's text nodes intact for selection, copying and annotations.
-export function PdfFindHighlights({ layer, matches, selected, ready }: { layer: RefObject<HTMLDivElement | null>; matches: Match[]; selected?: Match; ready: unknown }) {
+export function PdfFindHighlights({ layer, matches, selected, ready, speech }: { speech?: boolean; layer: RefObject<HTMLDivElement | null>; matches: Match[]; selected?: Match; ready: unknown }) {
   const [rects, setRects] = useState<{ left: number; top: number; width: number; height: number; current: boolean }[]>([]);
   const active = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -106,6 +106,6 @@ export function PdfFindHighlights({ layer, matches, selected, ready }: { layer: 
       return Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0).map(rect => ({ left: rect.left - bounds.left, top: rect.top - bounds.top, width: rect.width, height: rect.height, current: match === selected }));
     }));
   }, [layer, matches, selected, ready]);
-  useLayoutEffect(() => { active.current?.scrollIntoView({ block: "center", inline: "nearest" }); }, [rects]);
-  return <div className="pointer-events-none absolute inset-0 mix-blend-multiply">{rects.map((rect, index) => <div key={index} ref={rect.current ? active : undefined} data-pdf-find-match={rect.current ? "current" : "match"} className={rect.current ? "absolute rounded-sm bg-[#ff9933]/65" : "absolute rounded-sm bg-[#ffdf4d]/55"} style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }} />)}</div>;
+  useLayoutEffect(() => { active.current?.scrollIntoView({ block: speech ? "nearest" : "center", inline: "nearest" }); }, [rects, speech]);
+  return <div className="pointer-events-none absolute inset-0 mix-blend-multiply">{rects.map((rect, index) => <div key={index} ref={rect.current ? active : undefined} data-pdf-speech={speech || undefined} data-pdf-find-match={speech ? undefined : rect.current ? "current" : "match"} className={speech ? "absolute rounded-sm bg-[#ffdf4d]/65" : rect.current ? "absolute rounded-sm bg-[#ff9933]/65" : "absolute rounded-sm bg-[#ffdf4d]/55"} style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }} />)}</div>;
 }
