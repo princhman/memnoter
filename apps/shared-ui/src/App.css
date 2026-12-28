@@ -1159,11 +1159,19 @@ body {
     gap: 0.5rem;
 }
 
-/* Scroll only the formula so both conversion actions remain reachable. */
+/* Scroll only the formula so both conversion actions remain reachable. It
+   scrolls sideways without bars; the padding keeps tall glyphs unclipped. */
 .tiptap .inline-math-preview > span > :first-child {
     min-width: 0;
-    overflow-x: auto;
+    overflow: auto hidden;
+    scrollbar-width: none;
+    padding-block: 0.25rem;
+    margin-block: -0.25rem;
     pointer-events: auto;
+}
+
+.tiptap .inline-math-preview > span > :first-child::-webkit-scrollbar {
+    display: none;
 }
 
 .tiptap .inline-math-preview-actions {
