@@ -3,18 +3,20 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { call, capabilities, listen } from "@/lib/backend";
+import { useLectureStatus } from "@/lib/lecture";
 
-/** Windows and Linux ask here before closing the app would end a lecture. */
+/** Windows and Linux ask here before closing the app would end a recording. */
 export default function CloseWhileRecording() {
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
+  const clip = !!useLectureStatus()?.clip;
 
   useEffect(() => {
     if (!capabilities.appExit) return;
     let disposed = false;
     let stop: (() => void) | undefined;
     void listen("confirm-recording-close", () => {
-      // Without this answer, the next press of close stops the lecture and
+      // Without this answer, the next press of close stops the recording and
       // closes. A window too slow for that has nothing left to ask about.
       void call<boolean>("recording_close_asked").then(setOpen).catch(console.error);
     }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; }).catch(console.error);
@@ -39,7 +41,8 @@ export default function CloseWhileRecording() {
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>Stop recording and close?</DialogTitle>
-          <DialogDescription>The lecture is saved, and transcribed when you next open Memnoter.</DialogDescription>
+          <DialogDescription>{clip ? "The recording is saved to Files instead of your note."
+            : "The lecture is saved, and transcribed when you next open Memnoter."}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <DialogClose render={<Button variant="outline" disabled={closing}>Cancel</Button>} />

@@ -1,9 +1,18 @@
-import { call, fileUrl, isNativeHost } from "./backend";
+import { call, fileUrl, isNativeHost, isTauri } from "./backend";
 import { MAX_AUDIO_BYTES, playbackAudioMime } from "./card-audio";
+import { IS_IOS, IS_MAC } from "./platform";
 import { requestSyncedFile } from "./sync/file-requests";
+
+/** A desktop webview may lack an AAC decoder, as Linux often does, so the app
+ * decodes the audio for it. */
+export const needsDecoding = () => !IS_MAC && !IS_IOS && isTauri()
+  && !document.createElement("audio").canPlayType('audio/mp4; codecs="mp4a.40.2"');
 
 export async function readAudio(fileId: string, mime: string) {
   try {
+    if (mime === "audio/mp4" && needsDecoding()) {
+      return new Blob([await call<ArrayBuffer>("clip_wav", { fileId })], { type: "audio/wav" });
+    }
     if (!isNativeHost()) {
       // Tauri's scoped asset protocol serves extensionless files. Rewrap the
       // bytes with the audio type so the browser can seek in the Blob.
