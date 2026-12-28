@@ -1,5 +1,5 @@
 import type { NativeViewState } from "../editor-host/protocol";
-import { capabilities, postNativeEvent, isSecondaryWindow, isTauri, listen, windowViewStorage } from "./backend.ts";
+import { capabilities, postNativeEvent, isSecondaryWindow, isTauri, isWebHost, listen, windowViewStorage } from "./backend.ts";
 import { createStore, useSelector } from "@tanstack/react-store";
 
 export type SidebarHeadingDepth = 1 | 2 | 3 | "all";
@@ -348,7 +348,7 @@ if (capabilities.nativeViewState) {
 }
 
 // Editor settings reach notes and agent replies through CSS.
-if (typeof document !== "undefined" && isTauri()) {
+if (typeof document !== "undefined" && (isTauri() || isWebHost())) {
   const root = document.documentElement;
   const apply = ({ paragraphSpacing, hideClozeHighlights }: appState) => {
     root.style.setProperty("--paragraph-spacing", String(paragraphSpacings[paragraphSpacing]));

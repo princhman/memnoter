@@ -105,6 +105,43 @@ test("the built web app can edit its first note and open app routes offline", { 
     await button(page, "Sync & backups").waitFor();
   }));
 
+test("editor settings change notes in the built web app and survive a reload", { timeout: 60_000 }, () =>
+  withBuiltApp(async (browser, url) => {
+    const page = await browser.newPage();
+    await openBuiltApp(page, url);
+    await createModule(page, "Editor settings");
+    await page.locator('.tiptap[contenteditable="true"]').click();
+    await page.keyboard.type("Plants make {{glucose}} in the leaves");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Plain line");
+    const plain = page.locator(".tiptap > p", { hasText: "Plain line" });
+    const look = async () => {
+      // With the caret on the plain line, the cloze's own line is idle.
+      await plain.click();
+      return page.evaluate(async () => {
+        await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})));
+        const paragraph = [...document.querySelectorAll(".tiptap > p")].find(p => p.textContent === "Plain line");
+        return {
+          highlighted: getComputedStyle(document.querySelector(".tiptap .cloze-text")).backgroundColor !== "rgba(0, 0, 0, 0)",
+          margin: parseFloat(getComputedStyle(paragraph).marginTop),
+        };
+      });
+    };
+    const before = await look();
+    assert.equal(before.highlighted, true, "highlights show by default");
+
+    await settingsLink(page).click();
+    await button(page, "Editor").click();
+    await page.getByRole("switch", { name: "Hide cloze highlights", exact: true }).click();
+    await page.getByRole("combobox", { name: "Space between paragraphs", exact: true }).selectOption("spacious");
+    await page.goBack();
+    const after = await look();
+    assert.equal(after.highlighted, false);
+    assert.ok(Math.abs(after.margin - before.margin * 2) < 0.1, `spacing doubled: ${before.margin} to ${after.margin}`);
+    await page.reload();
+    assert.deepEqual(await look(), after, "survives a reload");
+  }));
+
 test("Shift+right-click leaves spelling corrections to the browser", { timeout: 60_000 }, () =>
   withBuiltApp(async (browser, url) => {
     const page = await browser.newPage();
