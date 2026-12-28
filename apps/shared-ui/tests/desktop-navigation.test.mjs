@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { chromium } from "playwright";
 import * as Y from "yjs";
 import { browserHarness, installTestBridge } from "./support/browser.mjs";
 
 const { createServer, webkit } = browserHarness(import.meta.url);
+// One server for the whole file: every test still gets its own browser and
+// storage, but the app's modules are compiled once.
+let server;
+before(async () => {
+  server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  await server.listen();
+});
 
 test("desktop toolbar spacing and Settings back navigation respect the platform and history", async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
   try {
-    await server.listen();
     browser = await chromium.launch();
     const origin = `http://localhost:${server.httpServer.address().port}`;
     const newPage = async options => {
@@ -68,13 +73,10 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
     await direct.close();
   } finally {
     await browser?.close();
-    await server.close();
   }
 });
 
 test("Settings search opens card export and lets the user choose a module", async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
-  await server.listen();
   const browser = await webkit.launch();
   const page = await browser.newPage();
   try {
@@ -102,16 +104,13 @@ test("Settings search opens card export and lets the user choose a module", asyn
     });
   } finally {
     await browser.close();
-    await server.close();
   }
 });
 
 
 test("long breadcrumbs remain within the desktop header", async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.addInitScript(() => {
@@ -170,14 +169,11 @@ test("long breadcrumbs remain within the desktop header", async () => {
     }
   } finally {
     await browser?.close();
-    await server.close();
   }
 });
 
 test("the desktop header shows flashcard Review in Notes and hides it in Questions and worksheets", async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   try {
-    await server.listen();
     const browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1100, height: 720 } });
     page.setDefaultTimeout(8000);
@@ -238,7 +234,6 @@ test("the desktop header shows flashcard Review in Notes and hides it in Questio
     await breadcrumb.getByRole("button", { name: "Notes", exact: true }).waitFor();
     await review.waitFor();
   } finally {
-    await server.close();
   }
 });
 
@@ -258,9 +253,7 @@ test("a focused heading renders inline math in the desktop breadcrumb", async ()
   doc.getXmlFragment("default").insert(0, [heading, new Y.XmlElement("paragraph")]);
   const state = Array.from(Y.encodeStateAsUpdate(doc));
   doc.destroy();
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   try {
-    await server.listen();
     const browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1100, height: 720 } });
     page.setDefaultTimeout(8000);
@@ -282,15 +275,12 @@ test("a focused heading renders inline math in the desktop breadcrumb", async ()
     await breadcrumb.waitFor();
     await breadcrumb.locator(".katex .mfrac").waitFor();
   } finally {
-    await server.close();
   }
 });
 
 test("the Notes breadcrumb returns from section focus to the whole note", async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
   try {
-    await server.listen();
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
     page.setDefaultTimeout(6000);
@@ -396,15 +386,12 @@ test("the Notes breadcrumb returns from section focus to the whole note", async 
     }
   } finally {
     await browser?.close();
-    await server.close();
   }
 });
 
 test("deep note breadcrumbs keep two headings, expose parents and ignore a side PDF", async () => {
-  const server = await createServer({ logLevel: "error" });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page.setDefaultTimeout(8000);
@@ -453,14 +440,12 @@ test("deep note breadcrumbs keep two headings, expose parents and ignore a side 
     await crumbs.getByText("Numbers", { exact: true }).waitFor();
     assert.equal(await crumbs.getByRole("button", { name: "Show parent sections" }).count(), 0);
     assert.deepEqual(await labels(), ["Algebra", "Notes", "Foundations", "Numbers"]);
-  } finally { await browser?.close(); await server.close(); }
+  } finally { await browser?.close(); }
 });
 
 test("section shortcuts preserve module scope and global sidebar routes expose hints only on hover", async () => {
-  const server = await createServer({ logLevel: "error" });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page.setDefaultTimeout(8000);
@@ -523,14 +508,12 @@ test("section shortcuts preserve module scope and global sidebar routes expose h
     }
     await page.keyboard.press("g"); await page.keyboard.press("n");
     assert.equal(page.url(), origin + "/todo", "old G sequences never navigate");
-  } finally { await browser?.close(); await server.close(); }
+  } finally { await browser?.close(); }
 });
 
 test("question rows retain geometry during reorder and only a two-second valid hover opens a temporary fold", async () => {
-  const server = await createServer({ logLevel: "error" });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page.setDefaultTimeout(8000);
@@ -587,14 +570,12 @@ test("question rows retain geometry during reorder and only a two-second valid h
     await page.getByRole("button", { name: "Done", exact: true }).click();
     await child.waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem("bank-folds")), readingFolds);
-  } finally { await browser?.close(); await server.close(); }
+  } finally { await browser?.close(); }
 });
 
 test("switching notes keeps just-typed text and scroll, and closes the old note hidden", async () => {
-  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
   try {
-    await server.listen();
     browser = await webkit.launch();
     const page = await browser.newPage({ viewport: { width: 1200, height: 700 } });
     const note = name => {
@@ -671,6 +652,5 @@ test("switching notes keeps just-typed text and scroll, and closes the old note 
     assert.match(stored.getXmlFragment("default").toString(), /Algebra line 40 kept/);
   } finally {
     await browser?.close();
-    await server.close();
   }
 });
