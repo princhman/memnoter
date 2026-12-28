@@ -13,6 +13,9 @@ pub struct Todo {
     source: Option<Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     due_on: Option<String>,
+    // The last day it can be done, while due_on is the day it is planned for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deadline_on: Option<String>,
     created_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     completed_at: Option<i64>,
@@ -79,9 +82,9 @@ pub(crate) fn read(conn: &Connection) -> CommandResult<Vec<Todo>> {
 
 fn decode(id: &str, json: &str) -> Option<Todo> {
     match serde_json::from_str::<Todo>(json) {
-        Ok(todo) if todo.id == id && valid_due_on(todo.due_on.as_deref()) => Some(todo),
+        Ok(todo) if todo.id == id && todo.valid_dates() => Some(todo),
         Ok(todo) if todo.id == id => {
-            eprintln!("Skipping unreadable todo {id}: invalid due date");
+            eprintln!("Skipping unreadable todo {id}: invalid date");
             None
         }
         Ok(_) => {
@@ -108,7 +111,7 @@ pub fn todos(db: &Db) -> CommandResult<Vec<Todo>> {
     read(&*db.lock()?)
 }
 
-fn valid_due_on(value: Option<&str>) -> bool {
+fn valid_date(value: Option<&str>) -> bool {
     let Some(value) = value else { return true };
     value.len() == 10
         && chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
@@ -154,7 +157,7 @@ pub fn save_todo(db: &Db, todo: Option<Todo>, patch: Option<TodoPatch>) -> Comma
         }
         for (key, value) in patch.change {
             match key.as_str() {
-                "title" | "module_id" | "source" | "due_on" | "completed_at" | "deleted" => {
+                "title" | "module_id" | "source" | "due_on" | "deadline_on" | "completed_at" | "deleted" => {
                     record.insert(key, value);
                 }
                 _ => return Err("Invalid todo patch field".into()),
@@ -176,8 +179,8 @@ pub fn save_todo(db: &Db, todo: Option<Todo>, patch: Option<TodoPatch>) -> Comma
     if todo.id.is_empty() || todo.title.trim().is_empty() {
         return Err("Todo must have an id and a nonempty title".into());
     }
-    if !valid_due_on(todo.due_on.as_deref()) {
-        return Err("Todo due date must use YYYY-MM-DD".into());
+    if !todo.valid_dates() {
+        return Err("Todo dates must use YYYY-MM-DD".into());
     }
     if store(&tx, &todo)? {
         sync::record_todo(&tx, &todo, before.as_ref())?;
@@ -187,11 +190,15 @@ pub fn save_todo(db: &Db, todo: Option<Todo>, patch: Option<TodoPatch>) -> Comma
 }
 
 impl Todo {
+    fn valid_dates(&self) -> bool {
+        valid_date(self.due_on.as_deref()) && valid_date(self.deadline_on.as_deref())
+    }
+
     pub(crate) fn fields(&self) -> CommandResult<Map<String, Value>> {
         let mut fields: Map<String, Value> =
             serde_json::from_value(serde_json::to_value(self).map_err(db_err)?).map_err(db_err)?;
         fields.remove("id");
-        for field in ["module_id", "source", "due_on", "completed_at"] {
+        for field in ["module_id", "source", "due_on", "deadline_on", "completed_at"] {
             fields.entry(field).or_insert(Value::Null);
         }
         Ok(fields)

@@ -48,6 +48,7 @@ struct RootView: View {
     }
     private var todoListActive: Bool { selected == "todo" && (!isPhone || phoneSplitLayout || phoneColumn == .detail) }
     @State private var todos = TodoStore()
+    @AppStorage("todoDeadlines") private var todoDeadlines = false
     @State private var todoCapture: TodoCapture?
     @State private var returningToTodo = false
     @State private var todoSourceRequest = TodoSourceRequest()
@@ -605,9 +606,9 @@ struct RootView: View {
                 HStack {
                     Label("Todo", systemImage: "checklist")
                     Spacer()
-                    if todos.dueCount > 0 {
-                        Text(todos.dueCount.formatted()).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-                            .accessibilityLabel("\(todos.dueCount) due")
+                    if todos.dueCount(deadlines: todoDeadlines) > 0 {
+                        Text(todos.dueCount(deadlines: todoDeadlines).formatted()).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                            .accessibilityLabel("\(todos.dueCount(deadlines: todoDeadlines)) due")
                     }
                 }
                 .accessibilityIdentifier("sidebar.todo")
