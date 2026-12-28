@@ -3,6 +3,25 @@ import type { PdfTextQuotePart } from "./pending-pdf-quote";
 
 export type Passage = { page: number; start: number; end: number; text: string };
 
+// Pocket TTS can merge single-letter variables or pronounce the TeX delimiters.
+// Use explicit English letter names only for lists, leaving ordinary prose alone.
+const letterNames = [
+  "ay", "bee", "see", "dee", "ee", "eff", "gee", "aitch", "eye", "jay",
+  "kay", "ell", "em", "en", "oh", "pee", "cue", "ar", "ess", "tee",
+  "you", "vee", "double you", "ex", "why", "zed",
+];
+
+function speakVariableLists(text: string) {
+  // A typeset PDF usually has no dollar signs, while a source listing keeps them.
+  const lists = /\$\s*([a-zA-Z](?:\s*,\s*[a-zA-Z])+)(\s*,)?\s*\$|(?<![\p{L}\p{N}_])([a-zA-Z](?:\s*,\s*[a-zA-Z](?![\p{L}\p{N}_]))+)(,\s*$)?/gu;
+  return text.replace(lists, (match, tex, comma, plain, _trailing, offset) => {
+    const letters: string[] = (tex ?? plain).split(/\s*,\s*/);
+    const names = letters.map(letter => letterNames[letter.toLowerCase().charCodeAt(0) - 97]);
+    const following = text.slice(offset + match.length);
+    return names.join(", ") + (comma && /^\s*[\p{L}\p{N}]/u.test(following) ? "," : "");
+  });
+}
+
 // Keep offsets in the original PDF.js text, including BRs. Only normalize the
 // spoken copy, so the same offsets work in the text layer after zooming.
 export function splitPassages(page: number, text: string, base = 0): Passage[] {
@@ -16,7 +35,7 @@ export function splitPassages(page: number, text: string, base = 0): Passage[] {
       if (!/[\p{L}\p{N}]/u.test(part)) continue;
       const start = index + match.index + match[0].indexOf(part);
       const spoken = text.slice(start, start + part.length).replace(/(\p{L})-\s*\n(\p{Ll})/gu, "$1$2").replace(/\s+/g, " ");
-      passages.push({ page, start: base + start, end: base + start + part.length, text: spoken });
+      passages.push({ page, start: base + start, end: base + start + part.length, text: speakVariableLists(spoken) });
     }
   }
   return passages;
