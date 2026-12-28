@@ -1,6 +1,5 @@
 import PDFKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct LibraryDocument: Decodable, Identifiable, Sendable {
     let id: String
@@ -595,8 +594,6 @@ struct FilesView: View {
 }
 
 private struct FileDragSource: ViewModifier {
-    /// Only this app's list understands the drag, so nothing lands in a note or another app.
-    static let type = UTType(exportedAs: "com.memnoter.file-row")
     let enabled: Bool
     let source: FileMoveSource
     let siblings: Set<String>
@@ -606,9 +603,9 @@ private struct FileDragSource: ViewModifier {
         if enabled {
             content.id(source.id).onDrag {
                 let provider = NSItemProvider()
-                let token = areas.register(source, siblings: siblings)
-                provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { done in
-                    done(token, nil)
+                let identifier = areas.register(source, siblings: siblings)
+                provider.registerDataRepresentation(forTypeIdentifier: identifier, visibility: .ownProcess) { done in
+                    done(Data(), nil)
                     return nil
                 }
                 return provider
@@ -629,24 +626,24 @@ private struct FileDropHover: Equatable {
 /// Where the visible rows are. List doesn't deliver drops to its rows, so the
 /// list takes the drop and finds the row under the finger here.
 @MainActor private final class FileDropAreas {
-    // A second lift can start before the original drag ends. Only move the
-    // item belonging to this list and this exact single-item session.
-    private(set) var token: Data?
+    // Only this list accepts the private type for this lift. Check it while
+    // the session is live: loading a provider after a local move can fail
+    // on device even when UIKit accepted the drop.
+    private var dragType: String?
     private(set) var source: FileMoveSource?
-
     private var siblings: Set<String> = []
 
-    func register(_ source: FileMoveSource, siblings: Set<String>) -> Data {
+    func register(_ source: FileMoveSource, siblings: Set<String>) -> String {
         self.siblings = siblings
-        let token = Data(UUID().uuidString.utf8)
-        self.token = token
         self.source = source
-        return token
+        let identifier = "com.memnoter.file-row." + UUID().uuidString.lowercased()
+        dragType = identifier
+        return identifier
     }
 
     func matches(_ session: UIDropSession) -> Bool {
-        session.localDragSession != nil && session.items.count == 1 &&
-            session.hasItemsConforming(toTypeIdentifiers: [FileDragSource.type.identifier])
+        guard let dragType, session.localDragSession != nil, session.items.count == 1 else { return false }
+        return session.hasItemsConforming(toTypeIdentifiers: [dragType])
     }
 
     struct Area {
@@ -804,12 +801,7 @@ private struct FileDropLayer: UIViewRepresentable {
             guard let layerState, layerState.areas.matches(session),
                   let shown = proposed else { return finish() }
             finish()
-            session.items[0].itemProvider.loadDataRepresentation(forTypeIdentifier: FileDragSource.type.identifier) { [weak self] data, _ in
-                Task { @MainActor in
-                    guard let data, let state = self?.layerState, data == state.areas.token else { return }
-                    state.perform(shown.target)
-                }
-            }
+            layerState.perform(shown.target)
         }
 
         @discardableResult private func updateHover() -> FileDropHover? {
