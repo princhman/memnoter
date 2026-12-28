@@ -38,7 +38,7 @@ export function listenToMenu() {
   // Native macOS owns these accelerators; other hosts need JS fallbacks.
   window.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.repeat || event.isComposing) return;
-    for (const id of ["module.new", "settings.open", ...(capabilities.windowControls ? ["window.new"] : [])]) {
+    for (const id of ["module.new", "settings.open", "navigation.back", "navigation.forward", ...(capabilities.windowControls ? ["window.new"] : [])]) {
       const entry = action(id);
       if (bindsInJS(entry, usesNativeMenuShortcuts()) && matchesShortcut(event, entry.keys)) {
         event.preventDefault();

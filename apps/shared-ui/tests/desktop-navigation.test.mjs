@@ -57,8 +57,14 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
         await toggle.click();
         await page.getByRole("link", { name: "Settings", exact: true }).click();
         await page.getByRole("searchbox", { name: "Search settings", exact: true }).waitFor();
-        if (platform === "MacIntel") await page.getByRole("button", { name: "Back", exact: true }).click();
-        else await page.goBack();
+        await page.getByRole("button", { name: "Back", exact: true }).click();
+        // The Mac menu owns these keys; elsewhere the page binds them.
+        if (platform !== "MacIntel") {
+          await page.waitForURL(`${origin}/m1`);
+          await page.keyboard.press("Control+]");
+          await page.waitForURL(/\/settings/);
+          await page.keyboard.press("Control+[");
+        }
         await page.waitForURL(`${origin}/m1`);
         await page.locator(".tiptap[contenteditable=true]").waitFor();
         await page.close();

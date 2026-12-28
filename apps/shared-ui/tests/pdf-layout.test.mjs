@@ -68,7 +68,7 @@ test('PDF annotation badges, area actions and drawing tools stay inside narrow r
   } finally { await browser?.close(); await server.close(); }
 });
 
-test('Files starts one PDF read on press and hands it to the clicked viewer', async () => {
+test('Files starts one PDF read on press and shows it beside the list on Windows', async () => {
   const { createServer, webkit } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
@@ -77,6 +77,8 @@ test('Files starts one PDF read on press and hands it to the clicked viewer', as
     browser = await webkit.launch();
     const page = await browser.newPage();
     await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'Win32' });
+      Object.defineProperty(navigator, 'userAgent', { value: 'Win32' });
       window.reads = [];
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
         if (command === 'modules') return [{ id: 'math', name: 'Math' }];
@@ -101,6 +103,10 @@ test('Files starts one PDF read on press and hands it to the clicked viewer', as
     await page.mouse.up();
     await page.locator('[data-pdf-page="1"] .textLayer span').filter({ hasText: 'Page 1 first line' }).first().waitFor();
     assert.deepEqual(await page.evaluate(() => window.reads), ['two']);
+    const list = await row.boundingBox();
+    const preview = await page.getByRole('complementary', { name: 'File preview' }).boundingBox();
+    assert.ok(preview.x >= list.x + list.width && preview.y < list.y, 'the preview is a side panel, not a pane under the list');
+    await page.getByRole('separator', { name: 'Resize files panel' }).waitFor();
   } finally {
     await browser?.close();
     await server.close();
