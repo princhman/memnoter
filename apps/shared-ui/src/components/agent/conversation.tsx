@@ -133,6 +133,7 @@ function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; ag
 /** `retryFrom` is the id of the chat's last message while nothing is running. */
 function Reply({ entries, live, waiting, retryFrom }: { entries: Entry[]; live: boolean; waiting: string; retryFrom?: number }) {
   const reads = entries.filter((entry): entry is StepEntry => entry.type === "step" && entry.kind === "read" && !entry.citation && entry.state !== "failed");
+  const changes = entries.filter((entry): entry is StepEntry => entry.type === "step" && entry.kind !== "read" && entry.state === "done");
   const last = entries[entries.length - 1];
   // Something in the list already moves while it works.
   const busy = last && (last.type === "assistant" || (last.type === "step" && last.state === "running") || (last.type === "approval" && last.state === "pending"));
@@ -149,6 +150,19 @@ function Reply({ entries, live, waiting, retryFrom }: { entries: Entry[]; live: 
               <span className="wrap-anywhere">“{entry.citation}”</span>
             </button>;
             if (entry.kind === "read" && !entry.citation && entry.state !== "failed") return entry === reads[0] ? <Looked key={entry.id} steps={reads} live={live} /> : null;
+            if (changes.length >= 3 && entry.state === "done") {
+              if (entry !== changes[0]) return null;
+              return <Trace key={entry.id}>
+                <TraceCollapsible>
+                  <TraceCollapsibleTrigger>
+                    <TraceLine><TraceIcon><Pencil /></TraceIcon><TraceTitle>{changes.length} changes</TraceTitle></TraceLine>
+                  </TraceCollapsibleTrigger>
+                  <TraceCollapsibleContent className="flex flex-col gap-3">
+                    {changes.map(step => <Change key={step.id} step={step} />)}
+                  </TraceCollapsibleContent>
+                </TraceCollapsible>
+              </Trace>;
+            }
             return <Change key={entry.id} step={entry} />;
           case "approval": return <Confirmation key={entry.id} entry={entry} />;
           case "error": return <Failed key={entry.id} entry={entry} again={entry.id === retryFrom} />;
