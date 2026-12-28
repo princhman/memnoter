@@ -74,16 +74,21 @@ async function run(t, file, scenarios) {
     const menuItem = label => page.getByRole('menuitem', {
       name: new RegExp('^' + RegExp.escape(label) + '(?: (?:Ctrl[+]|⌘).+)?$'),
     });
+    // A menu slides and scales in, so a row clicked too early is the one above.
+    const settleMenu = () => page.getByRole('menu').last().evaluate(element =>
+      Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {}))));
     const tool = async name => {
       if (['Undo', 'Redo'].includes(name)) return page.getByRole('button', { name, exact: true }).click();
       if (['Bullet styles', 'Number styles', 'Checklist'].includes(name)) {
         await toolbar.getByRole('button', { name: 'List options', exact: true }).click();
+        await settleMenu();
         return menuItem(name).click();
       }
       return toolbar.getByRole('button', { name, exact: true }).click();
     };
     const menu = async (name, item) => {
       await tool(name);
+      await settleMenu();
       if (name === 'Page') {
         if (['Landscape', 'Portrait'].includes(item)) await page.getByRole('menuitem', { name: /^Orientation/ }).click();
         if (item === 'Narrow margins') { await page.getByRole('menuitem', { name: /^Margins/ }).click(); item = 'Narrow'; }
@@ -93,6 +98,8 @@ async function run(t, file, scenarios) {
         await page.getByRole('menuitem', { name: 'Section break', exact: true }).click();
         item = item.includes('continuous') ? 'Continuous' : 'Next page';
       }
+      await menuItem(item).waitFor();
+      await settleMenu();
       await menuItem(item).click();
     };
     const parts = async () => JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
@@ -100,8 +107,11 @@ async function run(t, file, scenarios) {
     const saved = async action => { const before = await page.evaluate(() => window.wordFixture.saves); await action(); await page.waitForFunction(before => window.wordFixture.saves > before, before, { timeout: 5000 }); return xml(); };
     const start = async (select = false) => {
       const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last();
+      // While the document loads, its text lies under the toolbar: a click by
+      // coordinates opened the style menu instead of placing the caret.
+      await page.locator('.word-engine:not([inert])').waitFor();
       const box = await line.boundingBox(); assert.ok(box);
-      await page.mouse.click(box.x + 1, box.y + box.height / 2);
+      await line.click({ position: { x: 1, y: box.height / 2 } });
       await page.waitForFunction(() => document.activeElement?.classList.contains('ProseMirror'));
       await page.keyboard.press('Home');
       if (select) { await page.keyboard.press('Shift+End'); await page.waitForFunction(() => window.getSelection()?.toString() === 'Original paragraph'); }
