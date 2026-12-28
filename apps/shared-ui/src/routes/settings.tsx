@@ -132,7 +132,7 @@ function Settings() {
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
-  const [voice, setVoice] = useState(() => localStorage.getItem("kokoro-voice") ?? "af_heart");
+  const [voice, setVoice] = useState(() => localStorage.getItem("pdf-speech-voice") ?? "alba");
   const readAloud = useSelector(appStore, state => state.readAloud);
   const hideClozeHighlights = useSelector(appStore, state => state.hideClozeHighlights);
   const secondary = isSecondaryWindow();
@@ -255,11 +255,10 @@ function Settings() {
                 {readAloud && <label className="flex items-center justify-between gap-4">Voice
                   <select className="form-menu-select min-h-8 rounded-lg bg-muted px-2.5 text-sm" value={voice} onChange={event => {
                     setVoice(event.target.value);
-                    localStorage.setItem("kokoro-voice", event.target.value);
+                    localStorage.setItem("pdf-speech-voice", event.target.value);
                   }}>
-                    <option value="af_heart">Heart · American</option>
-                    <option value="bf_emma">Emma · British</option>
-                    <option value="bm_george">George · British</option>
+                    <option value="alba">Alba</option>
+                    <option value="charles">Charles</option>
                   </select>
                 </label>}
               </LabFeature>}

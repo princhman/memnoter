@@ -5,14 +5,19 @@ import json
 import sys
 import wave
 
-from kokoro_onnx import Kokoro
+import torch
+from pocket_tts import TTSModel
 
-model = Kokoro("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
+torch.set_num_threads(4)
+model = TTSModel.load_model()
+voices = {}
 for line in sys.stdin:
     request = json.loads(line)
     voice = request["voice"]
-    samples, rate = model.create(request["text"], voice=voice,
-                                 lang="en-gb" if voice.startswith("b") else "en-us")
+    if voice not in voices:
+        voices[voice] = model.get_state_for_audio_prompt(voice)
+    samples = model.generate_audio(voices[voice], request["text"]).numpy()
+    rate = model.sample_rate
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
         wav.setparams((1, 2, rate, 0, "NONE", ""))

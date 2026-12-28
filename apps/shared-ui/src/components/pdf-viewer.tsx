@@ -33,7 +33,7 @@ import { Pen, Eraser, Type, Hand, Undo2, Redo2, SquareDashedMousePointer, Highli
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { setDocumentPageCount, type DocumentRecord } from "@/lib/documents";
-import { capabilities, isNativeHost, listen, postNativeEvent } from "@/lib/backend";
+import { capabilities, isNativeHost, isTauri, listen, postNativeEvent } from "@/lib/backend";
 import { parsePage, readPdfView, writePdfView, visiblePages } from "@/lib/pdf-state";
 import { documentsKey } from "@/lib/use-documents";
 import { requestSyncedFile } from "@/lib/sync/file-requests";
@@ -41,6 +41,7 @@ import { pdfPageRequest } from "@/lib/pdf-pane";
 import type { PdfPaneOrigin } from "@/lib/pdf-destinations";
 import { setNativeEditorHistory } from "@/lib/native-history";
 import { registerCommand } from "@/lib/commands";
+import { ReadAloud } from "./read-aloud";
 import { ToolButton } from "./ui/tool-button";
 import { PdfRegionSelection } from "./pdf-region-selection";
 import { cropPdfCanvas, type PdfRegion } from "@/lib/pdf-quote";
@@ -1327,6 +1328,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
           <ToolButton label="Text box" hint={pdfShortcutHint(pdfToolActions.text)} pressed={canvasTool === "text"} disabled={!canUseCanvasTool("text")} onClick={() => chooseCanvasTool(canvasTool === "text" ? "read" : "text")}><Type /></ToolButton>
           <ToolButton label="Pan PDF" hint={pdfShortcutHint(pdfToolActions.pan)} pressed={canvasTool === "pan"} disabled={!canUseCanvasTool("pan")} onClick={() => chooseCanvasTool(canvasTool === "pan" ? "read" : "pan")}><Hand /></ToolButton>
         </>}
+        {import.meta.env.DEV && IS_MAC && isTauri() && pdf && <ReadAloud key={doc.id} pdf={pdf} page={current}
+          selection={() => content.current && readPdfTextSelection(content.current, doc)?.parts.map(part => part.text).join(" ")} />}
         {find.button}
       </PdfToolGroup>
       {!IS_IOS ? <PdfToolGroup divided><PdfViewDestination split besideWorksheet={!!worksheetId} besideQuestions={besideQuestions} {...destinations} /></PdfToolGroup>

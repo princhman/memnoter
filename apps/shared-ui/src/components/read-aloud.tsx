@@ -1,25 +1,43 @@
 import { useEffect, useRef, useState } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { useEditorState, type Editor } from "@tiptap/react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { invoke } from "@tauri-apps/api/core";
 import { LoaderCircle, Pause, Play, Square, Volume2 } from "lucide-react";
 import { toast } from "sonner";
-import { useActiveEditor } from "@/lib/active-editor-context";
-import { getFocusedSectionRange, sectionFocusKey } from "@/lib/section-focus";
-import { appStore } from "@/lib/store";
-import { Button } from "./ui/button";
 
-export function ReadAloud() {
-  const enabled = useSelector(appStore, state => state.readAloud);
-  const { activeEditor } = useActiveEditor();
-  if (!enabled || !activeEditor?.isReady) return null;
-  return <Player key={activeEditor.moduleId} editor={activeEditor.editor} />;
+import { fromBase64 } from "@/lib/base64";
+import { appStore } from "@/lib/store";
+import { ToolButton } from "./ui/tool-button";
+
+type ReaderProps = { pdf: PDFDocumentProxy; page: number; selection: () => string | null | undefined };
+
+async function* passages(pdf: PDFDocumentProxy, page: number, selected: string | null | undefined, cancelled: () => boolean) {
+  const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+  for (let n = page; n <= pdf.numPages && !cancelled(); n++) {
+    let text = selected;
+    if (!text) {
+      const content = await (await pdf.getPage(n)).getTextContent();
+      text = content.items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("");
+    }
+    const cleaned = text.replace(/(\p{L})-\s*\n(\p{Ll})/gu, "$1$2").replace(/\s+/g, " ").trim();
+    for (const { segment } of sentences.segment(cleaned)) {
+      for (const part of segment.match(/.{1,240}(?=\s|$)|.{1,240}/gu) ?? []) {
+        if (cancelled()) return;
+        if (/\p{L}|\p{N}/u.test(part)) yield part.trim();
+      }
+    }
+    if (selected) return;
+  }
 }
 
-function Player({ editor }: { editor: Editor }) {
+export function ReadAloud(props: ReaderProps) {
+  const enabled = useSelector(appStore, state => state.readAloud);
+  return enabled ? <Player {...props} /> : null;
+}
+
+function Player({ pdf, page, selection }: ReaderProps) {
   const [status, setStatus] = useState<"idle" | "loading" | "playing" | "paused">("idle");
   const current = useRef<AudioContext | null>(null);
-  const section = useEditorState({ editor, selector: ({ editor }) => sectionFocusKey.getState(editor.state) });
 
   function stop() {
     if (!current.current) return;
@@ -28,30 +46,22 @@ function Player({ editor }: { editor: Editor }) {
     setStatus("idle");
   }
 
-  useEffect(() => stop, [editor, section]);
+  useEffect(() => stop, [pdf]);
 
   async function read() {
-    const { selection, doc } = editor.state;
-    const { from, to } = selection.empty
-      ? getFocusedSectionRange(editor.state) ?? { from: 0, to: doc.content.size }
-      : selection;
-    const text = doc.textBetween(from, to, "\n", " ").trim();
-    if (!text) return toast("No text to read aloud.");
-
-    const voice = localStorage.getItem("kokoro-voice") ?? "af_heart";
+    const selected = selection();
+    const voice = localStorage.getItem("pdf-speech-voice") ?? "alba";
     const context = new AudioContext();
     current.current = context;
     setStatus("loading");
     try {
       await context.resume();
-      const parts = text.match(/[^\n]{1,300}(?=\s|$)|[^\n]{1,300}/gu) ?? [];
       let end = 0;
-      for (const part of parts) {
-        if (!part.trim() || !/[\p{L}\p{N}]/u.test(part)) continue;
+      for await (const part of passages(pdf, page, selected, () => current.current !== context)) {
         if (current.current !== context) return;
         const wav = await invoke<string>("read_aloud", { text: part, voice });
         if (current.current !== context) return;
-        const buffer = await context.decodeAudioData(Uint8Array.from(atob(wav), c => c.charCodeAt(0)).buffer);
+        const buffer = await context.decodeAudioData(fromBase64(wav).buffer as ArrayBuffer);
         if (current.current !== context) return;
         const source = context.createBufferSource();
         source.buffer = buffer;
@@ -68,7 +78,7 @@ function Player({ editor }: { editor: Editor }) {
       while (current.current === context && context.currentTime < end) {
         await new Promise(resolve => setTimeout(resolve, 150));
       }
-      if (current.current === context && !end) toast("No text to read aloud.");
+      if (current.current === context && !end) toast("No selectable PDF text found. Scanned pages need OCR.");
     } catch (error) {
       if (current.current === context) toast.error(typeof error === "string" ? error : "Couldn’t play speech.");
     } finally {
@@ -79,20 +89,20 @@ function Player({ editor }: { editor: Editor }) {
   const paused = status === "paused";
   const label = paused ? "Resume reading" : "Pause reading";
   if (status === "idle") return (
-    <Button variant="ghost" size="icon-sm" title="Read aloud" aria-label="Read aloud" onMouseDown={event => event.preventDefault()} onClick={read}>
+    <ToolButton label="Read PDF aloud" onMouseDown={event => event.preventDefault()} onClick={read}>
       <Volume2 />
-    </Button>
+    </ToolButton>
   );
   return (
-    <div className="flex items-center text-primary">
-      {status === "loading" ? <LoaderCircle aria-label="Generating speech" className="size-4 animate-spin" /> : <Button variant="ghost" size="icon-sm" title={label} aria-label={label} onClick={() => {
+    <div className="flex items-center text-foreground">
+      {status === "loading" ? <LoaderCircle aria-label="Generating speech" className="size-4 animate-spin" /> : <ToolButton label={label} onClick={() => {
         if (paused) void current.current?.resume();
         else void current.current?.suspend();
         setStatus(paused ? "playing" : "paused");
       }}>
         {paused ? <Play /> : <Pause />}
-      </Button>}
-      <Button variant="ghost" size="icon-sm" title="Stop reading" aria-label="Stop reading" onClick={stop}><Square /></Button>
+      </ToolButton>}
+      <ToolButton label="Stop reading" onClick={stop}><Square /></ToolButton>
     </div>
   );
 }

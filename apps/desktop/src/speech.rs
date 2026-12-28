@@ -12,10 +12,12 @@ struct Worker {
 
 impl Worker {
     fn start() -> std::io::Result<Self> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kokoro");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pocket");
         let mut child = Command::new(dir.join("bin/python"))
+            .env("HF_HOME", dir.join("hf"))
+            .env("HF_HUB_OFFLINE", "1")
             .current_dir(dir)
-            .args(["-I", "-c", include_str!("kokoro.py")])
+            .args(["-I", "-c", include_str!("pocket.py")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -45,17 +47,17 @@ impl Drop for Worker {
 
 #[tauri::command]
 pub async fn read_aloud(text: String, voice: String) -> Result<String, String> {
-    if text.len() > 2000 || !matches!(voice.as_str(), "af_heart" | "bm_george" | "bf_emma") {
+    if text.len() > 2000 || !matches!(voice.as_str(), "alba" | "charles") {
         return Err("Invalid speech request".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let mut slot = WORKER.lock().map_err(|_| "Speech unavailable")?;
         if slot.is_none() {
-            *slot = Some(Worker::start().map_err(|_| "Run scripts/setup-kokoro.sh first")?);
+            *slot = Some(Worker::start().map_err(|_| "Run scripts/setup-pocket.sh first")?);
         }
         slot.as_mut().unwrap().generate(text, voice).map_err(|_| {
             *slot = None;
-            "Kokoro could not generate speech".to_string()
+            "Pocket TTS could not generate speech".to_string()
         })
     })
     .await

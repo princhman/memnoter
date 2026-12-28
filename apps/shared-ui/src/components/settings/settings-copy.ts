@@ -14,8 +14,8 @@ function setting(id: string, label: string, description?: string, keywords?: str
 const syncActions = "Sign in Sign out Email Send code Send new code Forgot your passphrase Turn on sync Retry Delete cloud data Delete account Delete sync account Enable PDF moves between modules Resume PDF move upgrade";
 
 export const settingsCopy = {
-  readAloud: setting("read-aloud", "Read aloud",
-    "Listen to selected text, a section or a whole note with Kokoro. Choose an English voice, then click the speaker in a note. Speech is generated on this Mac.", "speech listen audio tts"),
+  readAloud: setting("read-aloud", "Read PDFs aloud",
+    "Click the speaker in a PDF to listen from the current page or read just your selection. Pocket TTS generates English speech on this Mac.", "speech listen audio tts pdf read aloud"),
   noteOutline: setting("note-outline", "Open notes as a table of contents",
     "A note opens as a list of its sections. Open a section to read and edit it.", "outline contents sections focus"),
   sidebarHeadingDepth: setting("sidebar-heading-depth", "Headings shown in the sidebar",
