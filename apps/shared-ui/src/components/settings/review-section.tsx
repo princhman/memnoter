@@ -3,6 +3,7 @@ import { useSelector } from "@tanstack/react-store";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { applyAnkiStudyDefaults, undoAnkiStudyDefaults } from "@/lib/card-state";
 import { appStore, setAutoplayAudio, setLearnAhead, setSkipCardsCreatedToday, setTypeAnswer } from "@/lib/store";
 import { SettingSwitch } from "./setting-switch";
@@ -52,7 +53,7 @@ export default function ReviewSection({ settingIds }: { settingIds?: ReadonlySet
     {(!settingIds || settingIds.has(settingsCopy.skipToday.id)) && <SettingSwitch setting={settingsCopy.skipToday} checked={skipToday} onCheckedChange={setSkipCardsCreatedToday} />}
   </>;
   return <section className="flex flex-col gap-3">
-    {isTauri() ? <>
+    {isTauri() || hasWebShell() ? <>
       {!settingIds && <p className="text-sm text-muted-foreground">Study settings sync across devices. Audio, Type the answer, Learn ahead and Skip cards added today are set on this device.</p>}
       <StudyOptionFields settingIds={settingIds} localSettings={<>{audio}{typing}</>} advancedSettings={local}
         preset={(!settingIds || settingIds.has(studyCopy.anki.id)) && <AnkiDefaults />} />

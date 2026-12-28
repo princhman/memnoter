@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { call } from "./backend";
+import { hasWebShell, openWebAnki, sendWebAnki } from "./web-shell";
 import type { AnkiSession, ModuleCardImport } from "./import-anki";
 
 type Image = { id: string; mimeType: string; bytes: Uint8Array<ArrayBuffer> };
@@ -6,7 +8,8 @@ type Image = { id: string; mimeType: string; bytes: Uint8Array<ArrayBuffer> };
 export async function* readAnkiMedia(sourceId: string, names: string[]): AsyncGenerator<Map<string, Uint8Array<ArrayBuffer>>> {
   let response: ArrayBuffer | number[];
   try {
-    response = await invoke<ArrayBuffer | number[]>("read_anki_media", { sourceId, names });
+    const read = hasWebShell() ? call : invoke;
+    response = await read<ArrayBuffer | number[]>("read_anki_media", { sourceId, names });
   } catch (error) {
     if (names.length > 1 && String(error).includes("Anki image batch exceeds 32 MiB")) {
       const middle = Math.floor(names.length / 2);
@@ -31,6 +34,7 @@ export async function* readAnkiMedia(sourceId: string, names: string[]): AsyncGe
 }
 
 export async function openDroppedAnki(file: File) {
+  if (hasWebShell()) return openWebAnki(file);
   const name = new TextEncoder().encode(file.name);
   const header = new Uint8Array(4 + name.byteLength);
   new DataView(header.buffer).setUint32(0, name.byteLength, true);
@@ -40,14 +44,14 @@ export async function openDroppedAnki(file: File) {
 }
 
 export function beginAnkiMedia(sourceId: string): Promise<string> {
-  return invoke("begin_anki_media", { sourceId });
+  return (hasWebShell() ? call<string> : invoke<string>)("begin_anki_media", { sourceId });
 }
 
 export function discardAnkiMedia(stagingId: string): Promise<void> {
-  return invoke("discard_anki_media", { stagingId });
+  return (hasWebShell() ? call<void> : invoke<void>)("discard_anki_media", { stagingId });
 }
 
-function sendStaged<T>(command: string, stagingId: string, manifest: unknown, parts: Uint8Array[]) {
+function sendStaged<T>(command: "stage_anki_media" | "import_anki_module", stagingId: string, manifest: unknown, parts: Uint8Array[]) {
   const header = new TextEncoder().encode(JSON.stringify(manifest));
   const body = new Uint8Array(4 + header.length + parts.reduce((sum, bytes) => sum + bytes.length, 0));
   new DataView(body.buffer).setUint32(0, header.length, true);
@@ -57,6 +61,7 @@ function sendStaged<T>(command: string, stagingId: string, manifest: unknown, pa
     body.set(bytes, offset);
     offset += bytes.length;
   }
+  if (hasWebShell()) return sendWebAnki<T>(command, stagingId, body);
   return invoke<T>(command, body, { headers: { "x-memnoter-anki-staging": stagingId } });
 }
 

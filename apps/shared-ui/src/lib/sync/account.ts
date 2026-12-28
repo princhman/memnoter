@@ -14,7 +14,7 @@ export type SyncAccount = {
   email: string;
   userId: string;
   token: string;
-  // The raw AES key, base64. Persisted only in the OS credential store.
+  // The raw AES key, base64. Stored locally in the host's credential storage.
   key: string;
 };
 

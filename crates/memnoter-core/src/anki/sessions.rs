@@ -54,7 +54,7 @@ impl Sessions {
         write: impl FnOnce(&Path) -> std::io::Result<()>,
     ) -> CommandResult<OpenedPackage> {
         let source_id = uuid::Uuid::new_v4().to_string();
-        let snapshot = std::env::temp_dir().join(format!("memnoter-anki-{source_id}.apkg"));
+        let snapshot = super::temp_dir().join(format!("memnoter-anki-{source_id}.apkg"));
         let opened = write(&snapshot)
             .map_err(|error| error.to_string())
             .and_then(|()| AnkiArchive::open(&snapshot));

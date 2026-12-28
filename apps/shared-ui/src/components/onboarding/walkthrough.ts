@@ -509,7 +509,7 @@ export async function runWalkthrough({
       const bytes = await makeBytes();
       signal.throwIfAborted();
       // Await the write so a jump or exit cannot delete its module mid-import.
-      file = await addDocumentBytes({ moduleId: module, name, bytes: Array.from(bytes) });
+      file = await addDocumentBytes({ moduleId: module, name, bytes });
       await queryClient.invalidateQueries({ queryKey: documentsKey });
       signal.throwIfAborted();
     }

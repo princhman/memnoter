@@ -1,0 +1,13 @@
+{
+  "name": "memnoter-app",
+  "account_id": "2ebb0c0a3055bf941210dc29d1e53ca2",
+  "compatibility_date": "2026-12-13",
+  "assets": {
+    "directory": "./apps/shared-ui/dist-web"
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "app.memnoter.com", "custom_domain": true }
+  ]
+}

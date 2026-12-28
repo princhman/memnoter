@@ -22,6 +22,7 @@ import type { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dr
 import { ToolButton } from "@/components/ui/tool-button";
 import { addFilesLabel, receiveDocumentDrop, pickPdfs } from "@/components/add-pdf";
 import { call, isNativeHost, isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 
 const rowClass = "@container/file-row flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm";
 const rowFocus = "focus-visible:outline-hidden focus-visible:inset-ring-2 focus-visible:inset-ring-ring";
@@ -879,8 +880,8 @@ export function FileBrowser({
           {problem && <p role="alert" className="text-center text-sm text-destructive [overflow-wrap:anywhere]">{problem.message}</p>}
           {(loadingDocs || loadingFolders) && !problem && <p role="status" className="text-center text-sm text-muted-foreground">Loading files…</p>}
           {!loadingDocs && !loadingFolders && !problem && !docs.length && !visibleFolders(null, moduleId).length && (moduleId || !folders.length) && <div className="flex flex-col items-center gap-2 px-2 py-4 text-center text-sm text-muted-foreground">
-            <p>{canCreate && isTauri() ? "Drop files here" : "No files yet"}</p>
-            {canCreate && isTauri() && <Button variant="ghost" className="text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>}
+            <p>{canCreate && (isTauri() || hasWebShell()) ? "Drop files here" : "No files yet"}</p>
+            {canCreate && (isTauri() || hasWebShell()) && <Button variant="ghost" className="text-foreground" onClick={() => pickPdfs(moduleId)}><Upload />{addFilesLabel}</Button>}
           </div>}
           <div className="relative">
             {moduleId ? <div className="relative">

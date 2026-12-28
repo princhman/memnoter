@@ -331,8 +331,7 @@ fn import_module_with(
                 }
             }
         }
-        content::module_rows::insert(&tx, &id, &name, &bytes)?;
-        sync::record_module(&tx, &id, sync::VaultChange::Name(&name))?;
+        content::module_rows::insert_local(&tx, &id, &name, &bytes)?;
         let inline = images.iter().map(|image| (&image.id, &image.mime_type));
         let staged_files = staged.iter().flat_map(|stage| {
             stage

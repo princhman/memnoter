@@ -1,5 +1,6 @@
 import { FilePlus, PenLine, Shapes, Upload } from "lucide-react";
 import { isNativeHost, isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import type { DocumentRecord } from "@/lib/documents";
 import { DocumentIcon } from "@/lib/document-kinds";
 import { addFilesLabel, newDocument, newDocumentLabels, pickPdfs } from "./add-pdf";
@@ -18,7 +19,7 @@ export function FileCreateMenuItems({ item: Item, separator: Separator, moduleId
   item: typeof ContextMenuItem | typeof DropdownMenuItem;
   separator: typeof ContextMenuSeparator | typeof DropdownMenuSeparator;
 }) {
-  const canUpload = isTauri() || (isNativeHost() && !!moduleId);
+  const canUpload = isTauri() || hasWebShell() || (isNativeHost() && !!moduleId);
   return <>
     {documentKinds.filter(kind => kind !== "markdown" || !isNativeHost()).map(kind => <Item key={kind} onClick={() => newDocument(moduleId, kind, kind === "docx" ? onWordCreated : undefined)}>
       <DocumentIcon kind={kind} />{newDocumentLabels[kind]}

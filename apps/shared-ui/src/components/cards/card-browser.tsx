@@ -1,6 +1,7 @@
 import { reviewHomeState } from "@/lib/review-resume";
 import { requestCardExport } from "@/lib/card-export";
 import { isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { useRouter } from "@tanstack/react-router";
 import { CirclePause, CirclePlay, Pencil, Play, Tag, X } from "lucide-react";
 import {
@@ -406,7 +407,7 @@ export function CardBrowserView({ moduleId, scope, cardIds, showAll, actions: go
     keys: REVIEW_CARD_KEYS,
     onAction: runAction,
     onFlag,
-    onExport: isTauri() && selected.size ? () => requestCardExport({ moduleId, selected: [...selected], onClose: restoreGridFocus }) : undefined,
+    onExport: (isTauri() || hasWebShell()) && selected.size ? () => requestCardExport({ moduleId, selected: [...selected], onClose: restoreGridFocus }) : undefined,
     flag: single?.metadata.flag,
     canSuspend: !single || !single.metadata.suspended,
     canUnsuspend: !single || single.metadata.suspended,

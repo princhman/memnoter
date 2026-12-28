@@ -17,6 +17,7 @@ import { worksheetPdfRequest } from "@/lib/pdf-pane";
 import { documentName, parsePdfPane } from "@/lib/pdf-state";
 import { acceptsPanelShortcut, action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
 import { useSyncedImageUrl } from "@/lib/synced-image";
+import { FILE_DOWNLOAD_MESSAGE } from "@/lib/sync/file-requests";
 import { useDocuments } from "@/lib/use-documents";
 import { FileBreadcrumbList, NoteSectionBreadcrumbs, useNoteBreadcrumb } from "./file-breadcrumb-parts";
 import { ImagePreview } from "./image-preview";
@@ -109,6 +110,7 @@ function NativeBesidePicker({ onChoose, onClose }: { onChoose: (target: Target) 
 function BesideImage({ id, title }: { id: string; title: string }) {
   const image = useSyncedImageUrl("worksheet-reference-image", id);
   const [failed, setFailed] = useState(false);
+  if (image.waitingForDownload) return <p role="status" className="p-4 text-sm text-muted-foreground">{FILE_DOWNLOAD_MESSAGE}</p>;
   if (image.isPending || image.isFetching) return <p role="status" className="p-4 text-sm text-muted-foreground">Loading image…</p>;
   if (image.isError || failed) return <div role="alert" className="flex flex-wrap items-center gap-2 p-4 text-sm text-destructive">
     Image unavailable on this device.

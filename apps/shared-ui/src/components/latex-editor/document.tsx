@@ -13,6 +13,9 @@ import { projectSaver } from "@/lib/latex/save";
 import type { LatexProject } from "@/lib/latex/project";
 import type { PdfViewer } from "@/components/latex-pdf-viewer";
 import type { ComponentProps } from "react";
+import { isWebHost } from "@/lib/backend";
+import { requestSyncedFile } from "@/lib/sync/file-requests";
+import { DocumentDownloadStatus } from "../document-download-status";
 import LatexEditor from ".";
 type Loaded = { project: LatexProject; bytes: Uint8Array; revision: number };
 type Session = ReturnType<typeof openWordDocument>;
@@ -62,6 +65,7 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
   const model = useMemo(() => active ? viewModel(active, session) : undefined, [active, session]);
   const [owner, setOwner] = useState<typeof model>();
   useEffect(() => { void session.refresh(doc); }, [session, doc.id, doc.contentId, doc.available]);
+  useEffect(() => { if (isWebHost() && !doc.available) requestSyncedFile(doc.contentId); }, [doc.contentId, doc.available]);
   useEffect(() => {
     if (!snapshot.bytes || snapshot.downloading || loaded?.revision === snapshot.revision) return;
     setError(undefined);
@@ -95,7 +99,8 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
     document.addEventListener("visibilitychange", hide); window.addEventListener("pagehide", pagehide); window.addEventListener("beforeunload", unload);
     return () => { document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", pagehide); window.removeEventListener("beforeunload", unload); };
   }, [session, model]);
-  if (error || !model) {
+  const waiting = isWebHost() && !doc.available && !snapshot.bytes;
+  if (error || !model || waiting) {
     const problem = error ?? snapshot.error;
     return <div className="latex-editor flex h-full min-h-0 flex-col">
       <header className="latex-reader-header flex min-h-10 shrink-0 items-center gap-2 px-3">
@@ -103,7 +108,7 @@ export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentP
         <span className="flex-1" />
         {trailing}
       </header>
-      <p className="overflow-y-auto p-8 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]" role={problem ? "alert" : "status"}>{problem ?? "Opening project…"}</p>
+      {waiting && !problem ? <DocumentDownloadStatus size={doc.size} /> : <p className="overflow-y-auto p-8 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]" role={problem ? "alert" : "status"}>{problem ?? "Opening project…"}</p>}
     </div>;
   }
   return <>

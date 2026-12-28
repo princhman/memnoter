@@ -14,6 +14,8 @@ import { extractFromDoc, extractFromYDoc } from "@/lib/search-text";
 import { execEditor, editorState } from "@/editor-host/commands";
 import { TextBubbleMenu } from "@/components/text-bubble-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "@/lib/query-client";
 import "@/App.css";
 
 const document = new Y.Doc();
@@ -49,6 +51,6 @@ function TablesEditor() {
       },
     });
   } });
-  return <TooltipProvider><div style={{ width: 420, margin: 40 }}><EditorContent editor={editor} /><TextBubbleMenu editor={editor} /></div></TooltipProvider>;
+  return <QueryClientProvider client={queryClient}><TooltipProvider><div style={{ width: 420, margin: 40 }}><EditorContent editor={editor} /><TextBubbleMenu editor={editor} /></div></TooltipProvider></QueryClientProvider>;
 }
 createRoot(window.document.getElementById("root")!).render(<TablesEditor />);

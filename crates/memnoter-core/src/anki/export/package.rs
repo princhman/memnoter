@@ -8,7 +8,8 @@ use crate::{
     files::assets,
     CommandResult,
 };
-use chrono::{Local, Timelike};
+use crate::local_time::Local;
+use chrono::Timelike;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -141,7 +142,7 @@ impl Package {
             .map_err(db_err)?
             .collect::<Result<_, _>>()
             .map_err(db_err)?;
-        let file = NamedTempFile::new().map_err(db_err)?;
+        let file = NamedTempFile::new_in(crate::anki::temp_dir()).map_err(db_err)?;
         let db = Connection::open(file.path()).map_err(db_err)?;
         db.execute_batch(schema::TABLES).map_err(db_err)?;
         let local = Local::now();

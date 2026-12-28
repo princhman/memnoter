@@ -128,7 +128,7 @@ impl AnkiArchive {
             if entry.size() > MAX_COLLECTION_BYTES {
                 return Err("The Anki package contains a file that is too large to import".into());
             }
-            let mut output = tempfile::NamedTempFile::new().map_err(unzip_err)?;
+            let mut output = tempfile::NamedTempFile::new_in(super::temp_dir()).map_err(unzip_err)?;
             let reader: Box<dyn Read + '_> = if name.ends_with('b') {
                 Box::new(ruzstd::decoding::StreamingDecoder::new(entry).map_err(unzip_err)?)
             } else {

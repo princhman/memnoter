@@ -1,7 +1,9 @@
 import { fromBase64 } from "./base64";
 import { documentKinds, documentDownloadName, type DocumentKind } from "./document-kinds";
 import { invoke } from "@tauri-apps/api/core";
-import { call, isNativeHost, isTauri } from "./backend";
+import { call, isNativeHost, isTauri, isWebHost } from "./backend";
+import { hasWebShell } from "./web-shell";
+import { webCoreBinaryCall } from "./web-core/client";
 import { IS_MAC, IS_WINDOWS } from "./platform";
 
 export interface DocumentRecord {
@@ -27,8 +29,9 @@ function documentRecord(record: CoreDocumentRecord): DocumentRecord {
 
 export const addDocument = (args: { moduleId: string | null; path: string }) =>
   call<CoreDocumentRecord>("add_document", args).then(documentRecord);
-export const addDocumentBytes = (args: { moduleId: string | null; name: string; bytes: number[] }) =>
-  call<CoreDocumentRecord>("add_document_bytes", args).then(documentRecord);
+export const addDocumentBytes = ({ bytes, ...args }: { moduleId: string | null; name: string; bytes: Uint8Array }) =>
+  (isWebHost() ? webCoreBinaryCall<CoreDocumentRecord>({ command: "add_document_bytes", ...args }, [bytes])
+    : call<CoreDocumentRecord>("add_document_bytes", { ...args, bytes: Array.from(bytes) })).then(documentRecord);
 export const listDocuments = (args: { moduleId?: string } = {}) =>
   call<CoreDocumentRecord[]>("list_documents", args).then(records => records.map(documentRecord));
 export const renameDocument = (args: { id: string; name: string }) =>
@@ -74,6 +77,7 @@ export const resolveDocumentConflict = (args: { id: string; bytesBase64: string;
 
 export async function downloadDocument({ id }: { id: string }) {
   if (isTauri()) { await invoke("save_document_as", { id }); return; }
+  if (hasWebShell()) { await call("save_document_as", { id }); return; }
   const records = await listDocuments();
   const record = records.find(record => record.id === id);
   if (!record) throw new Error("Document not found");
@@ -111,5 +115,6 @@ export async function printDocument(layout?: PrintLayout) {
   else if (isNativeHost()) {
     await call<void>("print_editor", layout ?? {});
     window.dispatchEvent(new Event("afterprint"));
-  } else window.print();
+  } else if (hasWebShell()) await call("print_document");
+  else window.print();
 }

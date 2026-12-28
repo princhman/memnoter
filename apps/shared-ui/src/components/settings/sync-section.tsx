@@ -2,6 +2,7 @@ import { settingsCopy } from "./settings-copy";
 import { PASSPHRASE_MIN_LENGTH as MIN_PASSPHRASE } from "@/lib/sync/protocol";
 import { useState, type FormEvent } from "react";
 import { useSelector } from "@tanstack/react-store";
+import { isWebHost } from "@/lib/backend";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -27,6 +28,7 @@ import {
   enableSync,
   enableSyncedPdfMoves,
   retrySync,
+  syncDownloadLabel,
   syncStatusStore,
   type SyncUiStatus,
 } from "@/lib/sync/manager";
@@ -45,9 +47,10 @@ function describe(status: SyncUiStatus) {
   switch (status.state) {
     case "synced":
       return status.lastSyncedAt ? `Up to date as of ${formatTime(status.lastSyncedAt)}.` : "Up to date";
-    case "syncing":
     case "connecting":
-      return "Syncing…";
+      return isWebHost() ? "Connecting to sync…" : "Syncing…";
+    case "syncing":
+      return status.initialDownload ? "Connecting to sync…" : "Syncing…";
     case "offline":
       return "Offline. Changes are kept on this device and sync when you're back online.";
     case "error":
@@ -256,6 +259,7 @@ const SignIn = () => {
 
 const SyncSection = () => {
   const status = useSelector(syncStatusStore, (state) => state);
+  const downloading = syncDownloadLabel(status);
   const [signingOut, setSigningOut] = useState(false);
   const account = status.account;
   const [deleting, setDeleting] = useState<Deletion | null>(null);
@@ -283,7 +287,7 @@ const SyncSection = () => {
           {status.account && (
             <p role={status.state === "error" ? "alert" : "status"}
               className={status.state === "error" ? "wrap-anywhere whitespace-pre-line text-sm text-destructive" : "wrap-anywhere text-sm text-muted-foreground"}>
-              {describe(status)}
+              {downloading ?? describe(status)}
             </p>
           )}
         </div>

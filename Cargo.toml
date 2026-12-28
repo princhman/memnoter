@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/desktop", "crates/memnoter-core", "crates/memnoter-ffi", "crates/memnoter-latex"]
+members = ["apps/desktop", "crates/memnoter-core", "crates/memnoter-ffi", "crates/memnoter-latex", "crates/memnoter-wasm"]
 resolver = "2"
 
 # A debug build of the speech engine is too slow to transcribe with.

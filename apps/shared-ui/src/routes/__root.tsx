@@ -1,5 +1,6 @@
 import { Onboarding } from "@/components/onboarding";
 import { onboardingAvailable } from "@/lib/onboarding";
+import { hasWebShell } from "@/lib/web-shell";
 import { useModuleSectionNavigation, useModuleSectionScope } from "@/components/module-section-menu";
 import { createPortal } from "react-dom";
 import { MentionProvider } from "@/components/mentions";
@@ -304,7 +305,7 @@ const NormalRootLayout = () => {
           <SectionShortcuts />
           <AppSidebar />
           <CreateModule />
-          {isTauri() && <><ExportCards /><ModuleStudySettings /><StudyMore /></>}
+          {(isTauri() || hasWebShell()) && <><ExportCards /><ModuleStudySettings /><StudyMore /></>}
           <AddPdf />
 
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">

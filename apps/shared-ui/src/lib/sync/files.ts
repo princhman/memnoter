@@ -4,8 +4,10 @@
 // devices announced in the vault that this one lacks. Server deletions wait
 // for the core to confirm that their tombstones were acknowledged.
 
-import { call as invoke } from "@/lib/backend";
+import { call as invoke, isWebHost } from "@/lib/backend";
 import type { FileType } from "@/lib/content";
+import { readWebFile, webCoreBinaryCall } from "@/lib/web-core/client";
+import { appFilePath } from "@/lib/web-core/protocol";
 import { deleteObject, getObject, putObject, SyncApiError } from "./account";
 import { MAX_FILE_BYTES, SYNC_CONTRACT } from "./protocol";
 import { decryptBlob, encryptBlob, ENCRYPTED_BLOB_OVERHEAD } from "./crypto";
@@ -26,12 +28,13 @@ export type FileSyncOptions = {
   key: CryptoKey;
   onStored: (moduleId: string, file: FileType) => void;
   onUnauthorized: () => void;
+  onDownloading?: (downloading: boolean) => void;
   onUploadResult?: (error: string | null) => void;
   ownershipFence?: string;
   canTransfer?: () => boolean;
 };
 
-export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized, onUploadResult, ownershipFence, canTransfer = () => true }: FileSyncOptions) {
+export function createFileSync({ generation, signal, server, token, key, onStored, onUnauthorized, onDownloading, onUploadResult, ownershipFence, canTransfer = () => true }: FileSyncOptions) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
@@ -56,12 +59,13 @@ export function createFileSync({ generation, signal, server, token, key, onStore
   // don't repeatedly load or encrypt a file that cannot fit on the server.
   const oversized = new Set<string>();
   async function upload(fileId: string) {
-    const contents = await invoke<{ bytes: number[] }>("read_file", { moduleId: "", fileId });
-    if (contents.bytes.length + ENCRYPTED_BLOB_OVERHEAD > MAX_FILE_BYTES) {
+    const bytes = isWebHost() ? await readWebFile(appFilePath(await invoke<string>("resolve_card_image", { fileId })))
+      : new Uint8Array((await invoke<{ bytes: number[] }>("read_file", { moduleId: "", fileId })).bytes);
+    if (bytes.length + ENCRYPTED_BLOB_OVERHEAD > MAX_FILE_BYTES) {
       oversized.add(fileId);
       return;
     }
-    const blob = await encryptBlob(key, fileDoc(fileId), new Uint8Array(contents.bytes));
+    const blob = await encryptBlob(key, fileDoc(fileId), bytes);
     await putObject(server, token, "files", fileId, blob, controller.signal, ownershipFence);
     if (!running) return;
     await invoke("sync_upload_done", { fileId, generation });
@@ -77,13 +81,9 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     }
     const bytes = await decryptBlob(key, fileDoc(file.fileId), blob);
     if (!running) return;
-    const stored = await invoke<FileType>("sync_store_file", {
-      generation,
-      fileId: file.fileId,
-      moduleId: file.moduleId,
-      fileType: file.fileType,
-      bytes: Array.from(bytes),
-    });
+    const stored = isWebHost()
+      ? await webCoreBinaryCall<FileType>({ command: "sync_store_file", generation, ...file }, [bytes])
+      : await invoke<FileType>("sync_store_file", { generation, ...file, bytes: Array.from(bytes) });
     notYetAttempts.delete(file.fileId);
     wanted.delete(file.fileId);
     onStored(file.fileType === "application/pdf" ? "" : file.moduleId, stored);
@@ -155,6 +155,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     const pending = new Set(missing.map(file => file.fileId));
     for (const id of notYetAttempts.keys()) if (!pending.has(id)) notYetAttempts.delete(id);
     missing.sort((a, b) => Number(wanted.has(b.fileId)) - Number(wanted.has(a.fileId)));
+    if (running && missing.length) onDownloading?.(true);
     for (const file of missing) {
       if (!running) return uploadError;
       await attempt(file.fileId, () => download(file));
@@ -182,6 +183,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
       console.error("Image sync failed:", error);
       return uploadError ?? `Image sync failed: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
+      onDownloading?.(false);
       draining = null;
     }
   }
@@ -201,6 +203,10 @@ export function createFileSync({ generation, signal, server, token, key, onStore
     kick() {
       window.clearTimeout(kickTimer);
       kickTimer = window.setTimeout(() => void run(), KICK_DELAY_MS);
+    },
+    runNow() {
+      window.clearTimeout(kickTimer);
+      void run();
     },
     checkUploads() {
       if (!running) onUploadResult?.(stoppedError);

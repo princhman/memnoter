@@ -2,6 +2,7 @@ import { fromBase64 } from "./base64";
 import { isNoteFromNewerVersion } from "./editor-schema";
 import { queryClient } from "./query-client.ts";
 import { call as invoke, isTauri } from "./backend.ts";
+import { hasWebShell } from "./web-shell";
 import * as Y from "yjs";
 import { drawingReference } from "./drawing";
 
@@ -241,5 +242,5 @@ export function appendSavedUpdate(moduleId: string, update: ContentUpdate) {
 }
 
 export function desktopNoteSnapshot(doc: Y.Doc) {
-  return isTauri() ? Array.from(Y.encodeSnapshot(Y.snapshot(doc))) : undefined;
+  return isTauri() || hasWebShell() ? Array.from(Y.encodeSnapshot(Y.snapshot(doc))) : undefined;
 }

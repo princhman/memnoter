@@ -1,6 +1,7 @@
 import { homeModule } from "@/lib/home-activity";
 import { useModules } from "@/lib/modules";
 import { isTauri } from "@/lib/backend";
+import { hasWebShell } from "@/lib/web-shell";
 import { requestStudySettings, studySettingsLabel } from "./settings/module-study-settings";
 import { requestStudyMore, studyMoreLabel } from "@/lib/study-more";
 import { ChevronDown, Play, SlidersHorizontal } from "lucide-react";
@@ -56,10 +57,10 @@ export function ModuleScopeMenu({ page, selected: scope, onSelect }: {
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
-        {page === "review" && isTauri() && <DropdownMenuItem onClick={() => requestStudyMore(selected)}>
+        {page === "review" && (isTauri() || hasWebShell()) && <DropdownMenuItem onClick={() => requestStudyMore(selected)}>
           <Play />{studyMoreLabel}
         </DropdownMenuItem>}
-        {page === "review" && selected && isTauri() && <DropdownMenuItem onClick={() => requestStudySettings(selected)}>
+        {page === "review" && selected && (isTauri() || hasWebShell()) && <DropdownMenuItem onClick={() => requestStudySettings(selected)}>
           <SlidersHorizontal />{studySettingsLabel}
         </DropdownMenuItem>}
       </DropdownMenuContent>

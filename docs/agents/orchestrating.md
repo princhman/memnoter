@@ -44,6 +44,7 @@ After a requested merge, clean up merged work. For a requested release, follow t
    and submits it to App Review; a new version goes public once approved. Both
    show the notes to iOS users, so tell the user that when asking to tag. If
    only that job fails, rerun it alone. There is no Linear release.
+   Tagging also advances `web-release`, which deploys app.memnoter.com.
    memnoter.com follows the latest GitHub release by itself.
 2. Clean up on the Mac and minipc: remove merged
    worktrees (`scripts/prune-worktrees.sh --apply`) and unused memnoter sibling

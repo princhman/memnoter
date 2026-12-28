@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { call, isTauri, listen } from "./backend";
 import { refreshDerived } from "./note-index";
+import { exportWebCards, hasWebShell } from "./web-shell";
 import { flushAll } from "./write-lifecycle";
 
 const EXPORT_CARDS_EVENT = "memnoter:export-cards";
@@ -31,7 +32,7 @@ export type CardExportReport = {
 };
 
 export function requestCardExport(request: CardExportRequest = {}) {
-  if (isTauri()) window.dispatchEvent(new CustomEvent(EXPORT_CARDS_EVENT, { detail: request }));
+  if (isTauri() || hasWebShell()) window.dispatchEvent(new CustomEvent(EXPORT_CARDS_EVENT, { detail: request }));
 }
 
 export function onCardExportRequest(handler: (request: CardExportRequest) => void) {
@@ -54,6 +55,7 @@ export async function saveCardExport(
     }
   }
   if (signal.aborted) return null;
+  if (hasWebShell()) return exportWebCards(options, signal);
   const id = crypto.randomUUID();
   const unlisten = await listen<CardExportProgress>("card-export-progress", ({ payload }) => progress(payload));
   const cancel = () => {

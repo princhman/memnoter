@@ -246,7 +246,7 @@ function NativeHandwriting({ model, session, doc, owner, onUnavailable }: {
       if (result.asCopy) {
         // The document changed elsewhere since this Mac's draft: keep both.
         const bytes = await serialize(file, ink, model.pictures, model.live.viewport(), native);
-        await addDocumentBytes({ moduleId: doc.moduleId, name: `${documentDisplayName(doc.name)} (Mac copy).memink`, bytes: Array.from(bytes) });
+        await addDocumentBytes({ moduleId: doc.moduleId, name: `${documentDisplayName(doc.name)} (Mac copy).memink`, bytes });
       } else {
         model.live.ink = ink; model.live.native = native;
         session.change(model.save);

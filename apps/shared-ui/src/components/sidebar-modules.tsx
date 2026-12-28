@@ -11,14 +11,13 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { call } from '@/lib/backend';
 import { queryClient } from '@/lib/query-client';
 import { writeOperation } from '@/lib/write-lifecycle';
-import { moveSidebarItem, sidebarLayout, type SidebarItem } from '@/lib/sidebar-layout';
+import { moveSidebarItem, sidebarKey, sidebarLayout, type SidebarItem } from '@/lib/sidebar-layout';
 import type { Module } from '@/lib/types';
 import { CreateModuleButton } from './create-module';
 import { SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from './ui/sidebar';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu';
 import { NameDialog } from './name-dialog';
 
-export const sidebarKey = ['sidebar-items'] as const;
 
 function DropZone({ id, children, highlight = true }: { id: string; children: ReactNode; highlight?: boolean }) {
   const { setNodeRef, isOver } = useDroppable({ id });

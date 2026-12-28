@@ -1,3 +1,5 @@
+export const sidebarKey = ['sidebar-items'] as const;
+
 export type SidebarItem = {
   id: string;
   name: string | null;

@@ -7,6 +7,8 @@
     "test": "python3 ../../scripts/with-build-slot.py -- node tests/support/run-ci.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:web": "tsc && vite build --mode web",
+    "preview:web": "vite preview --mode web",
     "build:marketing-demo": "vite build --config vite.marketing-demo.config.ts",
     "preview": "vite preview",
     "test:ci": "python3 ../../scripts/with-build-slot.py -- node tests/support/run-ci.mjs",

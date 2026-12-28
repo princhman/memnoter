@@ -13,7 +13,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Duration, Local, NaiveDate, Timelike};
+use crate::local_time::Local;
+use chrono::{DateTime, Duration, NaiveDate, Timelike};
 use rusqlite::{params, Connection};
 
 use crate::{cards::review_availability, db_err, study, CommandResult, Db};

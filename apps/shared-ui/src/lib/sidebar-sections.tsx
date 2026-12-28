@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createStore, useSelector } from "@tanstack/react-store";
 import { useActiveEditor } from "./active-editor-context";
 import { isTauri } from "./backend";
+import { hasWebShell } from "./web-shell";
 import { noteContentQuery, sidebarSectionsKey } from "./content";
 import { sectionFocusKey } from "./section-focus";
 import { getFoldedIds, getFoldedRanges } from "./heading-fold";
@@ -66,7 +67,7 @@ export function openSidebarSection(moduleId: string, target: SidebarTarget, rout
 }
 
 export function useSidebarSections(moduleId: string, expanded: boolean) {
-  const depth = useSelector(appStore, state => isTauri() ? state.sidebarHeadingDepth : 1);
+  const depth = useSelector(appStore, state => isTauri() || hasWebShell() ? state.sidebarHeadingDepth : 1);
   const { activeEditor } = useActiveEditor();
   const editor = activeEditor?.moduleId === moduleId && activeEditor.isReady && !activeEditor.editor.isDestroyed ? activeEditor.editor : null;
   // useEditorState retains its last snapshot when its editor becomes null.
@@ -100,7 +101,7 @@ export function useSidebarSections(moduleId: string, expanded: boolean) {
     sections: sections ?? [],
     focusedKey,
     depth,
-    canReorder: isTauri() && !!editor?.isEditable && (sections?.filter(section => section.level === 1).length ?? 0) > 1,
+    canReorder: (isTauri() || hasWebShell()) && !!editor?.isEditable && (sections?.filter(section => section.level === 1).length ?? 0) > 1,
     loading: !editor && query.isPending,
     error: !editor && (query.isError || sections === null),
   };

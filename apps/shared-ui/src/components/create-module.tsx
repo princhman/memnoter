@@ -3,6 +3,8 @@ import { ImportAnkiDialog } from "./import-anki";
 import { stageImportedCards } from "./cards/card-browser-state";
 import { IMPORT_ANKI_EVENT, IMPORT_FOLDER_EVENT } from "@/lib/app-events";
 import { modulesCache, useModules } from "@/lib/modules";
+import { queryClient } from "@/lib/query-client";
+import { sidebarKey } from "@/lib/sidebar-layout";
 import { capabilities } from "@/lib/backend";
 import { ImportFolderDialog } from "./import-folder";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu";
@@ -16,6 +18,13 @@ import { NameDialog } from "./name-dialog";
 import { SidebarGroupAction } from "./ui/sidebar";
 import { useCommand, registerCommand } from "@/lib/commands";
 import { IconTooltip } from "./icon-tooltip";
+
+function refreshModules() {
+  return Promise.all([
+    modulesCache.invalidate(),
+    queryClient.invalidateQueries({ queryKey: sidebarKey }),
+  ]);
+}
 
 export function CreateModuleButton({ onNewFolder, folderPending }: { onNewFolder?: () => void; folderPending?: boolean }) {
   // With no modules the control stays in view, unless the page offers New module itself.
@@ -52,7 +61,7 @@ const CreateModule = () => {
   const mutation = useMutation({
     mutationFn: createModuleFromDialog,
     onSuccess: ({ id: moduleId, tour }) => {
-      modulesCache.invalidate();
+      void refreshModules();
       setName("");
       setOpen(false);
       if (!tour || canOpenTourModule(moduleId)) {
@@ -75,7 +84,7 @@ const CreateModule = () => {
       else if (modules[0]) void navigate({ to: "/$moduleId", params: { moduleId: modules[0].id } });
     }} />}
     {capabilities.folderImport && <ImportFolderDialog onImported={async moduleId => {
-      await modulesCache.invalidate();
+      await refreshModules();
       void navigate({ to: "/$moduleId", params: { moduleId } });
     }} />}
     <NameDialog subject="module" open={open} renaming={false} name={name} placeholder="Mathematics"
