@@ -2,6 +2,7 @@
 //! files recordings and transcribes them in the background.
 mod awake;
 mod capture;
+mod clip;
 #[cfg(not(target_os = "macos"))]
 mod codec;
 mod model;
@@ -36,6 +37,13 @@ struct Recording {
     thread: std::thread::JoinHandle<()>,
 }
 
+/// A clip being recorded for a note.
+struct Clip {
+    name: String,
+    meter: Arc<capture::Meter>,
+    thread: std::thread::JoinHandle<()>,
+}
+
 #[derive(Default)]
 struct Download {
     model: Option<&'static str>,
@@ -61,6 +69,9 @@ pub struct Recorder {
     core: Arc<Core>,
     settings: Mutex<Settings>,
     recording: Mutex<Option<Recording>>,
+    clip: Mutex<Option<Clip>>,
+    /// Held while the audio of a finished clip is read or moved.
+    clip_files: Mutex<()>,
     live: store::Live,
     download: Mutex<Download>,
     /// Saved recordings a window has yet to announce, including any filed at
@@ -98,12 +109,21 @@ struct Active {
 }
 
 #[derive(serde::Serialize)]
+struct ActiveClip {
+    name: String,
+    seconds: u64,
+    silent: bool,
+    unwritten: bool,
+}
+
+#[derive(serde::Serialize)]
 pub struct Status {
     enabled: bool,
     model: String,
     models: Vec<ModelStatus>,
     voices: ModelStatus,
     active: Option<Active>,
+    clip: Option<ActiveClip>,
     pending: Vec<String>,
     unsaved: Vec<store::Unsaved>,
 }
@@ -145,13 +165,19 @@ impl Recorder {
             silent: recording.meter.silent.load(Ordering::SeqCst),
             unwritten: recording.meter.unwritten.load(Ordering::SeqCst),
         });
+        let clip = self.clip.lock().unwrap().as_ref().map(|clip| ActiveClip {
+            name: clip.name.clone(),
+            seconds: clip.meter.samples.load(Ordering::SeqCst) / store::RATE as u64,
+            silent: clip.meter.silent.load(Ordering::SeqCst),
+            unwritten: clip.meter.unwritten.load(Ordering::SeqCst),
+        });
         let pending = std::fs::read_dir(self.root())
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
         let unsaved = store::unsaved(&self.root(), &self.failed.lock().unwrap());
-        Status { enabled: settings.enabled, model: settings.model, models, voices, active, pending, unsaved }
+        Status { enabled: settings.enabled, model: settings.model, models, voices, active, clip, pending, unsaved }
     }
 
     fn download(self: &Arc<Self>, app: &tauri::AppHandle, id: &str) -> Result<(), String> {
@@ -234,24 +260,16 @@ impl Recorder {
         if recording.is_some() {
             return Err("A lecture is already being recorded".into());
         }
+        if self.clip.lock().unwrap().is_some() {
+            return Err("A clip is already being recorded".into());
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let name = name.filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| chrono::Local::now().format("Lecture %-d %b, %H:%M").to_string());
         // Each module can have its own "Lecture 1".
         let name = memnoter_core::free_recording_name(self.core.data_dir(), &self.core.db, name, Some(module_id.clone()))?;
         let writer = store::Writer::create(&self.root(), self.live.clone(), id.clone(), Some(module_id.clone()), folder.filter(|folder| !folder.is_empty()), name, store::PART_SAMPLES)?;
-        let meter = Arc::new(capture::Meter::default());
-        let (started, result) = std::sync::mpsc::channel();
-        let thread = {
-            let meter = meter.clone();
-            std::thread::spawn(move || capture::run(writer, meter, started))
-        };
-        if let Err(error) = result.recv().unwrap_or_else(|_| Err("Recording could not start".into())) {
-            let _ = thread.join();
-            // Nothing was captured.
-            let _ = std::fs::remove_dir_all(self.root().join(&id));
-            return Err(error);
-        }
+        let (meter, thread) = capture(writer, &self.root().join(&id))?;
         *recording = Some(Recording { id, module_id, meter, thread });
         Ok(())
     }
@@ -262,6 +280,70 @@ impl Recorder {
             recording.meter.stop.store(true, Ordering::SeqCst);
             let _ = recording.thread.join();
         }
+    }
+
+    fn clips(&self) -> PathBuf {
+        self.core.data_dir().join("clips")
+    }
+
+    fn start_clip(&self, module_id: String) -> Result<(), String> {
+        let _files = self.clip_files.lock().unwrap();
+        let recording = self.recording.lock().unwrap();
+        let mut clip = self.clip.lock().unwrap();
+        if recording.is_some() {
+            return Err("A lecture is already being recorded".into());
+        }
+        if clip.is_some() {
+            return Err("A clip is already being recorded".into());
+        }
+        // One whose note never got it.
+        clip::keep(&self.clips(), &self.root())?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let name = chrono::Local::now().format("Recording %-d %b, %H:%M").to_string();
+        // Not the live lecture, so the worker leaves it alone.
+        let writer = store::Writer::create(&self.clips(), Default::default(), id.clone(), Some(module_id), None, name.clone(), store::PART_SAMPLES)?;
+        let (meter, thread) = capture(writer, &self.clips().join(&id))?;
+        *clip = Some(Clip { name, meter, thread });
+        Ok(())
+    }
+
+    /// Returns whether there was a clip to end.
+    fn end_clip(&self) -> bool {
+        let Some(clip) = self.clip.lock().unwrap().take() else { return false };
+        clip.meter.stop.store(true, Ordering::SeqCst);
+        let _ = clip.thread.join();
+        true
+    }
+
+    /// The clip for a note, kept on disk until `clip_done`. Empty if there is
+    /// none or it went to Files instead.
+    fn stop_clip(&self) -> Result<Vec<u8>, String> {
+        let _files = self.clip_files.lock().unwrap();
+        if self.end_clip() { clip::finish(&self.clips(), &self.root(), clip::LIMIT) } else { Ok(Vec::new()) }
+    }
+
+    fn clip_done(&self, keep: bool) -> Result<(), String> {
+        let _files = self.clip_files.lock().unwrap();
+        // Starting another has already dealt with the one before it.
+        if self.clip.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        if keep { clip::keep(&self.clips(), &self.root()) } else { clip::discard(&self.clips()) }
+    }
+
+    /// Before the app closes: a clip no note has yet goes to Files.
+    fn stop_all(&self) {
+        self.stop();
+        let _files = self.clip_files.lock().unwrap();
+        self.end_clip();
+        if let Err(error) = clip::keep(&self.clips(), &self.root()) {
+            eprintln!("Keeping a clip: {error}");
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn is_recording(&self) -> bool {
+        self.recording.lock().unwrap().is_some() || self.clip.lock().unwrap().is_some()
     }
 
     fn cut(&self, id: &str, ranges: &[[i64; 2]], cuts: &[[i64; 2]]) -> Result<(), String> {
@@ -372,18 +454,35 @@ impl Recorder {
     }
 }
 
+/// Starts writing the microphone into `dir`, which `writer` has made.
+fn capture(writer: store::Writer, dir: &std::path::Path) -> Result<(Arc<capture::Meter>, std::thread::JoinHandle<()>), String> {
+    let meter = Arc::new(capture::Meter::default());
+    let (started, result) = std::sync::mpsc::channel();
+    let thread = {
+        let meter = meter.clone();
+        std::thread::spawn(move || capture::run(writer, meter, started))
+    };
+    if let Err(error) = result.recv().unwrap_or_else(|_| Err("Recording could not start".into())) {
+        let _ = thread.join();
+        // Nothing was captured.
+        let _ = std::fs::remove_dir_all(dir);
+        return Err(error);
+    }
+    Ok((meter, thread))
+}
+
 /// How long a window has to say it is asking before another press gives up on
 /// the question.
 #[cfg(any(windows, target_os = "linux"))]
 const UNANSWERED: Duration = Duration::from_secs(3);
 
-/// Asks before a close that would quit the app in the middle of a lecture.
+/// Asks before a close that would quit the app in the middle of a recording.
 /// Returns whether the close waits for the answer.
 #[cfg(any(windows, target_os = "linux"))]
 pub fn on_close(window: &tauri::Window) -> bool {
     let app = window.app_handle();
     let Some(recorder) = app.try_state::<Arc<Recorder>>() else { return false };
-    if recorder.recording.lock().unwrap().is_none() || !crate::windows::closes_app(window) {
+    if !recorder.is_recording() || !crate::windows::closes_app(window) {
         return false;
     }
     let mut asked = recorder.close_asked.lock().unwrap();
@@ -394,29 +493,29 @@ pub fn on_close(window: &tauri::Window) -> bool {
             Err(error) => eprintln!("Unable to ask about closing: {error}"),
         }
     }
-    // No answer: the lecture is saved, and the close goes on as it would
+    // No answer: the recording is saved, and the close goes on as it would
     // without one, which still waits for the window to save its notes.
     *asked = None;
     drop(asked);
-    recorder.stop();
+    recorder.stop_all();
     let _ = app.emit("recording-changed", ());
     false
 }
 
 /// The window is about to show the question, so it is alive. Returns whether
-/// there is still a lecture to ask about.
+/// there is still a recording to ask about.
 #[cfg(any(windows, target_os = "linux"))]
 #[tauri::command]
 pub fn recording_close_asked(recorder: tauri::State<'_, Arc<Recorder>>) -> bool {
     *recorder.close_asked.lock().unwrap() = None;
-    recorder.recording.lock().unwrap().is_some()
+    recorder.is_recording()
 }
 
-/// Saves the lecture, then closes the window as it would have without one.
+/// Saves the recording, then closes the window as it would have without one.
 #[cfg(any(windows, target_os = "linux"))]
 #[tauri::command]
 pub async fn recording_stop_and_close(window: tauri::WebviewWindow, recorder: tauri::State<'_, Arc<Recorder>>) -> Result<(), String> {
-    recorder.stop();
+    recorder.stop_all();
     let _ = window.emit("recording-changed", ());
     window.close().map_err(|e| e.to_string())
 }
@@ -424,7 +523,7 @@ pub async fn recording_stop_and_close(window: tauri::WebviewWindow, recorder: ta
 /// Quitting closes the audio file cleanly; the next launch files it.
 pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(recorder) = app.try_state::<Arc<Recorder>>() {
-        recorder.stop();
+        recorder.stop_all();
         store::release_guards(recorder.core.data_dir());
         // Otherwise a download outlives the app and a retry writes the same file.
         recorder.cancel_download();
@@ -435,6 +534,8 @@ pub fn start(app: &tauri::AppHandle, core: Arc<Core>) {
     let recorder = Arc::new(Recorder {
         settings: Mutex::default(),
         recording: Mutex::default(),
+        clip: Mutex::default(),
+        clip_files: Mutex::default(),
         live: Default::default(),
         download: Mutex::default(),
         saved: Mutex::default(),
@@ -446,6 +547,10 @@ pub fn start(app: &tauri::AppHandle, core: Arc<Core>) {
     });
     if let Some(settings) = std::fs::read(recorder.settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         *recorder.settings.lock().unwrap() = settings;
+    }
+    // Left by a crash before its note had it.
+    if let Err(error) = clip::keep(&recorder.clips(), &recorder.root()) {
+        eprintln!("Recovering a clip: {error}");
     }
     app.manage(recorder.clone());
     let app = app.clone();
@@ -510,14 +615,30 @@ pub fn recording_delete_model(recorder: tauri::State<'_, Arc<Recorder>>, model: 
     Ok(recorder.status())
 }
 
+/// One at a time: a long lecture takes hundreds of megabytes.
+#[cfg(not(target_os = "macos"))]
+static DECODING: Mutex<()> = Mutex::new(());
+
+/// An .m4a clip in a note, decoded for a webview without an AAC decoder.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub async fn clip_wav(recorder: tauri::State<'_, Arc<Recorder>>, file_id: String) -> Result<tauri::ipc::Response, String> {
+    let core = recorder.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = memnoter_core::resolve_card_image(core.data_dir(), &core.db, file_id)?;
+        let _one = DECODING.lock().unwrap_or_else(|held| held.into_inner());
+        codec::decode_wav(path.as_ref()).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// A recording decoded for a webview without an AAC decoder.
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
 pub async fn recording_wav(recorder: tauri::State<'_, Arc<Recorder>>, document_id: String) -> Result<tauri::ipc::Response, String> {
     let core = recorder.core.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // One at a time: a long lecture takes hundreds of megabytes.
-        static DECODING: Mutex<()> = Mutex::new(());
         let _one = DECODING.lock().unwrap_or_else(|held| held.into_inner());
         store::wav(&core, &document_id).map(tauri::ipc::Response::new)
     })
@@ -543,6 +664,29 @@ pub fn recording_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Rec
     recorder.start(module_id, name, folder)?;
     let _ = app.emit("recording-changed", ());
     Ok(())
+}
+
+#[tauri::command]
+pub async fn clip_start(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>, module_id: String) -> Result<(), String> {
+    let recorder = recorder.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || recorder.start_clip(module_id)).await.map_err(|e| e.to_string())??;
+    let _ = app.emit("recording-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clip_stop(app: tauri::AppHandle, recorder: tauri::State<'_, Arc<Recorder>>) -> Result<tauri::ipc::Response, String> {
+    let recorder = recorder.inner().clone();
+    let clip = tauri::async_runtime::spawn_blocking(move || recorder.stop_clip()).await.map_err(|e| e.to_string())?;
+    let _ = app.emit("recording-changed", ());
+    clip.map(tauri::ipc::Response::new)
+}
+
+/// Whether a note now has the clip, or it should be kept in Files.
+#[tauri::command]
+pub async fn clip_done(recorder: tauri::State<'_, Arc<Recorder>>, keep: bool) -> Result<(), String> {
+    let recorder = recorder.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || recorder.clip_done(keep)).await.map_err(|e| e.to_string())?
 }
 
 /// Hands each saved recording to one window: the one in use, if any is.

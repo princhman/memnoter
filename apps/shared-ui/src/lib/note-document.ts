@@ -135,8 +135,8 @@ export function useNoteDocument(moduleId: string) {
     position: number,
     transfer?: ImageTransfer,
     audioOnly = false,
-  ) {
-    if (currentEditor.isDestroyed || !currentEditor.isEditable) return;
+  ): Promise<boolean> {
+    if (currentEditor.isDestroyed || !currentEditor.isEditable) return false;
     files = files.filter(file => {
       if (!audioOnly && !isAudioFile(file)) return true;
       if (!audioMime(file.name, file.type)) toast.error(`“${file.name}” uses an unsupported audio format.`);
@@ -144,11 +144,11 @@ export function useNoteDocument(moduleId: string) {
       else return true;
       return false;
     });
-    if (!files.length) return;
+    if (!files.length) return false;
     const hasAudio = files.some(isAudioFile);
     const { state } = currentEditor;
     const binding: unknown = ySyncPluginKey.getState(state)?.binding;
-    if (!(binding instanceof ProsemirrorBinding) || binding.doc !== yDoc) return;
+    if (!(binding instanceof ProsemirrorBinding) || binding.doc !== yDoc) return false;
     const section = getFocusedSectionRange(state);
     const $heading = section ? state.doc.resolve(section.from) : null;
     // The binding keeps the same Yjs heading item when peer edits move it.
@@ -229,9 +229,10 @@ export function useNoteDocument(moduleId: string) {
         destination = absolutePositionToRelativePosition(nextPosition, binding.type, binding.mapping);
       },
     })
-      .catch(error => {
+      .then(() => true, error => {
         if (hasAudio) toast.error(error instanceof Error ? error.message : "Could not insert audio.");
         else console.error("Failed to insert image:", error);
+        return false;
       });
   }
 

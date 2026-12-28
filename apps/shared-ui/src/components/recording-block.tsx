@@ -6,19 +6,14 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { TranscriptLines } from "@/components/recording-transcript";
 import { canFilter, keptPosition, showEverything, skippedRanges, type Transcript, type TranscriptView } from "@/lib/lecture-transcript";
-import { call, fileUrl, isNativeHost, isTauri } from "@/lib/backend";
-import { IS_IOS, IS_MAC } from "@/lib/platform";
+import { call, fileUrl, isNativeHost } from "@/lib/backend";
+import { needsDecoding } from "@/lib/audio-playback";
 import { documentDisplayName } from "@/lib/document-kinds";
 import { queryClient } from "@/lib/query-client";
 import { useDocuments } from "@/lib/use-documents";
 import { canRecordLectures, clock, lectureCommand, useLectureStatus, useRecordingProgress } from "@/lib/lecture";
 import type { DocumentRecord } from "@/lib/documents";
 import { cn } from "@/lib/utils";
-
-/** A desktop webview may lack an AAC decoder, as Linux often does, so the app
- * decodes the audio for it. */
-const needsDecoding = () => !IS_MAC && !IS_IOS && isTauri()
-  && !document.createElement("audio").canPlayType('audio/mp4; codecs="mp4a.40.2"');
 
 async function readRecording(documentId: string, contentId: string) {
   if (needsDecoding()) return new Blob([await call<ArrayBuffer>("recording_wav", { documentId })], { type: "audio/wav" });

@@ -164,8 +164,8 @@ pub mod documents;
 pub mod pdf_annotations;
 pub use documents::*;
 mod files;
-pub(crate) use files::{cleanup_files, resolve_card_image, save_file};
-pub use files::{read_file, FileContents};
+pub(crate) use files::{cleanup_files, save_file};
+pub use files::{read_file, resolve_card_image, FileContents};
 
 mod search;
 pub(crate) use search::{index_note, search_notes, unindexed_modules};
