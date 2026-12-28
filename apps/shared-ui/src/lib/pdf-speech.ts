@@ -4,22 +4,38 @@ import type { PdfTextQuotePart } from "./pending-pdf-quote";
 export type Passage = { page: number; start: number; end: number; text: string };
 
 // Pocket TTS can merge single-letter variables or pronounce the TeX delimiters.
-// Use explicit English letter names only for lists, leaving ordinary prose alone.
+// Use English letter names so the model gets words instead of math glyphs.
 const letterNames = [
   "ay", "bee", "see", "dee", "ee", "eff", "gee", "aitch", "eye", "jay",
   "kay", "ell", "em", "en", "oh", "pee", "cue", "ar", "ess", "tee",
   "you", "vee", "double you", "ex", "why", "zed",
 ];
 
-function speakVariableLists(text: string) {
-  // A typeset PDF usually has no dollar signs, while a source listing keeps them.
+function letterName(letter: string) {
+  return letterNames[letter.toLowerCase().charCodeAt(0) - 97];
+}
+
+function speakVariables(text: string) {
+  // PDF math fonts encode 𝑥 and x as different characters. Fold only math
+  // alphabets, never the whole passage (NFKC would turn x² into x2).
+  const plain = text.replace(/[\u{1D400}-\u{1D6A3}ℎ]/gu, char => char.normalize("NFKC"));
   const lists = /\$\s*([a-zA-Z](?:\s*,\s*[a-zA-Z])+)(\s*,)?\s*\$|(?<![\p{L}\p{N}_])([a-zA-Z](?:\s*,\s*[a-zA-Z](?![\p{L}\p{N}_]))+)(,\s*$)?/gu;
-  return text.replace(lists, (match, tex, comma, plain, _trailing, offset) => {
-    const letters: string[] = (tex ?? plain).split(/\s*,\s*/);
-    const names = letters.map(letter => letterNames[letter.toLowerCase().charCodeAt(0) - 97]);
-    const following = text.slice(offset + match.length);
-    return names.join(", ") + (comma && /^\s*[\p{L}\p{N}]/u.test(following) ? "," : "");
+  const spoken = plain.replace(lists, (match, tex, comma, list, _trailing, offset) => {
+    const letters: string[] = (tex ?? list).split(/\s*,\s*/);
+    const following = plain.slice(offset + match.length);
+    return letters.map(letterName).join(", ") + (comma && /^\s*[\p{L}\p{N}]/u.test(following) ? "," : "");
   });
+  const math = /[\u{1D400}-\u{1D6A3}ℎ⇝]|:=/u.test(text);
+  const expanded = spoken === plain ? spoken : spoken.replace(/,\s*(?:…|\.{3})(?=\s|\.|$)/gu, ", and so on");
+  if (!math) return expanded;
+  // Avoid a run of repeated "open parenthesis" for nested terms.
+  const grouped = /\([^)]*\(/.test(plain) ? expanded : expanded.replace(
+    /\(\s*([a-zA-Z](?:\s+[a-zA-Z])+)\s*\)/g, " open parenthesis, $1, close parenthesis ");
+  return grouped
+    .replace(/(?<![\p{L}\p{N}_])[b-hj-zB-HJ-Z](?![\p{L}\p{N}_])/gu, letterName)
+    .replace(/⇝/g, " reduces to ")
+    .replace(/:=/g, " is defined as ")
+    .replace(/ +([.,])/g, "$1").replace(/ +/g, " ").trim();
 }
 
 // Keep offsets in the original PDF.js text, including BRs. Only normalize the
@@ -35,7 +51,7 @@ export function splitPassages(page: number, text: string, base = 0): Passage[] {
       if (!/[\p{L}\p{N}]/u.test(part)) continue;
       const start = index + match.index + match[0].indexOf(part);
       const spoken = text.slice(start, start + part.length).replace(/(\p{L})-\s*\n(\p{Ll})/gu, "$1$2").replace(/\s+/g, " ");
-      passages.push({ page, start: base + start, end: base + start + part.length, text: speakVariableLists(spoken) });
+      passages.push({ page, start: base + start, end: base + start + part.length, text: speakVariables(spoken) });
     }
   }
   return passages;
