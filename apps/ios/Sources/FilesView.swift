@@ -253,12 +253,14 @@ struct FilesView: View {
 
     /// One level of a section: its folders, then its files, as on desktop.
     private func rows(_ tree: FileBrowserTree, parent: String?, scope: String) -> AnyView {
-        AnyView(Group {
+        let files = tree.documents(in: parent, scope: scope)
+        let siblings = parent == nil || !dragsFiles ? Set<String>() : Set(files.map(\.id))
+        return AnyView(Group {
             ForEach(tree.folders(in: parent, scope: scope)) { folder in
                 folderRow(tree, folder, scope: scope)
             }
-            ForEach(tree.documents(in: parent, scope: scope)) { document in
-                documentRow(document)
+            ForEach(files) { document in
+                documentRow(document, siblings: siblings)
             }
         })
     }
@@ -306,7 +308,7 @@ struct FilesView: View {
         }
     }
 
-    private func documentRow(_ document: LibraryDocument) -> some View {
+    private func documentRow(_ document: LibraryDocument, siblings: Set<String>) -> some View {
         Button { open(document) } label: {
             HStack(spacing: 10) {
                 if document.kind == "handwriting" {
@@ -344,15 +346,15 @@ struct FilesView: View {
             Button("Delete") { deleting = document }.tint(.red)
             Button("Rename") { beginRename(document) }.tint(.gray)
         }
-        .modifier(dragSource(.document(document)))
+        .modifier(dragSource(.document(document), siblings: siblings))
         .modifier(dropArea(document.id) { y, height in .beside(document: document.id, after: y > height / 2) })
     }
 
     // MARK: Dragging
 
     private var dragsFiles: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-    private func dragSource(_ source: FileMoveSource) -> FileDragSource {
-        FileDragSource(enabled: dragsFiles, source: source, areas: dropAreas)
+    private func dragSource(_ source: FileMoveSource, siblings: Set<String> = []) -> FileDragSource {
+        FileDragSource(enabled: dragsFiles, source: source, siblings: siblings, areas: dropAreas)
     }
     private func dropArea(_ id: String, _ resolve: @escaping (CGFloat, CGFloat) -> FileDropTarget) -> FileDropArea {
         FileDropArea(id: id, enabled: dragsFiles, areas: dropAreas, hovered: dropTarget?.area == id ? dropTarget?.target : nil) { y, height in
@@ -597,13 +599,14 @@ private struct FileDragSource: ViewModifier {
     static let type = UTType(exportedAs: "com.memnoter.file-row")
     let enabled: Bool
     let source: FileMoveSource
+    let siblings: Set<String>
     let areas: FileDropAreas
 
     func body(content: Content) -> some View {
         if enabled {
             content.id(source.id).onDrag {
                 let provider = NSItemProvider()
-                let token = areas.register(source)
+                let token = areas.register(source, siblings: siblings)
                 provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { done in
                     done(token, nil)
                     return nil
@@ -631,7 +634,10 @@ private struct FileDropHover: Equatable {
     private(set) var token: Data?
     private(set) var source: FileMoveSource?
 
-    func register(_ source: FileMoveSource) -> Data {
+    private var siblings: Set<String> = []
+
+    func register(_ source: FileMoveSource, siblings: Set<String>) -> Data {
+        self.siblings = siblings
         let token = Data(UUID().uuidString.utf8)
         self.token = token
         self.source = source
@@ -655,7 +661,14 @@ private struct FileDropHover: Equatable {
     func hover(at location: CGPoint) -> FileDropHover? {
         let y = location.y + list.minY
         func distance(_ frame: CGRect) -> CGFloat { max(frame.minY - y, y - frame.maxY, 0) }
-        guard let (id, area) = areas.min(by: { distance($0.value.frame) < distance($1.value.frame) }),
+        // Both sides of a separator should reorder within the folder.
+        // Otherwise the folder header rejects a drop just above its first
+        // file, or the next row takes the last file out of the folder.
+        func priority(_ entry: (key: String, value: Area)) -> CGFloat {
+            let gap = distance(entry.value.frame)
+            return siblings.contains(entry.key) ? gap - Self.rowPadding * 2 : gap
+        }
+        guard let (id, area) = areas.min(by: { priority($0) < priority($1) }),
               distance(area.frame) <= Self.rowPadding * 2 else { return nil }
         let frame = area.frame.insetBy(dx: 0, dy: -Self.rowPadding)
         return area.resolve(y - frame.minY, frame.height).map { FileDropHover(area: id, target: $0) }
