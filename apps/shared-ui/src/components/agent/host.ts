@@ -1,4 +1,5 @@
 // What the agent can see of, and show in, this window.
+import { highlight, revealPassage } from "@/lib/agent/citation";
 import { useEffect, useRef } from "react";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import { execEditor } from "@/editor-host/commands";
@@ -117,23 +118,35 @@ export function useAgentHost() {
         if (context.documentId) context.pdfPage = readPdfView(context.documentId).page;
         return context;
       },
-      async open({ moduleId, documentId, page, questionId, headingRef, questions, todos, find }) {
+      async open({ moduleId, documentId, page, questionId, headingRef, questions, todos, find, passage }) {
         // Beside a full-page file, show it there, unless that would cover a
         // chat that is still replying.
         const match = router.state.matches[router.state.matches.length - 1];
         const main = HAS_FILE_SIDE && match.routeId === "/files/$documentId" && !(chatShowing() && chat.state.status !== "idle")
           ? (match.params as { documentId: string }).documentId : undefined;
-        if (main && documentId && documentId !== main) {
+        if (main && documentId && documentId !== main && !passage) {
           updateFileSide(main, { open: true, view: "files", fileId: documentId });
           if (page) requestPdfPage(documentId, page);
           return;
         }
-        if (documentId) return void await router.navigate({ to: "/files/$documentId", params: { documentId }, search: page ? { page } : {} });
+        if (documentId) {
+          await router.navigate({ to: "/files/$documentId", params: { documentId }, search: page ? { page } : {} });
+          if (page) requestPdfPage(documentId, page);
+          if (passage) await revealPassage(passage, documentId);
+          return;
+        }
         if (todos) return void await router.navigate({ to: "/todo" });
         if (!moduleId) throw new Error("Say what to open.");
         if (questionId || questions) return void await router.navigate({ to: "/questions", search: { module: moduleId, question: questionId } });
-        if (main) updateFileSide(main, { open: true, view: "note", noteModuleId: moduleId });
+        if (main && !passage) updateFileSide(main, { open: true, view: "note", noteModuleId: moduleId });
         else await router.navigate({ to: "/$moduleId", params: { moduleId } });
+        if (passage) return revealPassage(passage, undefined, async () => {
+          const note = live.current;
+          if (note?.moduleId !== moduleId || !note.isReady || note.editor.isDestroyed) return false;
+          const block = await readNote(host, moduleId, (doc, fragment) => listBlocks(doc, fragment).find(item => item.ref === passage.ref));
+          const dom = block && note.editor.view.nodeDOM(block.pos);
+          return dom instanceof Element && highlight(dom, passage.text);
+        });
         if (!headingRef && !find) return;
         for (let attempt = 0; attempt < 40; attempt++) {
           const note = live.current;
