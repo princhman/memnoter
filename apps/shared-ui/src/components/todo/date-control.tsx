@@ -15,11 +15,6 @@ const kinds = {
   deadline: { label: "Deadline", popup: "Deadline", none: "No deadline", icon: Flag },
 };
 
-// With deadlines on, every deadline ends and every date starts on one line, in the rows
-// and in the add row, so the space between them never varies. The list measures how
-// wide its dates are; see `--todo-date-width` there.
-export const dateColumn = "@lg:min-w-[var(--todo-date-width,1.5rem)] @lg:justify-start";
-
 // The one date control: a quiet icon until a value is shown.
 export function DateControl({ kind = "date", value, children, today, open, onOpenChange, onChange, finalFocus, className, tabIndex }: {
   kind?: keyof typeof kinds;

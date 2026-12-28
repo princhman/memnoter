@@ -722,15 +722,16 @@ test("deadlines wait for their setting, bring a todo into Today and never move i
   const added = await until(() => saved("Register for exam"));
   assert.deepEqual([added.due_on, added.deadline_on], [undefined, dateKey(1)]);
 
-  // Deadlines end on one line, right beside the dates, whether or not a date follows.
+  // What each row shows ends at the right edge, with no gap between a deadline and its date.
   await composer().pressSequentially("Next");
-  const edges = await page.locator("[data-todo-composer], [data-todo-row]").evaluateAll(rows => rows.map(row => {
-    const [deadline, date] = ["Deadline", "Date"].map(label => row.querySelector(`button[aria-label^="${label}"]`).getBoundingClientRect());
-    return [Math.round(deadline.right), Math.round(date.left - deadline.right)];
+  const ends = await page.locator("[data-todo-composer], [data-todo-row]").evaluateAll(rows => rows.map(row => {
+    const shown = [...row.querySelectorAll('button[aria-label^="Deadline"], button[aria-label^="Date"]')]
+      .filter(button => getComputedStyle(button).opacity === "1").map(button => button.getBoundingClientRect()).sort((a, b) => a.x - b.x);
+    return { end: Math.round(shown.at(-1).right), gap: shown[1] ? Math.round(shown[1].left - shown[0].right) : 0 };
   }));
-  assert.equal(edges.length, 3);
-  assert.equal(new Set(edges.map(String)).size, 1, `deadline ends and gaps at ${edges.join(" | ")}`);
-  assert.ok(edges[0][1] <= 4, `a gap of ${edges[0][1]}px between deadline and date`);
+  assert.equal(ends.length, 3);
+  assert.equal(new Set(ends.map(({ end }) => end)).size, 1, `rows end at ${JSON.stringify(ends)}`);
+  assert.ok(ends.every(({ gap }) => gap <= 4), `gaps of ${JSON.stringify(ends)}`);
   await composer().fill("");
 
   // The menu opens the same picker, and undo puts the deadline back.

@@ -5,7 +5,7 @@ import { isComposingKey } from "@/lib/shortcuts";
 import { appStore } from "@/lib/store";
 import { parseTrailingDate } from "@/lib/todo-date";
 import { cn } from "@/lib/utils";
-import { dateColumn, DateControl } from "./date-control";
+import { DateControl } from "./date-control";
 import { dueLong, dueShort } from "./due-label";
 import { HighlightField } from "./highlight-field";
 import { ModuleControl } from "./module-control";
@@ -101,7 +101,7 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
         )}
         {/* Wide enough for any date this year, so the module beside it stays put. With
             deadlines on, the deadline stays right beside the date instead. */}
-        <div className={cn("flex", deadlines ? !large && cn("-ml-1.5", dateColumn) : cn("justify-end", large ? "min-w-22" : "min-w-26"))}>
+        <div className={cn("flex", deadlines ? !large && "-ml-1.5" : cn("justify-end", large ? "min-w-22" : "min-w-26"))}>
           <DateControl value={view.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} onChange={setPicked} finalFocus={input}
             className={cn(view.typed && "text-control-accent")}>
             {view.dueOn ? <><Calendar className="size-3.5" />{dueLong(view.dueOn, today)}</> : undefined}

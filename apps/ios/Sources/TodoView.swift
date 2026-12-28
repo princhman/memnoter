@@ -152,7 +152,6 @@ struct TodoView: View {
         let sections = TodoGroup.sections(store.items, moduleId: moduleId,
                                           today: TodoDate().key(store.today), settling: store.settling, editing: editing?.placement,
                                           deadlines: deadlines)
-        let dateColumn = deadlines ? dateColumn(for: sections) : 0
         let listInset: CGFloat = 16 + max(0, (availableWidth - 720) / 2)
         List {
             TodoListComposer(client: client, store: store, modules: modules,
@@ -191,7 +190,7 @@ struct TodoView: View {
                         .listRowSeparator(.hidden)
                     }
                     if group != .done || doneExpanded {
-                        ForEach(items) { item in row(item, group: group, inset: listInset, dateColumn: dateColumn) }
+                        ForEach(items) { item in row(item, group: group, inset: listInset) }
                     }
                 } header: {
                     if group != .done {
@@ -267,21 +266,22 @@ struct TodoView: View {
         return group == .today && !plannedLater
     }
 
-    // On a wide screen every deadline ends and every date starts on one line, so the
-    // space between them never varies. The dates take the width of the widest one.
-    private func dateColumn(for sections: [(TodoGroup, [TodoItem])]) -> CGFloat {
-        let dates = Set(sections.flatMap { group, items in
-            group == .done && !doneExpanded ? [] : items.compactMap { hidesDate($0, group: group) ? nil : $0.dueOn }
-        })
-        let font = UIFont.monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .regular)
-        let widths = dates.map { (TodoDate().label($0, now: store.today) as NSString).size(withAttributes: [.font: font]).width }
-        return max(titleLine, (widths.max() ?? 0).rounded(.up) + 1)
+    // What a date takes up, so a deadline can sit right beside it. Its touch area is wider
+    // and runs on into the margin.
+    private func dateWidth(_ date: String?) -> CGFloat {
+        let font = UIFont.preferredFont(forTextStyle: .footnote)
+        guard let date else {
+            return UIImage(systemName: "calendar", withConfiguration: UIImage.SymbolConfiguration(font: font))?.size.width.rounded(.up) ?? 18
+        }
+        let digits = UIFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular)
+        return (TodoDate().label(date, now: store.today) as NSString).size(withAttributes: [.font: digits]).width.rounded(.up)
     }
 
-    private func row(_ item: TodoItem, group: TodoGroup, inset: CGFloat, dateColumn: CGFloat) -> some View {
+    private func row(_ item: TodoItem, group: TodoGroup, inset: CGFloat) -> some View {
         let checked = store.isChecked(item)
         let inlineSource = availableWidth >= 600 && !typeSize.isAccessibilitySize
-        let columns = deadlines && inlineSource
+        let deadlineBeside = deadlines && inlineSource && item.deadlineOn != nil
+        let hidesDate = hidesDate(item, group: group)
         let deadlineBelow = deadlines && !inlineSource && item.deadlineOn != nil
         let belowTitle = deadlineBelow || !inlineSource && (item.source != nil || (moduleId == nil && modules.contains { $0.id == item.moduleId }))
         return HStack(alignment: .top, spacing: 6) {
@@ -320,13 +320,13 @@ struct TodoView: View {
                     }
                 }
             }
-            if columns { deadlineMenu(item, checked: checked, inline: true).padding(.horizontal, 6) }
+            if deadlineBeside { deadlineMenu(item, checked: checked, inline: true).padding(.horizontal, 6) }
             TodoDateMenu(value: item.dueOn, now: store.today, overdue: group == .overdue && !checked,
-                         hideLabel: hidesDate(item, group: group), height: firstLineHeight,
-                         alignment: columns ? .leading : .trailing,
+                         hideLabel: hidesDate, height: firstLineHeight,
+                         alignment: deadlineBeside ? .leading : .trailing,
                          deadline: deadlines ? dateActions(item, .deadline) : nil,
                          actions: dateActions(item, .date))
-                .frame(width: columns ? dateColumn : nil, alignment: columns ? .leading : .trailing)
+                .frame(width: deadlineBeside ? dateWidth(hidesDate ? nil : item.dueOn) : nil, alignment: .leading)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 0, leading: inset - 8, bottom: 0, trailing: inset))

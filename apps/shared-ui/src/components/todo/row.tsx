@@ -13,7 +13,7 @@ import type { Module } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { todoActions } from "./actions";
 import { CheckCircle } from "./check-circle";
-import { dateColumn, DateControl } from "./date-control";
+import { DateControl } from "./date-control";
 import { dueShort } from "./due-label";
 import { HighlightField } from "./highlight-field";
 
@@ -186,10 +186,11 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, deadlines, 
               </div>
             )}
             <div className={cn("col-start-2 row-start-1 -my-0.5 flex justify-end", meta && "@lg:col-start-3",
-              deadlines && "@lg:flex-row @lg:gap-1",
-              // Without room for columns, the deadline goes under the date, or in its place when none is shown.
+              deadlines && "@lg:gap-1",
+              // What is shown ends at the right edge: the date with the deadline beside it, or under
+              // it in a narrow list, or the deadline alone, with the hidden date button before it.
               deadlines && todo.deadlineOn && (todo.dueOn && !hideDate
-                ? "row-span-2 flex-col-reverse items-end justify-end @lg:row-span-1 @lg:items-start" : "flex-row-reverse justify-start @lg:justify-end"))}>
+                ? "row-span-2 flex-col-reverse items-end justify-end @lg:row-span-1 @lg:flex-row @lg:items-start" : "flex-row-reverse justify-start"))}>
               {deadlines && (
                 <DateControl kind="deadline" value={todo.deadlineOn} today={today} open={deadlineOpen} onOpenChange={setDeadlineOpen} tabIndex={-1} finalFocus={row}
                   onChange={deadlineOn => todoActions.update(todo.id, { deadlineOn: deadlineOn ?? undefined })}
@@ -198,12 +199,12 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, deadlines, 
                   {todo.deadlineOn ? <><Flag className="size-3.5" />{dueShort(todo.deadlineOn, today)}</> : undefined}
                 </DateControl>
               )}
-              <div className={cn("flex justify-end", deadlines && dateColumn)}><DateControl value={todo.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} tabIndex={-1} finalFocus={row}
+              <DateControl value={todo.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} tabIndex={-1} finalFocus={row}
                 onChange={dueOn => todoActions.update(todo.id, { dueOn: dueOn ?? undefined })}
                 className={cn("tabular-nums", overdue && !checked && "text-destructive hover:text-destructive aria-expanded:text-destructive",
                   (hideDate || !todo.dueOn) && quietClass)}>
                 {todo.dueOn && !hideDate ? dueShort(todo.dueOn, today) : undefined}
-              </DateControl></div>
+              </DateControl>
             </div>
           </div>
         </div>
