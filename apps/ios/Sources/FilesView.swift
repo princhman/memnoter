@@ -21,7 +21,7 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
         case "pdf": "doc.fill"
         case "markdown": "number"
         case "docx": "doc.richtext.fill"
-        case "pptx": "rectangle.on.easel.fill"
+        case "pptx": "play.rectangle.fill"
         case "latex": "function"
         case "handwriting": "signature"
         case "recording": "waveform"
