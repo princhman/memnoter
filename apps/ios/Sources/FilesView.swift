@@ -610,24 +610,9 @@ private struct FileDragSource: ViewModifier {
                 }
                 return provider
             } preview: {
-                Group {
-                    switch source {
-                    case .document(let document):
-                        Label {
-                            Text(document.displayName)
-                        } icon: {
-                            Image(systemName: document.symbol)
-                        }
-                    case .folder(let folder, _):
-                        Label(folder.name, systemImage: "folder")
-                    }
-                }
-                .lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                // iPadOS fades drag previews. Invert the row colours so the
-                // lifted name stays legible over the destination text.
-                .foregroundStyle(Color(uiColor: .systemBackground))
-                .background(Color.primary, in: RoundedRectangle(cornerRadius: 12))
+                // UIKit anchors the snapshot to the lift point within the full
+                // row. The drop layer draws the name at the live touch instead.
+                Color.clear.frame(width: 1, height: 1)
             }
         } else { content }
     }
@@ -744,12 +729,23 @@ private struct FileDropLayer: UIViewRepresentable {
 
     final class LayerView: UIView, UIDropInteractionDelegate {
         var layerState: FileDropLayer?
+        private let preview = UILabel()
+        private var proposed: FileDropHover?
         private var y: CGFloat = 0
         private var scrolling: CADisplayLink?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
             addInteraction(UIDropInteraction(delegate: self))
+            preview.isHidden = true
+            preview.font = .preferredFont(forTextStyle: .body)
+            preview.textAlignment = .center
+            preview.lineBreakMode = .byTruncatingMiddle
+            preview.textColor = .systemBackground
+            preview.backgroundColor = .label
+            preview.layer.cornerRadius = 12
+            preview.clipsToBounds = true
+            addSubview(preview)
         }
         required init?(coder: NSCoder) { nil }
 
@@ -768,17 +764,32 @@ private struct FileDropLayer: UIViewRepresentable {
                 finish()
                 return UIDropProposal(operation: .cancel)
             }
-            y = session.location(in: self).y
+            let touch = session.location(in: self)
+            y = touch.y
+            if preview.isHidden {
+                switch layerState?.areas.source {
+                case .document(let file): preview.text = file.displayName
+                case .folder(let folder, _): preview.text = folder.name
+                case nil: return UIDropProposal(operation: .cancel)
+                }
+                preview.sizeToFit()
+                preview.bounds.size.width = min(preview.bounds.width + 32, bounds.width * 0.8)
+                preview.bounds.size.height += 20
+                preview.isHidden = false
+            }
+            let half = preview.bounds.width / 2
+            preview.center = CGPoint(x: min(max(touch.x, half), bounds.width - half),
+                                     y: max(preview.bounds.height / 2, y - preview.bounds.height / 2 - 8))
             updateScrolling()
             return UIDropProposal(operation: updateHover() == nil ? .cancel : .move)
         }
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) { finish() }
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) { finish() }
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-            y = session.location(in: self).y
+            // Adjacent rows can describe the same gap with different anchors.
+            // Commit the last proposal instead of hit-testing again on release.
             guard let layerState, layerState.areas.matches(session),
-                  let shown = layerState.hover,
-                  shown == layerState.areas.hover(at: CGPoint(x: 0, y: y)) else { return finish() }
+                  let shown = proposed else { return finish() }
             finish()
             session.items[0].itemProvider.loadDataRepresentation(forTypeIdentifier: FileDragSource.type.identifier) { [weak self] data, _ in
                 Task { @MainActor in
@@ -791,10 +802,13 @@ private struct FileDropLayer: UIViewRepresentable {
         @discardableResult private func updateHover() -> FileDropHover? {
             guard let layerState else { return nil }
             let next = layerState.areas.hover(at: CGPoint(x: 0, y: y))
+            proposed = next
             if layerState.hover != next { layerState.hover = next }
             return next
         }
         private func finish() {
+            preview.isHidden = true
+            proposed = nil
             scrolling?.invalidate()
             scrolling = nil
             if layerState?.hover != nil { layerState?.hover = nil }
