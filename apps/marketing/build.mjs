@@ -22,6 +22,9 @@ await mkdir(new URL('assets/', output), { recursive: true });
 for (const name of ['index.html', 'support.html', 'privacy.html', 'compare.html', 'memnoter-vs-anki.html', 'styles.css', 'demo.js', 'changelog-navigation.js', 'robots.txt', 'sitemap.xml']) {
   await cp(new URL(name, root), new URL(name, output));
 }
+for (const name of ['modak.woff2', 'modak-LICENSE.txt', 'octicons-LICENSE.txt', 'caveat.woff2', 'caveat-LICENSE.txt']) {
+  await cp(new URL(`vendor/${name}`, root), new URL(`assets/${name}`, output));
+}
 await cp(new URL('editor/', root), new URL('editor/', output), { recursive: true });
 await mkdir(new URL('screenshots/', output), { recursive: true });
 for (const name of await readdir(new URL('screenshots/', root))) {

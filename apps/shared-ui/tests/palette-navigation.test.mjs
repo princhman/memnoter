@@ -73,6 +73,8 @@ test("palette drills into a closed module and opens a heading with its caret", a
       return selection?.isCollapsed && selection.anchorNode?.parentElement?.closest("h3")?.textContent.endsWith("Integers");
     });
     assert.deepEqual(await page.locator(".heading-number").allTextContents(), ["1\u00a0", "1.1\u00a0", "1.1.1\u00a0", "1.2\u00a0", "2\u00a0"]);
+    // Opening a module leaves its sidebar sections folded; the chevron shows them.
+    await page.getByRole("button", { name: "Expand sections of Algebra", exact: true }).click();
     const sections = page.getByRole("list", { name: "Sections of Algebra", exact: true });
     await sections.getByRole("button", { name: "1 Foundations", exact: true }).waitFor();
     assert.equal(await sections.getByRole("button", { name: "2 Geometry", exact: true }).count(), 1);

@@ -27,6 +27,7 @@ jobs:
       web-shards: ${{ steps.diff.outputs.web-shards }}
       sync: ${{ steps.diff.outputs.sync }}
       released-tag: ${{ steps.release.outputs.tag }}
+      playwright: ${{ steps.playwright.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,6 +49,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 scripts/ci/select-checks.py classify "$EVENT" "$BASE"
+      # The browser image must match the locked package exactly.
+      - id: playwright
+        run: |
+          version=$(sed -n 's/^  playwright@\([0-9.]*\):$/\1/p' pnpm-lock.yaml | sort -u)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   frontend:
     needs: changes
@@ -92,62 +99,72 @@ jobs:
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    # Keep browser dependencies on a stable base instead of latest's OS upgrades.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # Browsers and their system packages come preinstalled; installing them took
+    # over a minute in every shard.
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.changes.outputs.playwright }}-noble
+      options: --init --ipc=host
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.changes.outputs.web-shards || '[1]') }}
+    defaults:
+      run:
+        shell: bash
     env:
       CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+      # The image carries another Node major.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-      # Anki dialog coverage uses the real Rust command harness.
+      # No pip cache: it needs lsb_release, which the image lacks.
+      - uses: actions/setup-python@v5
+        if: matrix.shard != 'benchmark'
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install -r scripts/proof-requirements.txt
+        if: matrix.shard != 'benchmark'
+      - name: Normalize Ubuntu cloud mirrors
+        if: matrix.shard != 'benchmark'
+        # Runner cloud mirrors can stall dependency installation before tests start.
+        run: python3 scripts/ci/normalize-ubuntu-mirrors.py
+      # Anki dialog coverage uses the real Rust command harness, which links C.
+      # DejaVu is the runner's default sans-serif; other metrics move the caret.
+      - name: Install a C toolchain and the default font
+        if: matrix.shard != 'benchmark'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc libc6-dev fonts-dejavu-core
+          fc-match sans-serif
+      # Docker also names ::1 localhost, so a server and its client can pick
+      # different addresses. The runner itself has only 127.0.0.1.
+      - name: Resolve localhost to IPv4 only
+        run: |
+          hosts=$(sed '/^::1/s/[[:space:]]localhost\b//' /etc/hosts)
+          echo "$hosts" > /etc/hosts
+          cat /etc/hosts
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.shard != 'benchmark'
       - uses: swatinem/rust-cache@v2
         if: matrix.shard != 'benchmark'
         with:
-          shared-key: web-ubuntu24
+          shared-key: web-playwright-noble
       - name: Fetch the locked Tauri drag listener for browser tests
         if: matrix.shard != 'benchmark'
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - run: pnpm install --frozen-lockfile
-      - name: Skip command-suggestion index maintenance
-        if: matrix.shard != 'benchmark'
-        run: sudo rm -f /etc/apt/apt.conf.d/50command-not-found
-      - name: Normalize Ubuntu cloud mirrors
-        if: matrix.shard != 'benchmark'
-        # Runner cloud mirrors can stall dependency installation before tests start.
-        run: sudo python3 scripts/ci/normalize-ubuntu-mirrors.py
-      - run: pnpm --filter memnoter-shared-ui exec playwright install --with-deps webkit chromium
-        if: matrix.shard != 'benchmark'
-      - uses: actions/setup-python@v5
-        if: matrix.shard != 'benchmark'
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: scripts/proof-requirements.txt
-      - run: python3 -m pip install -r scripts/proof-requirements.txt
-        if: matrix.shard != 'benchmark'
       - run: pnpm --filter memnoter-shared-ui test:ci --skip-benchmark --test-shard=${{ matrix.shard }}/16
         if: matrix.shard != 'benchmark'
-      - name: Run the benchmark with preinstalled browsers
+      - name: Run the benchmark
         if: matrix.shard == 'benchmark'
         working-directory: apps/shared-ui
-        run: |
-          playwright_version=$(node -p "require('playwright/package.json').version")
-          docker run --rm --init --ipc=host --env CI \
-            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
-            --workdir "$GITHUB_WORKSPACE/apps/shared-ui" \
-            "mcr.microsoft.com/playwright:v$playwright_version-noble" \
-            node tests/support/run-ci.mjs --skip-benchmark tests/copy-large-note.bench.mjs
+        run: node tests/support/run-ci.mjs --skip-benchmark tests/copy-large-note.bench.mjs
 
   # Preserve the existing required check name across the job split.
   check:

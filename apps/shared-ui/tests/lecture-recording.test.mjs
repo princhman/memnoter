@@ -186,8 +186,10 @@ test("a lecture is followed live, saved beside its note and reports its transcri
   await pane.getByRole("switch", { name: "Lecturer only" }).click();
   await pane.getByText("Why is that?").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Hide this voice" }).click();
+  await pane.getByText("Why is that?").waitFor({ state: "detached" });
   assert.deepEqual(await words(), ["Prices fall.", "Maybe.", "Costs matter.", "Because of entry."]);
   await pane.getByRole("button", { name: "Show everything" }).click();
+  await pane.getByText("Why is that?").waitFor();
   assert.equal((await words()).length, 6);
 
   // A line inside a chat offers the whole stretch, folded away or not.

@@ -15,9 +15,9 @@ function loadEditor() {
 }
 
 const phases = new Map([
-  ["writing", "Try it. Finish this note."],
-  ["review", "Try recalling your answer."],
-  ["graded", "Your next review."],
+  ["writing", "Finish the note."],
+  ["review", "Recall the answer."],
+  ["graded", "See what’s next."],
 ]);
 
 window.addEventListener("message", (event) => {
@@ -27,6 +27,7 @@ window.addEventListener("message", (event) => {
   const show = () => {
     fallback.hidden = true;
     frame.dataset.ready = "";
+    desk.dataset.demo = event.data.phase;
     title.textContent = copy;
   };
   // Don't take the no-JavaScript disclosure away while someone is using it.
@@ -100,3 +101,49 @@ function syncHeaderDownload() {
 window.addEventListener("scroll", syncHeaderDownload, { passive: true });
 window.addEventListener("resize", syncHeaderDownload);
 syncHeaderDownload();
+
+const controls = document.querySelector(".deck-controls");
+if (controls) {
+  const deck = document.querySelector(".cards");
+  const cards = deck.querySelectorAll("article");
+  const [previous, next] = controls.querySelectorAll("button");
+  let index = 0;
+
+  function showCard(offset) {
+    deck.dataset.direction = offset < 0 ? "previous" : "next";
+    cards[index].querySelector("details").open = false;
+    index = (index + offset + cards.length) % cards.length;
+    cards.forEach((card, i) => { card.hidden = i !== index; });
+    controls.querySelector("span").textContent = `${index + 1} of ${cards.length}`;
+  }
+
+  previous.addEventListener("click", () => showCard(-1));
+  next.addEventListener("click", () => showCard(1));
+  showCard(0);
+  controls.hidden = false;
+}
+
+const flip = document.querySelector(".flip");
+if (flip) {
+  flip.disabled = false;
+  flip.addEventListener("click", () => {
+    const showAnswer = flip.getAttribute("aria-pressed") !== "true";
+    flip.setAttribute("aria-pressed", String(showAnswer));
+    flip.setAttribute("aria-label", showAnswer
+      ? "Saturn. Flip back to the question."
+      : "Name this planet with wide rings around its middle. Flip to reveal the answer.");
+  });
+
+  const stack = flip.closest(".stack");
+  const tilt = window.matchMedia("(hover: hover) and (prefers-reduced-motion: no-preference)");
+  stack.addEventListener("pointermove", (event) => {
+    if (!tilt.matches) return;
+    const bounds = stack.getBoundingClientRect();
+    stack.style.setProperty("--yaw", (event.clientX - bounds.left) / bounds.width * 24 - 12 + "deg");
+    stack.style.setProperty("--pitch", 10 - (event.clientY - bounds.top) / bounds.height * 20 + "deg");
+  });
+  stack.addEventListener("pointerleave", () => {
+    stack.style.removeProperty("--yaw");
+    stack.style.removeProperty("--pitch");
+  });
+}
