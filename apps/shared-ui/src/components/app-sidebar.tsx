@@ -260,7 +260,7 @@ const AppSidebar = () => {
   const { isPending, error, data } = useModules();
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
-  const todoCount = useTodoCount();
+  const todoCount = useTodoCount(useSelector(appStore, state => state.todoDeadlines));
   const { activeEditor } = useActiveEditor();
   const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
   const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
