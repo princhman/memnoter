@@ -1159,10 +1159,11 @@ body {
     gap: 0.5rem;
 }
 
-/* Scroll only the formula so both conversion actions remain reachable. */
+/* Long formulas wrap, so both conversion actions remain reachable. */
 .tiptap .inline-math-preview > span > :first-child {
     min-width: 0;
-    overflow-x: auto;
+    overflow-x: clip;
+    white-space: normal;
     pointer-events: auto;
 }
 
