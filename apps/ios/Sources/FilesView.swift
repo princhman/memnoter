@@ -613,12 +613,19 @@ private struct FileDragSource: ViewModifier {
                 Group {
                     switch source {
                     case .document(let document):
-                        Label(document.displayName, systemImage: document.symbol)
+                        Label {
+                            Text(document.displayName)
+                        } icon: {
+                            Image(systemName: document.symbol).foregroundStyle(document.fileColor)
+                        }
                     case .folder(let folder, _):
                         Label(folder.name, systemImage: "folder")
                     }
                 }
-                .lineLimit(1).truncationMode(.middle).padding()
+                .lineLimit(1).truncationMode(.middle)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                // The drag snapshot otherwise shows the target name and insertion line through the label.
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             }
         } else { content }
     }
