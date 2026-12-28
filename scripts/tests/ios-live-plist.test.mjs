@@ -16,9 +16,15 @@ test('live permissions and URL appear only in opted-in Debug products, including
     assert.equal(live.NSAppTransportSecurity.NSAllowsArbitraryLoadsInWebContent, true);
     assert.ok(live.NSLocalNetworkUsageDescription);
     // Every build may record audio in the background and declares its encryption.
-    const plain = { UIBackgroundModes: ['audio'], ITSAppUsesNonExemptEncryption: false };
-    assert.deepEqual(build('Release', 'http://192.168.1.10:1420'), plain);
+    const assertPlain = (plist) => {
+      assert.deepEqual(plist.UIBackgroundModes, ['audio']);
+      assert.equal(plist.ITSAppUsesNonExemptEncryption, false);
+      // Memnoter is in the share sheet for files it can import.
+      assert.ok(plist.CFBundleDocumentTypes[0].LSItemContentTypes.includes('com.adobe.pdf'));
+      for (const key of ['MemnoterEditorDevURL', 'NSAppTransportSecurity', 'NSLocalNetworkUsageDescription']) assert.ok(!(key in plist));
+    };
+    assertPlain(build('Release', 'http://192.168.1.10:1420'));
     build('Debug', 'http://192.168.1.10:1420');
-    assert.deepEqual(build('Debug', ''), plain);
+    assertPlain(build('Debug', ''));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

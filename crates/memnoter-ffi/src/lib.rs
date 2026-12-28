@@ -59,6 +59,27 @@ impl MemnoterCore {
     pub fn dispatch(&self, command: String, args_json: String) -> Result<String, MemnoterError> {
         memnoter_core::dispatch(&self.core, &command, &args_json).map_err(Into::into)
     }
+    /// Raw bytes for sync transfers. A 100 MB file as JSON numbers takes gigabytes on a device.
+    pub fn read_sync_file(&self, file_id: String) -> Result<Vec<u8>, MemnoterError> {
+        memnoter_core::read_file(self.core.data_dir(), &self.core.db, String::new(), file_id)
+            .map(|file| file.bytes)
+            .map_err(|error| memnoter_core::CoreError::from(error).into())
+    }
+    /// `sync_store_file` with raw bytes. Returns the same JSON reply.
+    pub fn store_sync_file(
+        &self,
+        file_id: String,
+        module_id: String,
+        file_type: String,
+        bytes: Vec<u8>,
+        generation: String,
+    ) -> Result<String, MemnoterError> {
+        let stored = memnoter_core::sync::sync_store_file(
+            self.core.data_dir(), &self.core.db, file_id, module_id, file_type, bytes, generation,
+        )
+        .map_err(memnoter_core::CoreError::from)?;
+        serde_json::to_string(&stored).map_err(|error| error.to_string().into())
+    }
     /// Files a lecture recorded by the host. Repeating it for the same id is safe.
     pub fn add_recording(
         &self,

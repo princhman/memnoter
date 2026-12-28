@@ -9,7 +9,7 @@ export function rememberProjectArchive(bytes: ArrayBuffer, files: ReadonlyMap<st
   if (bytes.byteLength <= 1024 * 1024) packedProjects.set(bytes, { files, main });
 }
 export const markerName = "memnoter-latex.json";
-const limit = 50 * 1024 * 1024 - 29;
+const limit = 100_000_000 - 29;
 export function validPath(path: string) {
   return !!path && !/[\\:\x00-\x1f]/.test(path) && !path.startsWith("/") && path.split("/").every(part => !!part && part !== "." && part !== "..");
 }
@@ -21,7 +21,7 @@ export function validateProject(project: LatexProject, maximum = limit) {
     if (!validPath(path) || path.toLowerCase() === markerName || names.has(path.toLowerCase())) throw new Error(`Invalid or duplicate project path: ${path}`);
     names.add(path.toLowerCase()); total += typeof value === "string" ? new TextEncoder().encode(value).byteLength : value.byteLength;
   }
-  if (total > maximum) throw new Error("LaTeX project exceeds 50 MB");
+  if (total > maximum) throw new Error("LaTeX project exceeds 100 MB");
   if (!project.mainFile.toLowerCase().endsWith(".tex") || !project.files.has(project.mainFile)) throw new Error("Choose an existing .tex main file");
 }
 type OriginalProject = { bytes: ArrayBuffer | Uint8Array; files: ReadonlyMap<string, string | Uint8Array>; main: string };
@@ -48,13 +48,13 @@ export async function packProject(project: LatexProject, options: { original?: O
   const files = new Map(project.files); files.set(markerName, JSON.stringify({ version: 1, main: project.mainFile }));
   for (const name of [...files.keys()].sort()) archive.file(name, files.get(name) ?? "", { date: new Date("1980-01-01T00:00:00Z"), createFolders: false, compression: "STORE" });
   const bytes = await archive.generateAsync({ type: "arraybuffer", compression: "STORE", platform: "DOS" });
-  if (!options.draft && bytes.byteLength > limit) throw new Error("LaTeX project exceeds 50 MB");
+  if (!options.draft && bytes.byteLength > limit) throw new Error("LaTeX project exceeds 100 MB");
   return bytes;
 }
 export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing = false, options: { draft?: boolean } = {}): Promise<LatexProject> {
   // Internal drafts are STORED ZIPs. Their existing byte length bounds unpacking.
   const maximum = options.draft ? Math.max(limit, bytes.byteLength) : limit;
-  if (bytes.byteLength > maximum) throw new Error("LaTeX project exceeds 50 MB");
+  if (bytes.byteLength > maximum) throw new Error("LaTeX project exceeds 100 MB");
   if (!importing) {
     const buffer = bytes instanceof Uint8Array ? bytes.buffer : bytes;
     const wholeBuffer = !(bytes instanceof Uint8Array) || bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength;
@@ -72,7 +72,7 @@ export async function unpackProject(bytes: ArrayBuffer | Uint8Array, importing =
     names.add(name.toLowerCase());
     if (importing && junk(name)) continue;
     const data = await boundedEntry(entry, maximum - total); total += data.byteLength;
-    if (total > maximum) throw new Error("Unpacked LaTeX project exceeds 50 MB");
+    if (total > maximum) throw new Error("Unpacked LaTeX project exceeds 100 MB");
     files.set(name, data);
   }
   const marker = files.get(markerName); files.delete(markerName);
@@ -92,7 +92,7 @@ export function chooseMain(files: ReadonlyMap<string, string | Uint8Array>) {
   return (roots.length ? roots : tex).sort((a, b) => Number(b === "main.tex") - Number(a === "main.tex") || a.split("/").length - b.split("/").length || a.localeCompare(b, undefined, { numeric: true }))[0];
 }
 export async function importProject(files: File[]) {
-  if (files.reduce((total, file) => total + file.size, 0) > limit) throw new Error("LaTeX project exceeds 50 MB");
+  if (files.reduce((total, file) => total + file.size, 0) > limit) throw new Error("LaTeX project exceeds 100 MB");
   if (files.length === 1 && /\.zip$/i.test(files[0].name)) return unpackProject(await files[0].arrayBuffer(), true);
   const entries = new Map<string, string | Uint8Array>();
   for (const file of files) {
@@ -132,7 +132,7 @@ function validateZipDirectory(source: ArrayBuffer | Uint8Array, maximum: number)
   for (let i = 0; i < count; i++) {
     if (offset + 46 > end || data.getUint32(offset, true) !== 0x02014b50) throw new Error("Invalid project directory");
     total += data.getUint32(offset + 24, true);
-    if (total > maximum) throw new Error("Unpacked LaTeX project exceeds 50 MB");
+    if (total > maximum) throw new Error("Unpacked LaTeX project exceeds 100 MB");
     const length = data.getUint16(offset + 28, true);
     const name = new TextDecoder("utf-8", {fatal:true}).decode(bytes.subarray(offset + 46, offset + 46 + length)).replace(/\/$/, "");
     if (!validPath(name) || names.has(name.toLowerCase())) throw new Error("Invalid or duplicate project path");
@@ -145,7 +145,7 @@ function boundedEntry(entry: JSZip.JSZipObject, maximum: number): Promise<Uint8A
   return new Promise((resolve, reject) => {
     const chunks: Uint8Array[] = []; let size = 0;
     const stream = entry.internalStream("uint8array");
-    stream.on("data", chunk => { size += chunk.byteLength; if (size > maximum) { stream.pause(); reject(new Error("Unpacked LaTeX project exceeds 50 MB")); } else chunks.push(chunk); });
+    stream.on("data", chunk => { size += chunk.byteLength; if (size > maximum) { stream.pause(); reject(new Error("Unpacked LaTeX project exceeds 100 MB")); } else chunks.push(chunk); });
     stream.on("error", reject);
     stream.on("end", () => { const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } resolve(bytes); });
     stream.resume();

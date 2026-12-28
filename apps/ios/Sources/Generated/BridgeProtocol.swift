@@ -14,6 +14,7 @@ enum NativeEventName: String, Codable {
     case ready = "ready"
     case imagePreview = "imagePreview"
     case slideshow = "slideshow"
+    case presentationState = "presentationState"
     case editDrawing = "editDrawing"
     case pickPdfs = "pickPdfs"
     case captureTodo = "captureTodo"
@@ -306,7 +307,7 @@ enum BridgeProtocol {
     static let reviewEntry = "review-native.html"
     static let pdfChunkCommand = "read_pdf_chunk"
     static let pdfChunkBytes = 1048576
-    static let maxPdfBytes = 52428800
+    static let maxPdfBytes = 100000000
     static let highlightColors = ["yellow", "green", "blue", "pink", "purple"]
     static let homeShortcuts: [(keys: String, action: String)] = [
         ("/", "Insert a block"),

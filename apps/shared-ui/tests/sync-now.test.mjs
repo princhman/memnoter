@@ -260,7 +260,7 @@ test('an oversized encrypted file stays local without repeated reads or a false 
   };
   await retrySync();
   await until(() => status().state === 'error');
-  assert.match(status().error, /only on this device.*50 MiB/);
+  assert.match(status().error, /only on this device.*100 MB/);
   await syncNow();
   await until(() => status().state === 'error');
   assert.equal(reads, 1);

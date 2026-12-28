@@ -207,6 +207,8 @@ export interface NativeEvents {
   ready: { protocolVersion: number };
   imagePreview: { open: boolean };
   slideshow: { open: boolean };
+  /** Drives the native presentation controls on iPad; null once the presentation closes. */
+  presentationState: { ready: boolean; editable: boolean; percent: number; fit: boolean; hasHidden: boolean; sections: { name: string; slide: number; current: boolean; empty: boolean }[] } | null;
   editDrawing: { moduleId: string; imageId: string; sourceId: string | null };
   pickPdfs: { moduleId: string };
   captureTodo: NativeTodoCapture;

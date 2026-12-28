@@ -66,6 +66,8 @@ struct RootView: View {
     @State private var prototypeDrawingAvailable = false
     @State private var showingPdfImporter = false
     @State private var pdfImportModuleId: String?
+    /// Copies iOS made of files shared to Memnoter, waiting for the user to pick a module.
+    @State private var sharedFiles: [URL] = []
     @State private var importWarning: String?
     @State private var filesModuleFilter: String?
     @State private var librarySession: WebSession?
@@ -131,9 +133,11 @@ struct RootView: View {
         // A previewed PDF reserves room for its tools once they show, so the
         // breadcrumb keeps its width while the file is switching.
         if (libraryPdf && librarySession?.pdfReader != nil) || session?.pdfReader != nil {
-            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 132) + lectureInNoteTools
+            trailing = min(pdfToolsContentWidth > 0 ? pdfToolsContentWidth : tabletPdfToolsWidth, tabletPdfToolsWidth) + (primaryFileContent ? 24 : 132) + lectureInNoteTools + fullScreenButtonWidth
         } else if selected == "questions" {
             trailing = 180
+        } else if selected == "files", previewFile != nil {
+            trailing = 156 + presentationToolsWidth
         } else {
             trailing = module == nil ? 48 : 250
         }
@@ -143,9 +147,12 @@ struct RootView: View {
     private var lectureInNoteTools: CGFloat {
         store.lecture != nil && showsLectureControl && lectureJoinsNoteTools ? 52 : 0
     }
+    private var presentationToolsWidth: CGFloat { librarySession?.presentation == nil ? 0 : TabletPresentationTools.width }
+    /// A Files PDF has its full-screen button in a pill beside the X.
+    private var fullScreenButtonWidth: CGFloat { libraryPdf && !previewExpanded ? 52 : 0 }
     private var tabletPdfToolsWidth: CGFloat {
         // Leave room for the breadcrumb, sidebar and the pane toggle in the navigation bar.
-        return max(88, detailWidth - (primaryFileContent ? 320 : 410) - lectureInNoteTools - (tabletShowsSidebarButton && tabletBackAction != nil ? 48 : 0))
+        return max(88, detailWidth - (primaryFileContent ? 320 : 410) - lectureInNoteTools - fullScreenButtonWidth - (tabletShowsSidebarButton && tabletBackAction != nil ? 48 : 0))
     }
     private var currentSection: String {
         if selected == "questions" { return primaryFileContent ? "files" : "questions" }
@@ -320,7 +327,14 @@ struct RootView: View {
                 guard let session, session.ready else { throw URLError(.cannotConnectToHost) }
                 _ = try await session.callEditor(.adaptExistingImages)
             }, flushEditor: { try await librarySession?.flushForBackup(); try await session?.flushForBackup() }, restored: { discardLibraryPreview(); session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
-        .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: DocumentImport.contentTypes, allowsMultipleSelection: true, onCompletion: importPdfs)
+        .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: DocumentImport.contentTypes, allowsMultipleSelection: true) { importPdfs($0) }
+        .onOpenURL { url in if url.isFileURL { sharedFiles.append(url) } }
+        .sheet(isPresented: Binding(get: { store.client != nil && !sharedFiles.isEmpty },
+                                    set: { if !$0 { discardSharedFiles(sharedFiles); sharedFiles = [] } })) {
+            SharedFilesSheet(names: sharedFiles.map(\.lastPathComponent), modules: store.modules,
+                             ready: !busy && (session?.ready == true || !sharedFiles.contains(where: DocumentImport.needsEditor)),
+                             choose: importSharedFiles)
+        }
         .alert("Some presentation content could not be converted", isPresented: Binding(get: { importWarning != nil }, set: { if !$0 { importWarning = nil } })) {
             Button("OK") { importWarning = nil }
         } message: { Text(importWarning ?? "") }
@@ -1022,14 +1036,12 @@ struct RootView: View {
             }
             if libraryPdf, let viewer = librarySession {
                 tabletPaneToolbar(viewer)
-            } else if !isPhone, selected == "files", previewFile != nil, !immersive, !previewFullScreen {
+            } else if !isPhone, selected == "files", previewFile != nil, !immersive, !previewFullScreen || librarySession?.presentation != nil {
                 // As for a PDF: the preview's own buttons sit in the bar, not in a row above it.
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(previewExpanded ? "Exit full screen" : "Open full screen",
-                           systemImage: previewExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                        previewExpanded.toggle()
-                    }
-                    Button("Close preview", systemImage: "xmark", action: closeLibraryPreview)
+                if #available(iOS 26.0, *) {
+                    ToolbarItem(placement: .primaryAction) { previewControls }.sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .primaryAction) { previewControls }
                 }
             }
             if let session, module != nil || selected == "questions",
@@ -1154,6 +1166,14 @@ struct RootView: View {
         }
     }
 
+    private var previewControls: some View {
+        TabletPreviewControls(session: librarySession, expanded: previewFullScreen,
+                              openFullScreen: { previewExpanded = true }, close: closeLibraryPreview)
+            .disabled(shownBusy)
+            // The bar doesn't follow a group that grows, so rebuild it when the controls arrive.
+            .id(librarySession?.presentation != nil)
+    }
+
     private func tabletTrailingControls(_ session: WebSession) -> some View {
         let preview = libraryPdf ? LibraryPdfActions(expanded: previewExpanded, toggle: { previewExpanded.toggle() },
                                                    close: closeLibraryPreview, open: switchLibraryPreview) : nil
@@ -1169,7 +1189,9 @@ struct RootView: View {
                     .padding(.horizontal, 4)
                     .disabled(preview != nil && (shownBusy || !previewLoaded))
                 }
-            }), closePreview: previewExpanded ? nil : preview?.close, showsFilesToggle: preview == nil || !previewExpanded)
+            }), openFullScreen: preview == nil || previewExpanded ? nil : preview?.toggle,
+            fullScreenDisabled: shownBusy || !previewLoaded,
+            closePreview: previewExpanded ? nil : preview?.close, showsFilesToggle: preview == nil || !previewExpanded)
     }
 
     private func tabletNoteTools(_ session: WebSession) -> some View {
@@ -1241,7 +1263,7 @@ struct RootView: View {
 
     @ViewBuilder private var tabletBreadcrumb: some View {
         if previewFullScreen, let previewFile {
-            TabletWorksheetTitle(title: previewFile.displayName, maximumWidth: max(100, detailWidth - 160 - (libraryPdf ? pdfToolsContentWidth : 0)))
+            TabletWorksheetTitle(title: previewFile.displayName, maximumWidth: max(100, detailWidth - 160 - (libraryPdf ? pdfToolsContentWidth : presentationToolsWidth)))
         } else if selected == "questions", !primaryFileContent, let worksheet = session?.worksheetChrome {
             let leading: CGFloat = tabletShowsSidebarButton ? 130 : 80
             let history: CGFloat = session?.worksheetAnswerFocused == true && session?.worksheetDrawing.request == nil ? 88 : 0
@@ -1547,7 +1569,17 @@ struct RootView: View {
         pdfImportModuleId = moduleId ?? ""
         showingPdfImporter = true
     }
-    private func importPdfs(_ result: Result<[URL], Error>) {
+    private func importSharedFiles(into moduleId: String?) {
+        guard !busy else { return }
+        let files = sharedFiles
+        sharedFiles = []
+        pdfImportModuleId = moduleId ?? ""
+        importPdfs(.success(files), shared: true)
+    }
+    private func discardSharedFiles(_ files: [URL]) {
+        for file in files { try? FileManager.default.removeItem(at: file) }
+    }
+    private func importPdfs(_ result: Result<[URL], Error>, shared: Bool = false) {
         let destination = pdfImportModuleId
         pdfImportModuleId = nil
         switch result {
@@ -1559,10 +1591,20 @@ struct RootView: View {
             let destination = scope.isEmpty ? nil : scope
             busy = true
             Task {
-                defer { busy = false }
                 var failures: [String] = []
                 var warnings: [String] = []
                 var imported = false
+                defer {
+                    busy = false
+                    if shared {
+                        discardSharedFiles(urls)
+                        // Show where the files went.
+                        if imported {
+                            filesModuleFilter = destination
+                            if selected != "files" { navigate("files") }
+                        }
+                    }
+                }
                 for url in urls {
                     do {
                         guard url.isFileURL else { throw URLError(.badURL) }
@@ -2685,14 +2727,8 @@ private struct TabletPdfTools: View {
 
     private var controls: some View {
         HStack(spacing: 4) {
-            // A Files preview opens full screen from the bar, like other files;
-            // the list beside it switches files.
-            if let library {
-                if !library.expanded {
-                    PdfModeButton(title: "Open full screen", image: "Pdf-maximize-2", active: false, enabled: true, action: library.toggle)
-                        .frame(minWidth: 36)
-                }
-            } else {
+            // The list beside a Files preview switches files.
+            if library == nil {
                 PdfFileMenu(session: session, reader: reader, iconOnly: true, addPdf: addPdf, library: library, addTodo: addTodo)
                     .frame(minWidth: 36, minHeight: 44)
             }

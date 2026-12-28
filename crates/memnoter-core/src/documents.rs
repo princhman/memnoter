@@ -76,8 +76,8 @@ fn max_file_bytes() -> u64 {
 
 fn validate_size(size: u64) -> CommandResult<()> {
     if size > max_file_bytes() {
-        let mb = (size as f64 / (1024.0 * 1024.0)).round() as u64;
-        return Err(format!("This document is {mb} MB. The limit is 50 MB."));
+        let mb = (size as f64 / 1_000_000.0).round() as u64;
+        return Err(format!("This document is {mb} MB. The limit is 100 MB."));
     }
     Ok(())
 }
@@ -1116,7 +1116,7 @@ pub fn resolve_document_conflict(
 fn decode_content(bytes_base64: String) -> CommandResult<Vec<u8>> {
     use base64::Engine;
     if bytes_base64.len() as u64 > max_file_bytes().div_ceil(3) * 4 {
-        return Err("Document exceeds the 50 MB limit".into());
+        return Err("Document exceeds the 100 MB limit".into());
     }
     base64::engine::general_purpose::STANDARD
         .decode(bytes_base64)

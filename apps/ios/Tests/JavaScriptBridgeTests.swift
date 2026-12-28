@@ -48,7 +48,11 @@ import WebKit
         XCTAssertFalse(session.ready)
         XCTAssertNotEqual(session.generation, before)
         XCTAssertEqual(session.saveStatus, "")
+        XCTAssertNotNil(session.error, "An edit that was still saving may be lost")
         XCTAssertNotNil(session.onReady)
+        session.error = nil
+        session.webViewWebContentProcessDidTerminate(session.web)
+        XCTAssertNil(session.error, "Nothing was unsaved, so the editor reloads quietly")
         do {
             try await session.flushForBackup()
             XCTFail("An interrupted editor cannot confirm saved changes")

@@ -166,6 +166,8 @@ struct SyncKeychain {
         })
         fileTransfers = SyncFileTransfers(command: { [unowned self] in
             try await command($0, $1)
+        }, readFile: { [core] in try await core.readSyncFile($0) }, storeFile: { [core] in
+            try await core.storeSyncFile($0, moduleId: $1, fileType: $2, bytes: $3, generation: $4)
         }, object: { [unowned self] id, account, data in
             try await object("files", id, account: account, method: data == nil ? "GET" : "PUT", body: data)
         }, deleteObject: { [unowned self] id, account in
@@ -691,14 +693,18 @@ extension Notification.Name { static let syncDidApply = Notification.Name("memno
 private func nativeDeriveKey(passphrase: String, salt: [UInt8]) -> [UInt8] {
     Array(syncDeriveKey(passphrase: passphrase, salt: Data(salt)))
 }
-private func nativeCrypt(key: [UInt8], doc: String, bytes: [UInt8], decrypt: Bool) throws -> [UInt8] {
-    Array(try syncCrypt(key: Data(key), doc: doc, bytes: Data(bytes), decrypt: decrypt))
+/// Off the main actor: a 100 MB file takes a noticeable moment.
+private func nativeCrypt(key: [UInt8], doc: String, bytes: Data, decrypt: Bool) async throws -> Data {
+    try await Task.detached(priority: .utility) { try syncCrypt(key: Data(key), doc: doc, bytes: bytes, decrypt: decrypt) }.value
 }
 
 /// Each image retains its own retry deadline, so a missing or broken image
 /// cannot block unrelated work. Pending rows remain durable in the Rust core.
 @MainActor final class SyncFileTransfers {
     private let command: @MainActor (String, [String: Any]) async throws -> Any
+    private let readFile: @MainActor (String) async throws -> Data
+    /// Stores a download (file, module, type, bytes, generation) and returns the core's JSON reply.
+    private let storeFile: @MainActor (String, String, String, Data, String) async throws -> String
     private let object: @MainActor (String, SyncAccount, Data?) async throws -> Data
     private let deleteObject: @MainActor (String, SyncAccount) async throws -> Void
     private let isCurrent: @MainActor (UUID) -> Bool
@@ -713,12 +719,14 @@ private func nativeCrypt(key: [UInt8], doc: String, bytes: [UInt8], decrypt: Boo
         return [policy.nextDelay(nowMs: timestamp), uploadDelay].compactMap { $0 }.min()
     }
     init(command: @escaping @MainActor (String, [String: Any]) async throws -> Any,
+         readFile: @escaping @MainActor (String) async throws -> Data,
+         storeFile: @escaping @MainActor (String, String, String, Data, String) async throws -> String,
          object: @escaping @MainActor (String, SyncAccount, Data?) async throws -> Data,
          deleteObject: @escaping @MainActor (String, SyncAccount) async throws -> Void,
          isCurrent: @escaping @MainActor (UUID) -> Bool,
          onFile: @escaping @MainActor (String, String) async throws -> Void,
          onError: @escaping @MainActor (Error) -> Void) {
-        self.command = command; self.object = object; self.deleteObject = deleteObject; self.isCurrent = isCurrent
+        self.command = command; self.readFile = readFile; self.storeFile = storeFile; self.object = object; self.deleteObject = deleteObject; self.isCurrent = isCurrent
         self.onFile = onFile; self.onError = onError
     }
     func reset() { policy = SyncFilePolicy(); awaitingUpload.removeAll() }
@@ -768,10 +776,11 @@ private func nativeCrypt(key: [UInt8], doc: String, bytes: [UInt8], decrypt: Boo
         for id in uploads {
             guard isCurrent(owner) && !Task.isCancelled else { return }
             try await attempt("upload:" + id, fileId: id, generation: databaseGeneration, owner: owner) {
-                let file = try await command("read_file", ["moduleId": "", "fileId": id]) as? [String: Any] ?? [:]
+                let bytes = try await readFile(id)
                 guard isCurrent(owner) && !Task.isCancelled else { return }
-                guard let bytes = file["bytes"] as? [UInt8] else { throw SyncFailure(message: "Core returned no bytes for image \(id)") }
-                _ = try await object(id, account, Data(nativeCrypt(key: account.key, doc: SyncConfiguration.text("fileAadPrefix") + id, bytes: bytes, decrypt: false)))
+                let blob = try await nativeCrypt(key: account.key, doc: SyncConfiguration.text("fileAadPrefix") + id, bytes: bytes, decrypt: false)
+                guard isCurrent(owner) && !Task.isCancelled else { return }
+                _ = try await object(id, account, blob)
                 guard isCurrent(owner) && !Task.isCancelled else { return }
                 _ = try await command("sync_upload_done", ["fileId": id, "generation": databaseGeneration])
             }
@@ -789,10 +798,9 @@ private func nativeCrypt(key: [UInt8], doc: String, bytes: [UInt8], decrypt: Boo
             guard let id = file["fileId"], let module = file["moduleId"] else { throw SyncFailure(message: "Invalid missing-image record from core") }
             try await attempt("download:" + id, fileId: id, generation: databaseGeneration, owner: owner) {
                 let blob = try await object(id, account, nil)
-                let bytes = try nativeCrypt(key: account.key, doc: SyncConfiguration.text("fileAadPrefix") + id, bytes: Array(blob), decrypt: true)
+                let bytes = try await nativeCrypt(key: account.key, doc: SyncConfiguration.text("fileAadPrefix") + id, bytes: blob, decrypt: true)
                 guard isCurrent(owner) && !Task.isCancelled else { return }
-                let stored = try await command("sync_store_file", ["generation": databaseGeneration, "fileId": id, "moduleId": module, "fileType": file["fileType"] ?? "", "bytes": bytes])
-                let json = String(decoding: try JSONSerialization.data(withJSONObject: stored), as: UTF8.self)
+                let json = try await storeFile(id, module, file["fileType"] ?? "", bytes, databaseGeneration)
                 try await onFile(module, json)
             }
         }

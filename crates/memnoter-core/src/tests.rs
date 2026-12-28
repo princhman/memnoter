@@ -1286,11 +1286,11 @@ fn pdf_commands_validate_scope_rename_and_delete() {
         add("note", "bad.pdf", b"not pdf".to_vec()).unwrap_err(),
         "This file is not a supported PDF, DOCX, PPTX, LaTeX, Markdown or handwriting file"
     );
-    let mut oversized = vec![0; 50 * 1024 * 1024 - 28];
+    let mut oversized = vec![0; 100_000_000 - 28];
     oversized[..5].copy_from_slice(b"%PDF-");
     assert_eq!(
         add("note", "large.pdf", oversized).unwrap_err(),
-        "This document is 50 MB. The limit is 50 MB."
+        "This document is 100 MB. The limit is 100 MB."
     );
     let doc = add("note", "lecture.pdf", b"%PDF-1.7\nhello".to_vec()).unwrap();
     assert!(doc.available);
