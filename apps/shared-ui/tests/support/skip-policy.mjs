@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 const localBenchmark = fileURLToPath(new URL('../large-note.bench.mjs', import.meta.url));
 const latexDiagnostics = fileURLToPath(new URL('../latex-diagnostics.test.mjs', import.meta.url));
@@ -7,6 +7,10 @@ const latexDiagnostics = fileURLToPath(new URL('../latex-diagnostics.test.mjs', 
 export default async function* skipPolicy(events) {
   const rejected = [];
   for await (const { type, data } of events) {
+    // shards.mjs reads these lines from CI logs to balance the shards.
+    if (type === 'test:summary' && data.file) {
+      yield `test file time: ${basename(data.file)} ${(data.duration_ms / 1000).toFixed(1)}s\n`;
+    }
     if (!['test:pass', 'test:fail'].includes(type) || (!data.skip && !data.todo)) continue;
     const file = resolve(data.file ?? '');
     const optionalLocalBenchmark = file === localBenchmark
