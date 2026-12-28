@@ -715,22 +715,22 @@ test("deadlines wait for their setting, bring a todo into Today and never move i
 
   // A new todo takes both.
   await composer().pressSequentially("Register for exam");
-  const module = page.locator("[data-todo-composer]").getByRole("button", { name: "Module" });
-  const moduleBox = await module.boundingBox();
   await page.locator("[data-todo-composer]").getByRole("button", { name: "Deadline" }).click();
   await page.getByRole("dialog", { name: "Deadline" }).getByRole("button", { name: /^Tomorrow/ }).click();
   await page.locator("[data-todo-composer]").getByRole("button", { name: /^Deadline: / }).waitFor();
-  assert.deepEqual(await module.boundingBox(), moduleBox);
   await composer().press("Enter");
   const added = await until(() => saved("Register for exam"));
   assert.deepEqual([added.due_on, added.deadline_on], [undefined, dateKey(1)]);
 
-  // Deadlines line up with each other and with the add row, whether or not a date follows.
+  // Deadlines end on one line, right beside the dates, whether or not a date follows.
   await composer().pressSequentially("Next");
-  const flags = await page.locator('[data-todo-composer] button[aria-label^="Deadline"], [data-todo-row] button[aria-label^="Deadline"]')
-    .evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().x)));
-  assert.equal(flags.length, 3);
-  assert.equal(new Set(flags).size, 1, `deadline columns at ${flags}`);
+  const edges = await page.locator("[data-todo-composer], [data-todo-row]").evaluateAll(rows => rows.map(row => {
+    const [deadline, date] = ["Deadline", "Date"].map(label => row.querySelector(`button[aria-label^="${label}"]`).getBoundingClientRect());
+    return [Math.round(deadline.right), Math.round(date.left - deadline.right)];
+  }));
+  assert.equal(edges.length, 3);
+  assert.equal(new Set(edges.map(String)).size, 1, `deadline ends and gaps at ${edges.join(" | ")}`);
+  assert.ok(edges[0][1] <= 4, `a gap of ${edges[0][1]}px between deadline and date`);
   await composer().fill("");
 
   // The menu opens the same picker, and undo puts the deadline back.

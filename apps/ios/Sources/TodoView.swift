@@ -140,9 +140,6 @@ struct TodoView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .body) private var titleLine: CGFloat = 21
-    // Fixed columns on a wide screen, so deadlines and dates line up from row to row.
-    @ScaledMetric(relativeTo: .footnote) private var deadlineColumn: CGFloat = 104
-    @ScaledMetric(relativeTo: .footnote) private var dateColumn: CGFloat = 84
     @AppStorage("todoDeadlines") private var deadlines = false
     @State private var doneExpanded = false
     private var editing: TodoTitleEdit? { store.titleEdit }
@@ -155,6 +152,7 @@ struct TodoView: View {
         let sections = TodoGroup.sections(store.items, moduleId: moduleId,
                                           today: TodoDate().key(store.today), settling: store.settling, editing: editing?.placement,
                                           deadlines: deadlines)
+        let dateColumn = deadlines ? dateColumn(for: sections) : 0
         let listInset: CGFloat = 16 + max(0, (availableWidth - 720) / 2)
         List {
             TodoListComposer(client: client, store: store, modules: modules,
@@ -193,7 +191,7 @@ struct TodoView: View {
                         .listRowSeparator(.hidden)
                     }
                     if group != .done || doneExpanded {
-                        ForEach(items) { item in row(item, group: group, inset: listInset) }
+                        ForEach(items) { item in row(item, group: group, inset: listInset, dateColumn: dateColumn) }
                     }
                 } header: {
                     if group != .done {
@@ -262,12 +260,28 @@ struct TodoView: View {
 
     private var firstLineHeight: CGFloat { max(44, titleLine + 16) }
 
-    private func row(_ item: TodoItem, group: TodoGroup, inset: CGFloat) -> some View {
+    // In Today for its deadline, a row still says which later day it is planned for.
+    private func hidesDate(_ item: TodoItem, group: TodoGroup) -> Bool {
+        let today = TodoDate().key(store.today)
+        let plannedLater = deadlines && item.deadlineReached(today) && item.dueOn.map { $0 > today } ?? false
+        return group == .today && !plannedLater
+    }
+
+    // On a wide screen every deadline ends and every date starts on one line, so the
+    // space between them never varies. The dates take the width of the widest one.
+    private func dateColumn(for sections: [(TodoGroup, [TodoItem])]) -> CGFloat {
+        let dates = Set(sections.flatMap { group, items in
+            group == .done && !doneExpanded ? [] : items.compactMap { hidesDate($0, group: group) ? nil : $0.dueOn }
+        })
+        let font = UIFont.monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .regular)
+        let widths = dates.map { (TodoDate().label($0, now: store.today) as NSString).size(withAttributes: [.font: font]).width }
+        return max(titleLine, (widths.max() ?? 0).rounded(.up) + 1)
+    }
+
+    private func row(_ item: TodoItem, group: TodoGroup, inset: CGFloat, dateColumn: CGFloat) -> some View {
         let checked = store.isChecked(item)
         let inlineSource = availableWidth >= 600 && !typeSize.isAccessibilitySize
-        let today = TodoDate().key(store.today)
-        // In Today for its deadline, the row still says which later day it is planned for.
-        let plannedLater = deadlines && item.deadlineReached(today) && item.dueOn.map { $0 > today } ?? false
+        let columns = deadlines && inlineSource
         let deadlineBelow = deadlines && !inlineSource && item.deadlineOn != nil
         let belowTitle = deadlineBelow || !inlineSource && (item.source != nil || (moduleId == nil && modules.contains { $0.id == item.moduleId }))
         return HStack(alignment: .top, spacing: 6) {
@@ -306,18 +320,13 @@ struct TodoView: View {
                     }
                 }
             }
-            if deadlines && inlineSource {
-                Group {
-                    if item.deadlineOn != nil { deadlineMenu(item, checked: checked, inline: true) }
-                    else { Color.clear.accessibilityHidden(true) }
-                }
-                .frame(width: deadlineColumn, height: firstLineHeight, alignment: .leading)
-            }
+            if columns { deadlineMenu(item, checked: checked, inline: true).padding(.horizontal, 6) }
             TodoDateMenu(value: item.dueOn, now: store.today, overdue: group == .overdue && !checked,
-                         hideLabel: group == .today && !plannedLater, height: firstLineHeight,
+                         hideLabel: hidesDate(item, group: group), height: firstLineHeight,
+                         alignment: columns ? .leading : .trailing,
                          deadline: deadlines ? dateActions(item, .deadline) : nil,
                          actions: dateActions(item, .date))
-                .frame(width: deadlines && inlineSource ? dateColumn : nil, alignment: .trailing)
+                .frame(width: columns ? dateColumn : nil, alignment: columns ? .leading : .trailing)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 0, leading: inset - 8, bottom: 0, trailing: inset))
@@ -363,7 +372,7 @@ struct TodoView: View {
                 }
                 .font(.footnote)
                 .foregroundStyle(missed ? Color.red : .secondary)
-                .frame(minWidth: 44, minHeight: inline ? firstLineHeight : 44, alignment: inline ? .leading : .topLeading)
+                .frame(minWidth: 44, minHeight: inline ? firstLineHeight : 44, alignment: inline ? .trailing : .topLeading)
                 .contentShape(Rectangle())
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -1002,6 +1011,7 @@ private struct TodoDateMenu: View {
     var hideLabel = false
     var composer = false
     var height: CGFloat = 44
+    var alignment = Alignment.trailing
     /// Offered under the date's own choices, so a deadline can be set without a long press.
     var deadline: TodoDateActions?
     let actions: TodoDateActions
@@ -1023,7 +1033,7 @@ private struct TodoDateMenu: View {
                 } else { Image(systemName: "calendar").font(.footnote) }
             }
             .multilineTextAlignment(.trailing)
-            .frame(minWidth: 44, minHeight: height, alignment: composer ? .center : .trailing)
+            .frame(minWidth: 44, minHeight: height, alignment: composer ? .center : alignment)
             .contentShape(Rectangle())
             .foregroundStyle(overdue ? Color.red : (composer && value != nil ? todoFeedback : .secondary))
         }

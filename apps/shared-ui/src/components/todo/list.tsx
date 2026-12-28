@@ -12,6 +12,7 @@ import { useTodoSources } from "@/lib/todo-source";
 import { deadlineReached, groupTodos, latestTodo, type Todo } from "@/lib/todos";
 import { cn } from "@/lib/utils";
 import { todoActions } from "./actions";
+import { dueShort } from "./due-label";
 import { Collapse } from "./collapse";
 import { liveRow, TodoRow, type RowActions } from "./row";
 import { usePresence } from "./use-presence";
@@ -257,9 +258,32 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
   };
 
   const todayKey = dateKey(today);
+  // In Today for its deadline, a row still says which later day it is planned for.
+  const plannedLater = (todo: Todo) => deadlines && deadlineReached(todo, todayKey) && !!todo.dueOn && todo.dueOn > todayKey;
+  const hidesDate = (todo: Todo, group: Group) => group === "today" && !(todo.dueOn && todo.dueOn < todayKey) && !plannedLater(todo);
+
+  // The date column is as wide as the widest date in the list, drawn or not. The add
+  // row lines up with it, so the page around both holds the width.
+  const dates = useRef<HTMLDivElement>(null);
+  const dateLabels = deadlines ? [...new Set(entries.flatMap(entry =>
+    entry.kind === "row" && entry.todo.dueOn && !hidesDate(entry.todo, entry.group) ? [dueShort(entry.todo.dueOn, today)] : []))] : [];
+  useLayoutEffect(() => {
+    const page = root.current?.parentElement;
+    if (!deadlines || !page || !dates.current) return;
+    const measure = () => page.style.setProperty("--todo-date-width", `${dates.current!.getBoundingClientRect().width}px`);
+    measure();
+    const resized = new ResizeObserver(measure);
+    resized.observe(dates.current);
+    return () => { resized.disconnect(); page.style.removeProperty("--todo-date-width"); };
+  }, [deadlines]);
 
   return (
-    <div ref={root} data-long={rowIds.length > LONG || undefined} className="group/list">
+    <div ref={root} data-long={rowIds.length > LONG || undefined} className="group/list relative">
+      {deadlines && (
+        <div ref={dates} aria-hidden="true" className="pointer-events-none invisible absolute top-0 right-0 grid h-0 min-w-6 overflow-hidden px-1 text-xs whitespace-nowrap tabular-nums">
+          {dateLabels.map(label => <span key={label}>{label}</span>)}
+        </div>
+      )}
       {shown.slice(0, limit).map(entry => {
         if (entry.kind === "row") {
           const { todo, group, entering, leaving, key } = entry;
@@ -271,14 +295,13 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
           // Everything the row is drawn from.
           const overdue = !!todo.dueOn && todo.dueOn < todayKey;
           const deadlineMissed = !!todo.deadlineOn && todo.deadlineOn < todayKey;
-          // In Today for its deadline, the row still says which later day it is planned for.
-          const plannedLater = deadlines && deadlineReached(todo, todayKey) && !!todo.dueOn && todo.dueOn > todayKey;
-          const values = [todo, group, overdue, deadlines, deadlineMissed, plannedLater, entering, leaving, today, moduleId, modules, source?.label, source?.fullLabel, source?.icon, canOpen, editable, caret, selected];
+          const hideDate = hidesDate(todo, group);
+          const values = [todo, group, overdue, deadlines, deadlineMissed, hideDate, entering, leaving, today, moduleId, modules, source?.label, source?.fullLabel, source?.icon, canOpen, editable, caret, selected];
           const last = drawn.current.get(key);
           if (last && values.every((value, index) => value === last.values[index])) return last.element;
           const element = (
             <Collapse key={key} entering={entering} leaving={leaving} onExited={() => removeShown(key)}>
-              <TodoRow todo={todo} today={today} overdue={overdue} deadlines={deadlines} deadlineMissed={deadlineMissed} hideDate={group === "today" && !overdue && !plannedLater}
+              <TodoRow todo={todo} today={today} overdue={overdue} deadlines={deadlines} deadlineMissed={deadlineMissed} hideDate={hideDate}
                 showModule={!moduleId} modules={modules} sourceLabel={source?.label} sourceFullLabel={source?.fullLabel} sourceIcon={source?.icon} canOpen={canOpen}
                 editing={editable} caret={caret} current={selected} actions={actions} />
             </Collapse>
