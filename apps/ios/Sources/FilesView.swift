@@ -603,9 +603,9 @@ private struct FileDragSource: ViewModifier {
         if enabled {
             content.id(source.id).onDrag {
                 let provider = NSItemProvider()
-                areas.register(provider, source: source)
+                let token = areas.register(source)
                 provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { done in
-                    done(Data(), nil)
+                    done(token, nil)
                     return nil
                 }
                 return provider
@@ -634,17 +634,19 @@ private struct FileDropHover: Equatable {
 @MainActor private final class FileDropAreas {
     // A second lift can start before the original drag ends. Only move the
     // item belonging to this list and this exact single-item session.
-    private weak var provider: NSItemProvider?
+    private(set) var token: Data?
     private(set) var source: FileMoveSource?
 
-    func register(_ provider: NSItemProvider, source: FileMoveSource) {
-        self.provider = provider
+    func register(_ source: FileMoveSource) -> Data {
+        let token = Data(UUID().uuidString.utf8)
+        self.token = token
         self.source = source
+        return token
     }
 
     func matches(_ session: UIDropSession) -> Bool {
         session.localDragSession != nil && session.items.count == 1 &&
-            session.items.first?.itemProvider === provider && provider != nil
+            session.hasItemsConforming(toTypeIdentifiers: [FileDragSource.type.identifier])
     }
 
     struct Area {
@@ -769,7 +771,12 @@ private struct FileDropLayer: UIViewRepresentable {
                   let shown = layerState.hover,
                   shown == layerState.areas.hover(at: CGPoint(x: 0, y: y)) else { return finish() }
             finish()
-            layerState.perform(shown.target)
+            session.items[0].itemProvider.loadDataRepresentation(forTypeIdentifier: FileDragSource.type.identifier) { [weak self] data, _ in
+                Task { @MainActor in
+                    guard let data, let state = self?.layerState, data == state.areas.token else { return }
+                    state.perform(shown.target)
+                }
+            }
         }
 
         @discardableResult private func updateHover() -> FileDropHover? {
