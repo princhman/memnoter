@@ -226,3 +226,38 @@ test('a video follows its report, which a retry or a cancelled upload never send
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('a report changed after a failure takes a new id, and a changed video does not', async () => {
+  const { page, request, answer, open } = await launch();
+  try {
+    const dialog = await open('Report a bug');
+    const message = dialog.getByRole('textbox', { name: 'Message' });
+    const picker = dialog.locator('input[type="file"]');
+    await message.fill('It freezes');
+    let count = 0;
+    const attempt = async () => {
+      await dialog.getByRole('button', { name: 'Send', exact: true }).click();
+      const route = await request(++count);
+      const { id } = route.request().postDataJSON();
+      await answer(route, 503, `{"error":"Failure ${count}"}`);
+      await dialog.getByText(`Failure ${count}`).waitFor();
+      return id;
+    };
+    const ids = [await attempt()];
+    assert.equal(await attempt(), ids[0], 'an unchanged retry');
+    await message.fill('It freezes on scroll');
+    ids.push(await attempt());
+    await dialog.getByRole('textbox', { name: 'Email (optional)' }).fill('reader@example.com');
+    ids.push(await attempt());
+    await picker.setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: png });
+    ids.push(await attempt());
+    await dialog.getByRole('button', { name: 'Remove screenshot' }).click();
+    ids.push(await attempt());
+    assert.equal(new Set(ids).size, ids.length, `each change takes a new id: ${ids}`);
+
+    await picker.setInputFiles({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: Buffer.from('movie') });
+    assert.equal(await attempt(), ids.at(-1), 'adding a video');
+    await dialog.getByRole('button', { name: 'Remove video' }).click();
+    assert.equal(await attempt(), ids.at(-1), 'removing it');
+  } finally { await page.close(); }
+});

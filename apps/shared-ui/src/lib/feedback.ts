@@ -26,15 +26,15 @@ export type FeedbackDraft = {
   reported: boolean;
   /** How much of the video is up, from 0 to 1, while it uploads. */
   progress: number | null;
-  /** Set by the first attempt and kept until it succeeds, so a retry is not a second report. */
-  id: string | null;
+  /** What the last attempt sent, under which id, so that an unchanged retry is not a second report. */
+  attempt: { id: string; message: string; email: string; screenshot: string | undefined } | null;
   sending: boolean;
   /** Why the last attempt failed. Once `reported`, why the video did, and possibly empty. */
   error: string | null;
 };
 
 const emptyDraft: FeedbackDraft = {
-  message: "", email: "", screenshot: null, video: null, reported: false, progress: null, id: null, sending: false, error: null,
+  message: "", email: "", screenshot: null, video: null, reported: false, progress: null, attempt: null, sending: false, error: null,
 };
 
 // In memory only: a draft survives closing the window, not quitting the app.
@@ -160,9 +160,15 @@ export async function sendFeedback(kind: FeedbackKind, version: string | undefin
     editFeedbackDraft(kind, { error: `Shorten the message to ${messageLimit.toLocaleString("en-US")} characters. It has ${message.length.toLocaleString("en-US")}.` });
     return;
   }
-  const id = draft.id ?? crypto.randomUUID();
+  const content = { message, email: draft.email.trim(), screenshot: draft.screenshot?.url };
+  const last = draft.attempt;
+  // A changed report takes a new id: the server may already have the old one and drop the
+  // change, which is worse than a rare duplicate. The video is not part of the report.
+  const unchanged = last && (draft.reported || (last.message === content.message
+    && last.email === content.email && last.screenshot === content.screenshot));
+  const id = unchanged ? last.id : crypto.randomUUID();
   const cancel = uploads[kind] = new AbortController();
-  editFeedbackDraft(kind, { id, sending: true, error: null });
+  editFeedbackDraft(kind, { attempt: { id, ...content }, sending: true, error: null });
 
   if (!draft.reported) {
     const problem = await postReport(kind, id, draft, version);

@@ -228,7 +228,7 @@ export function FeedbackDialog({ kind, open, onClose, version, helpTrigger }: {
                   {/* After the report is sent, removing the video starts a new one. */}
                   <RemoveAttachment name="video" disabled={draft.sending} onClick={() => {
                     editFeedbackDraft(kind, draft.reported
-                      ? { message: "", email: "", screenshot: null, video: null, reported: false, id: null, error: null }
+                      ? { message: "", email: "", screenshot: null, video: null, reported: false, attempt: null, error: null }
                       : { video: null });
                     messageField.current?.focus();
                   }} />
