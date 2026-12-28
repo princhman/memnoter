@@ -1,3 +1,4 @@
+import { LabFeature } from "@/components/settings/lab-feature";
 import { NoteOutlineLabs, SidebarHeadingDepthSetting } from "@/components/settings/note-outline-section";
 import { AgentsSection } from "@/components/settings/agents-section";
 import { useEffect, useRef, useState } from "react";
@@ -6,9 +7,9 @@ import { Input } from "@/components/ui/input";
 import { SettingSwitch } from "@/components/settings/setting-switch";
 import { settingsCopy, studyCopy, type SettingCopy } from "@/components/settings/settings-copy";
 import { ModulePicker } from "@/components/module-picker";
-import { appStore, setAutoCorrectPastedImages, setHideClozeHighlights, setSwipeToNavigate } from "@/lib/store";
+import { appStore, setAutoCorrectPastedImages, setHideClozeHighlights, setSwipeToNavigate, setReadAloud } from "@/lib/store";
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowDownUp, Compass, FlaskConical, Info, Layers, PencilLine, RefreshCw, Search } from "lucide-react";
+import { ArrowDownUp, Compass, FlaskConical, Info, Layers, PencilLine, RefreshCw, Search, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import AboutSection from "@/components/settings/about-section";
@@ -63,6 +64,7 @@ function settingsIndex(secondary: boolean, adaptImages: boolean): Record<Setting
     review: [...(isTauri() ? Object.values(studyCopy) : []), copy.autoplayAudio, copy.typeAnswer, copy.learnAhead, copy.skipToday],
     "import-export": cardTransfers.map(({ setting }) => setting),
     labs: [
+      ...(import.meta.env.DEV && IS_MAC && isTauri() ? [copy.readAloud] : []),
       ...(isTauri() ? [copy.agentChat, copy.agentDefault, copy.agentAccount, copy.agentApproval, copy.noteOutline] : []),
       ...(canRecordLectures() ? lectureSettings : []),
     ],
@@ -130,6 +132,8 @@ function Settings() {
   };
   const autoCorrectPastedImages = useSelector(appStore, state => state.autoCorrectPastedImages);
   const swipeToNavigate = useSelector(appStore, state => state.swipeToNavigate);
+  const [voice, setVoice] = useState(() => localStorage.getItem("kokoro-voice") ?? "af_heart");
+  const readAloud = useSelector(appStore, state => state.readAloud);
   const hideClozeHighlights = useSelector(appStore, state => state.hideClozeHighlights);
   const secondary = isSecondaryWindow();
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -247,6 +251,18 @@ function Settings() {
             {searchHeading("labs")}
             <div className="flex flex-col gap-4">
               {!searching && <p className="text-sm text-muted-foreground">New features you can try early. They are off until you turn them on, and may change.</p>}
+              {import.meta.env.DEV && IS_MAC && showSetting(settingsCopy.readAloud) && <LabFeature setting={settingsCopy.readAloud} icon={Volume2} checked={readAloud} onCheckedChange={setReadAloud}>
+                {readAloud && <label className="flex items-center justify-between gap-4">Voice
+                  <select className="form-menu-select min-h-8 rounded-lg bg-muted px-2.5 text-sm" value={voice} onChange={event => {
+                    setVoice(event.target.value);
+                    localStorage.setItem("kokoro-voice", event.target.value);
+                  }}>
+                    <option value="af_heart">Heart · American</option>
+                    <option value="bf_emma">Emma · British</option>
+                    <option value="bm_george">George · British</option>
+                  </select>
+                </label>}
+              </LabFeature>}
               {showSetting(settingsCopy.noteOutline) && <NoteOutlineLabs />}
               <AgentsSection visible={setting => showSetting(setting)} shown={showSection("labs")} />
               {canRecordLectures() && (visitedSections.has("labs") || searching) && showSetting(...lectureSettings) && <LectureSection />}

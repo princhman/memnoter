@@ -7,6 +7,7 @@ import { UpdateNotice } from "@/components/update-notice";
 import { isShowingModule } from "@/lib/open-module";
 import { AddPdf } from "@/components/add-pdf";
 import { QUESTION_BANK_ACTIONS_SLOT } from "@/components/question-bank";
+import { ReadAloud } from "@/components/read-aloud";
 import { PdfHeaderActions } from "@/components/pdf-header-actions";
 import { action, formatKeys } from "@/lib/shortcuts";
 import { inReviewSession, REVIEW_SECTION_EVENT, type ReviewSearch } from "@/lib/review-resume";
@@ -321,6 +322,7 @@ const NormalRootLayout = () => {
                 <PdfHeaderActions />
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
                 <ModuleReviewAction />
+                {import.meta.env.DEV && matchedNote && IS_MAC && isTauri() && <ReadAloud />}
                 <LectureButton notePage={matchedNote} />
                 {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
                 {!dockedPanel && <SidePanelButton />}
