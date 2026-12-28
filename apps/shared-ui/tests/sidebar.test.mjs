@@ -117,7 +117,6 @@ test('desktop Help opens shortcuts and sends links to the external opener, and H
 
     for (const [name, url] of [
       ["What's new", 'https://memnoter.com/changelog#v0.2.0'],
-      ['Send feedback', 'mailto:hello@memnoter.com'],
       ['Get Memnoter for iPhone and iPad', 'https://memnoter.com/#download'],
     ]) {
       await help(page).click();

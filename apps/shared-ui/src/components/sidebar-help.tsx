@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Bug, CircleQuestionMark, Compass, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
-import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
 import { Kbd } from "@/components/ui/kbd";
@@ -10,19 +9,11 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { capabilities, openExternalLink } from "@/lib/backend";
-import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
+import type { FeedbackKind } from "@/lib/feedback";
 import { acceptsAppShortcut } from "@/lib/shortcuts";
 import { canTakeOnboardingTour, onboardingTourLabel, takeOnboardingTour } from "@/lib/onboarding";
 
 const changelog = "https://memnoter.com/changelog";
-const system = IS_MAC ? "macOS" : IS_WINDOWS ? "Windows" : IS_LINUX ? "Linux" : "Unknown";
-
-function bugReport(version: string | undefined) {
-  const subject = "Bug report";
-  const body = `What happened:\n\n\nWhat I expected:\n\n\nSteps to reproduce:\n1. \n\n---\nMemnoter ${version ?? "unknown version"} on ${system}`;
-  return `mailto:${feedbackEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-}
-
 const firstVersionKey = "memnoter:first-launched-version";
 
 export function useReleaseNotice(version: string | undefined) {
@@ -58,12 +49,13 @@ export function useReleaseNotice(version: string | undefined) {
   return { hasUpdate: !!version && unseenVersion === version && !menuOpened, acknowledge: () => setMenuOpened(true) };
 }
 
-export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShowShortcuts }: {
+export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShowShortcuts, onFeedback }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   version: string | undefined;
   hasUpdate: boolean;
   onMenuOpen: () => void;
   onShowShortcuts: () => void;
+  onFeedback: (kind: FeedbackKind) => void;
 }) {
   return (
     <DropdownMenu onOpenChange={open => { if (open) onMenuOpen(); }}>
@@ -89,10 +81,10 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
           <Sparkles /> What's new
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => openExternalLink(bugReport(version))}>
+        <DropdownMenuItem onClick={() => onFeedback("bug")}>
           <Bug /> Report a bug
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => openExternalLink(`mailto:${feedbackEmail}`)}>
+        <DropdownMenuItem onClick={() => onFeedback("idea")}>
           <Mail /> Send feedback
         </DropdownMenuItem>
         <DropdownMenuSeparator />

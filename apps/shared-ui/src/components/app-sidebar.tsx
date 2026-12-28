@@ -53,6 +53,8 @@ import UpdateStatus from "./update-status";
 import { SyncNowButton } from "./sync-now-button";
 import { BetaBadge } from "./beta-notice";
 import { SidebarHelp, ShortcutsDialog, useReleaseNotice } from "./sidebar-help";
+import { FeedbackDialog } from "./feedback-dialog";
+import type { FeedbackKind } from "@/lib/feedback";
 import { useAppVersion } from "@/lib/app-version";
 import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -285,6 +287,8 @@ const AppSidebar = () => {
   const version = useAppVersion();
   const { hasUpdate, acknowledge } = useReleaseNotice(version);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // The kind stays while the window animates closed, so its title does not change.
+  const [feedback, setFeedback] = useState<{ kind: FeedbackKind; open: boolean }>({ kind: "bug", open: false });
   const helpTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
@@ -331,7 +335,8 @@ const AppSidebar = () => {
 
       <SidebarFooter className="flex-row items-center">
         {isTauri() && <SidebarHelp triggerRef={helpTrigger} version={version} hasUpdate={hasUpdate}
-          onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)} />}
+          onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)}
+          onFeedback={kind => setFeedback({ kind, open: true })} />}
         <div className="ml-auto">
           <UpdateStatus>
             <BetaBadge />
@@ -345,6 +350,8 @@ const AppSidebar = () => {
       </SidebarFooter>
     </Sidebar>
     {isTauri() && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} helpTrigger={helpTrigger} />}
+    {isTauri() && <FeedbackDialog {...feedback} version={version} helpTrigger={helpTrigger}
+      onClose={() => setFeedback(current => ({ ...current, open: false }))} />}
     </>
   );
 };
