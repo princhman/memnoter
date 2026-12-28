@@ -1,7 +1,8 @@
 // Splits the test files over CI's shards by how long each file took on CI.
 //
-// Refresh the times from any finished run that ran the web jobs:
-//   gh run view <run id> --log | node tests/support/shards.mjs
+// Refresh the times from finished runs that ran the web jobs. Runners differ in
+// speed by a third or more, so pass a few runs; each file gets its average:
+//   for run in <id> <id> <id>; do gh run view $run --log; done | node tests/support/shards.mjs
 // Files without a recorded time count as an average file, so adding, renaming
 // or deleting a test file needs no change here.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -27,7 +28,10 @@ function finish(files, seconds) {
   return Math.max(...slots);
 }
 
-/** Longest file first, each to the shard that would then finish earliest. */
+/**
+ * Longest file first, each to the shard that would then finish earliest. Then
+ * move or swap files out of the slowest shard while that makes it finish sooner.
+ */
 export function assignShards(files, times, total) {
   const known = files.filter(file => file in times).map(file => times[file]);
   const average = known.length ? known.reduce((sum, time) => sum + time, 0) / known.length : 1;
@@ -42,18 +46,39 @@ export function assignShards(files, times, total) {
     }
     best.shard.push(file);
   }
+  const relieveSlowest = () => {
+    const ends = shards.map(shard => finish(shard, seconds)), latest = Math.max(...ends);
+    const slowest = shards[ends.indexOf(latest)];
+    let best = { end: latest };
+    for (const other of shards) {
+      if (other === slowest) continue;
+      for (const give of slowest) for (const take of [undefined, ...other]) {
+        const a = [...slowest.filter(file => file !== give), ...(take ? [take] : [])];
+        const b = [...other.filter(file => file !== take), give];
+        const end = Math.max(finish(a, seconds), finish(b, seconds));
+        if (end < best.end) best = { end, other, a, b };
+      }
+    }
+    if (!best.other) return false;
+    shards[shards.indexOf(slowest)] = best.a;
+    shards[shards.indexOf(best.other)] = best.b;
+    return true;
+  };
+  while (relieveSlowest());
   return shards.map(shard => shard.sort());
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const times = recordedTimes();
-  let found = 0;
+  const seen = {};
   for (const [, file, seconds] of readFileSync(0, 'utf8').matchAll(/test file time: (\S+\.test\.mjs) ([\d.]+)s/g)) {
-    times[file] = Number(seconds);
-    found++;
+    (seen[file] ??= []).push(Number(seconds));
   }
-  if (!found) throw new Error('No test file times in this log');
+  if (!Object.keys(seen).length) throw new Error('No test file times in these logs');
+  for (const [file, all] of Object.entries(seen)) {
+    times[file] = Math.round(all.reduce((sum, time) => sum + time, 0) / all.length * 10) / 10;
+  }
   const kept = testFiles().filter(file => file in times).map(file => [file, times[file]]);
   writeFileSync(timesFile, `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`);
-  console.log(`Updated ${found} files`);
+  console.log(`Updated ${Object.keys(seen).length} files`);
 }
