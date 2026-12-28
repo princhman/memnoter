@@ -32,6 +32,9 @@ cat > "$plist" <<'PLIST'
 <string>com.memnoter.memink</string>
 </array>
 </dict></array>
+<key>UTExportedTypeDeclarations</key><array>
+<dict><key>UTTypeIdentifier</key><string>com.memnoter.file-row</string><key>UTTypeDescription</key><string>Memnoter files list row</string><key>UTTypeConformsTo</key><array><string>public.data</string></array></dict>
+</array>
 <key>UTImportedTypeDeclarations</key><array>
 <dict><key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string><key>UTTypeDescription</key><string>Markdown</string><key>UTTypeConformsTo</key><array><string>public.plain-text</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>md</string><string>markdown</string></array></dict></dict>
 <dict><key>UTTypeIdentifier</key><string>org.tug.tex</string><key>UTTypeDescription</key><string>TeX source</string><key>UTTypeConformsTo</key><array><string>public.plain-text</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>tex</string></array></dict></dict>

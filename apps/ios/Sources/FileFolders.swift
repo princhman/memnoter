@@ -242,3 +242,66 @@ struct FileMoveOptions: Sendable {
         }
     }
 }
+
+/// Where a dragged item would land in the files list.
+enum FileDropTarget: Equatable, Sendable {
+    case beside(document: String, after: Bool)
+    case besideFolder(String, scope: String, after: Bool)
+    case into(folder: String, scope: String)
+    case top(scope: String)
+}
+
+/// Desktop's drop rules, for one dragged item.
+struct FileDropRules: Sendable {
+    let layout: FileFolderLayout
+    let documents: [LibraryDocument]
+    let canChangeOwner: Bool
+
+    func accepts(_ source: FileMoveSource, at target: FileDropTarget) -> Bool {
+        switch (source, target) {
+        case (.document(let moving), .beside(let id, _)):
+            guard moving.id != id, let anchor = documents.first(where: { $0.id == id }) else { return false }
+            return canChangeOwner || moving.moduleId == anchor.moduleId
+        case (.document(let moving), .into(let folder, let scope)):
+            return allows(moving, in: folder, scope: scope)
+        case (.document(let moving), .top(let scope)):
+            return allows(moving, in: nil, scope: scope)
+        case (.folder(let moving, let from), .besideFolder(let id, let scope, _)):
+            // Folders reorder among their siblings; anywhere else they move inside.
+            return moving.id != id && from == scope && layout.folder(id).map { $0.parentId == moving.parentId } == true
+        case (.folder(let moving, let from), .into(let folder, let scope)):
+            return !layout.isInside(folder, moving.id) && allows(moving, from: from, in: folder, scope: scope)
+        case (.folder(let moving, let from), .top(let scope)):
+            return allows(moving, from: from, in: nil, scope: scope)
+        case (.document, .besideFolder), (.folder, .beside):
+            return false
+        }
+    }
+
+    private func allows(_ document: LibraryDocument, in folder: String?, scope: String) -> Bool {
+        if document.moduleId == scope { return layout.locations[document.id] != folder }
+        return canChangeOwner
+    }
+
+    private func allows(_ folder: FileFolder, from: String, in parent: String?, scope: String) -> Bool {
+        if from == scope { return folder.parentId != parent }
+        return canChangeOwner || documents.allSatisfy { document in
+            document.moduleId == scope || !(layout.locations[document.id].map { layout.isInside($0, folder.id) } ?? false)
+        }
+    }
+
+    /// The folders whose saved position changes when `id` moves beside `anchor`.
+    /// Siblings hidden from this section keep their places.
+    func reorder(_ id: String, beside anchor: String, after: Bool, visible: [String]) -> [(id: String, order: Int64)] {
+        guard let moving = layout.folder(id), visible.contains(id) else { return [] }
+        var next = visible.filter { $0 != id }
+        guard let index = next.firstIndex(of: anchor) else { return [] }
+        next.insert(id, at: index + (after ? 1 : 0))
+        guard next != visible else { return [] }
+        var slots = next.makeIterator()
+        let shown = Set(visible)
+        return layout.children(of: moving.parentId).enumerated().map { index, folder in
+            (shown.contains(folder.id) ? slots.next() ?? folder.id : folder.id, Int64(index + 1))
+        }
+    }
+}

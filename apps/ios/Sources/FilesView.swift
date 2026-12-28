@@ -1,5 +1,6 @@
 import PDFKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LibraryDocument: Decodable, Identifiable, Sendable {
     let id: String
@@ -77,7 +78,7 @@ struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
 private struct RenameDocumentArgs: Encodable, Sendable { let id: String; let name: String }
 private struct FolderItemArgs: Encodable, Sendable { let item: FileFolderRecord }
 private struct PlaceDocumentsArgs: Encodable, Sendable {
-    struct Target: Encodable, Sendable { let moduleId: String?; let folderId: String?; let after: Bool }
+    struct Target: Encodable, Sendable { let moduleId: String?; let folderId: String?; var anchor: String? = nil; let after: Bool }
     let ids: [String]
     let target: Target
 }
@@ -86,6 +87,8 @@ private struct PlaceFolderArgs: Encodable, Sendable {
     let id: String
     let target: Target
 }
+
+private struct MoveDocumentArgs: Encodable, Sendable { let id: String; let targetId: String; let after: Bool }
 
 private enum FolderNaming: Identifiable {
     case create(parent: String?, module: String?)
@@ -126,6 +129,9 @@ struct FilesView: View {
     @State private var deletingFolder: FileFolder?
     @State private var saving = false
     @State private var revision = 0
+    @State private var dragged: FileMoveSource?
+    @State private var dropTarget: FileDropHover?
+    @State private var dropAreas = FileDropAreas()
     /// Folded folders, kept across visits like desktop's per-folder fold state.
     @AppStorage("files.collapsedFolders") private var collapsedFolders = ""
 
@@ -146,7 +152,22 @@ struct FilesView: View {
                 if scope.isEmpty || moduleFilter != nil {
                     rows(tree, parent: nil, scope: scope)
                 } else if let module = modules.first(where: { $0.id == scope }) {
-                    Section(module.name) { rows(tree, parent: nil, scope: scope) }
+                    Section { rows(tree, parent: nil, scope: scope) } header: {
+                        Text(module.name)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .modifier(dropArea("module:\(scope)") { _, _ in .top(scope: scope) })
+                    }
+                }
+            }
+            if dragsFiles, let scope = tree.scopes.first, scope.isEmpty || moduleFilter != nil {
+                // The top level has no header here, so the space below the files stands in for it.
+                Section {
+                    Color.clear.frame(height: 60)
+                        .contentShape(Rectangle())
+                        .modifier(dropArea("below") { _, _ in .top(scope: topScope(scope)) })
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .accessibilityHidden(true)
                 }
             }
             if !loading && tree.scopes.allSatisfy({ tree.folders(in: nil, scope: $0).isEmpty && tree.documents(in: nil, scope: $0).isEmpty }) && error == nil {
@@ -158,6 +179,7 @@ struct FilesView: View {
                 .listRowBackground(Color.clear)
             }
         }
+        .modifier(FileDropList(enabled: dragsFiles, areas: dropAreas, hover: $dropTarget, perform: drop))
         .disabled(busy || saving)
         .task(id: revision) { await reload() }
         .refreshable { await reload() }
@@ -257,6 +279,16 @@ struct FilesView: View {
                 Button("Rename") { beginFolder(.rename(folder)) }.tint(.gray)
             }
             .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+            .modifier(dragSource(.folder(folder, scope: scope)))
+            .modifier(dropArea("folder:\(scope):\(folder.id)") { y, height in
+                if case .folder = dragged {
+                    let before = FileDropTarget.besideFolder(folder.id, scope: scope, after: false)
+                    let after = FileDropTarget.besideFolder(folder.id, scope: scope, after: true)
+                    if y < height * 0.3, accepts(before) { return before }
+                    if y > height * 0.7, accepts(after) { return after }
+                }
+                return .into(folder: folder.id, scope: scope)
+            })
         }
     }
 
@@ -298,6 +330,87 @@ struct FilesView: View {
             Button("Delete") { deleting = document }.tint(.red)
             Button("Rename") { beginRename(document) }.tint(.gray)
         }
+        .modifier(dragSource(.document(document)))
+        .modifier(dropArea(document.id) { y, height in .beside(document: document.id, after: y > height / 2) })
+    }
+
+    // MARK: Dragging
+
+    private var dragsFiles: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private func dragSource(_ source: FileMoveSource) -> FileDragSource {
+        FileDragSource(enabled: dragsFiles) { dragged = source }
+    }
+    private func dropArea(_ id: String, _ resolve: @escaping (CGFloat, CGFloat) -> FileDropTarget) -> FileDropArea {
+        FileDropArea(id: id, enabled: dragsFiles, areas: dropAreas, hovered: dropTarget?.area == id ? dropTarget?.target : nil) { y, height in
+            let target = resolve(y, height)
+            return accepts(target) ? target : nil
+        }
+    }
+    private func accepts(_ target: FileDropTarget) -> Bool {
+        guard let dragged, !busy, !saving else { return false }
+        return FileDropRules(layout: layout, documents: documents, canChangeOwner: canChangeOwner).accepts(dragged, at: target)
+    }
+    /// Without a filter, dropping below the files keeps the item in its module.
+    private func topScope(_ shown: String) -> String {
+        guard moduleFilter == nil else { return shown }
+        switch dragged {
+        case .document(let document): return document.moduleId
+        case .folder(_, let scope): return scope
+        case nil: return shown
+        }
+    }
+    private func drop(at target: FileDropTarget) {
+        guard let source = dragged, accepts(target) else { return }
+        dragged = nil
+        switch (source, target) {
+        case (.document(let moving), .beside(let id, let after)):
+            guard let anchor = documents.first(where: { $0.id == id }) else { return }
+            let folder = layout.locations[id] ?? nil
+            if canChangeOwner {
+                place(moving, scope: anchor.moduleId, folder: folder, anchor: id, after: after)
+            } else {
+                let placement = (layout.locations[moving.id] ?? nil) == folder ? nil
+                    : FileFolderRecord.placement(moving.id, in: folder, sortOrder: record(moving.id)?.sort_order ?? 0)
+                mutate {
+                    try await client.write("move_document", MoveDocumentArgs(id: moving.id, targetId: id, after: after))
+                    if let placement { try await client.write("save_file_folder_item", FolderItemArgs(item: placement)) }
+                }
+            }
+        case (.document(let moving), .into(let folder, let scope)):
+            if moving.moduleId == scope { move(source, into: folder) }
+            else { setExpanded(folder); place(moving, scope: scope, folder: folder) }
+        case (.document(let moving), .top(let scope)):
+            if moving.moduleId == scope { move(source, into: nil) }
+            else { place(moving, scope: scope, folder: nil) }
+        case (.folder(let moving, let from), .into(let folder, let scope)):
+            if from == scope { move(source, into: folder) }
+            else {
+                setExpanded(folder)
+                mutate("place_folder", PlaceFolderArgs(id: moving.id, target: .init(moduleId: scope.isEmpty ? nil : scope, parentId: folder,
+                                                                                    anchor: nil, after: true)))
+            }
+        case (.folder(_, let from), .top(let scope)):
+            if from == scope { move(source, into: nil) } else { move(source, toModule: scope) }
+        case (.folder(let moving, _), .besideFolder(let id, let scope, let after)):
+            let tree = FileBrowserTree(layout: layout, documents: documents, modules: modules, filter: moduleFilter)
+            let rules = FileDropRules(layout: layout, documents: documents, canChangeOwner: canChangeOwner)
+            let changes = rules.reorder(moving.id, beside: id, after: after,
+                                        visible: tree.folders(in: moving.parentId, scope: scope).map(\.id))
+                .compactMap { change -> FileFolderRecord? in
+                    guard var saved = record(change.id), saved.sort_order != change.order else { return nil }
+                    saved.sort_order = change.order
+                    return saved
+                }
+            guard !changes.isEmpty else { return }
+            mutate {
+                for item in changes { try await client.write("save_file_folder_item", FolderItemArgs(item: item)) }
+            }
+        case (.document, .besideFolder), (.folder, .beside): return
+        }
+    }
+    private func place(_ document: LibraryDocument, scope: String, folder: String?, anchor: String? = nil, after: Bool = false) {
+        mutate("place_documents", PlaceDocumentsArgs(ids: [document.id], target: .init(
+            moduleId: scope.isEmpty ? nil : scope, folderId: folder, anchor: anchor, after: after)))
     }
 
     /// Desktop's Move to… destinations: the top level, every folder that
@@ -462,6 +575,207 @@ struct FilesView: View {
                 try await change()
                 await reload()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct FileDragSource: ViewModifier {
+    /// Only this app's list understands the drag, so nothing lands in a note or another app.
+    static let type = UTType(exportedAs: "com.memnoter.file-row")
+    let enabled: Bool
+    let begin: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrag {
+                begin()
+                let provider = NSItemProvider()
+                provider.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { done in
+                    done(Data(), nil)
+                    return nil
+                }
+                return provider
+            }
+        } else { content }
+    }
+}
+
+private struct FileDropHover: Equatable {
+    let area: String
+    let target: FileDropTarget
+}
+
+/// Where the visible rows are. List doesn't deliver drops to its rows, so the
+/// list takes the drop and finds the row under the finger here.
+@MainActor private final class FileDropAreas {
+    struct Area {
+        var frame: CGRect
+        var resolve: (CGFloat, CGFloat) -> FileDropTarget?
+    }
+    /// The space a list row adds above and below its content.
+    static let rowPadding: CGFloat = 11
+    var areas: [String: Area] = [:]
+    var list = CGRect.zero
+
+    func hover(at location: CGPoint) -> FileDropHover? {
+        let y = location.y + list.minY
+        func distance(_ frame: CGRect) -> CGFloat { max(frame.minY - y, y - frame.maxY, 0) }
+        guard let (id, area) = areas.min(by: { distance($0.value.frame) < distance($1.value.frame) }),
+              distance(area.frame) <= Self.rowPadding * 2 else { return nil }
+        let frame = area.frame.insetBy(dx: 0, dy: -Self.rowPadding)
+        return area.resolve(y - frame.minY, frame.height).map { FileDropHover(area: id, target: $0) }
+    }
+}
+
+/// Registers a row and shows where the item would land: a line between rows, or a filled row.
+private struct FileDropArea: ViewModifier {
+    let id: String
+    let enabled: Bool
+    let areas: FileDropAreas
+    let hovered: FileDropTarget?
+    let resolve: (CGFloat, CGFloat) -> FileDropTarget?
+
+    func body(content: Content) -> some View {
+        if enabled {
+            let _ = areas.areas[id]?.resolve = resolve
+            content
+                .background {
+                    if let hovered, line(hovered) == nil {
+                        RoundedRectangle(cornerRadius: 10).fill(Color("BrandAccent").opacity(0.18))
+                            .padding(.horizontal, -10).padding(.vertical, 2 - FileDropAreas.rowPadding)
+                    }
+                }
+                .overlay(alignment: hovered.flatMap(line) ?? .top) {
+                    if let hovered, let edge = line(hovered) {
+                        Capsule().fill(Color("BrandAccent")).frame(height: 3)
+                            .offset(y: edge == .top ? -FileDropAreas.rowPadding : FileDropAreas.rowPadding)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
+                    areas.areas[id] = .init(frame: $0, resolve: resolve)
+                }
+                .onDisappear { areas.areas[id] = nil }
+        } else { content }
+    }
+
+    private func line(_ target: FileDropTarget) -> Alignment? {
+        switch target {
+        case .beside(_, let after), .besideFolder(_, _, let after): after ? .bottom : .top
+        case .into, .top: nil
+        }
+    }
+}
+
+private struct FileDropList: ViewModifier {
+    let enabled: Bool
+    let areas: FileDropAreas
+    @Binding var hover: FileDropHover?
+    let perform: (FileDropTarget) -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { areas.list = $0 }
+                .overlay { FileDropLayer(areas: areas, hover: $hover, perform: perform).accessibilityHidden(true) }
+        } else { content }
+    }
+}
+
+/// List keeps drags that start in its rows to itself, so this clear layer above
+/// it takes the drop. Touches pass through to the list.
+private struct FileDropLayer: UIViewRepresentable {
+    let areas: FileDropAreas
+    @Binding var hover: FileDropHover?
+    let perform: (FileDropTarget) -> Void
+
+    func makeUIView(context: Context) -> LayerView { LayerView() }
+    func updateUIView(_ view: LayerView, context: Context) { view.layerState = self }
+
+    final class LayerView: UIView, UIDropInteractionDelegate {
+        var layerState: FileDropLayer?
+        private var y: CGFloat = 0
+        private var scrolling: CADisplayLink?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            addInteraction(UIDropInteraction(delegate: self))
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            switch event?.type {
+            case .touches, .motion, .remoteControl, .presses, .scroll, .hover, .transform: nil
+            default: bounds.contains(point) ? self : nil
+            }
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+            session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifiers: [FileDragSource.type.identifier])
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+            y = session.location(in: self).y
+            updateScrolling()
+            return UIDropProposal(operation: updateHover() == nil ? .cancel : .move)
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) { finish() }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) { finish() }
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+            y = session.location(in: self).y
+            let target = layerState?.areas.hover(at: CGPoint(x: 0, y: y))?.target
+            finish()
+            if let target { layerState?.perform(target) }
+        }
+
+        @discardableResult private func updateHover() -> FileDropHover? {
+            guard let layerState else { return nil }
+            let next = layerState.areas.hover(at: CGPoint(x: 0, y: y))
+            if layerState.hover != next { layerState.hover = next }
+            return next
+        }
+        private func finish() {
+            scrolling?.invalidate()
+            scrolling = nil
+            if layerState?.hover != nil { layerState?.hover = nil }
+        }
+
+        // MARK: Scrolling near the edges
+
+        private var speed: CGFloat {
+            let edge: CGFloat = 70
+            let top = safeAreaInsets.top + edge, bottom = bounds.height - safeAreaInsets.bottom - edge
+            if y < top { return -min((top - y) / edge, 1) * 600 }
+            if y > bottom { return min((y - bottom) / edge, 1) * 600 }
+            return 0
+        }
+        private func updateScrolling() {
+            if speed == 0 { scrolling?.invalidate(); scrolling = nil }
+            else if scrolling == nil {
+                scrolling = CADisplayLink(target: self, selector: #selector(scroll))
+                scrolling?.add(to: .main, forMode: .common)
+            }
+        }
+        @objc private func scroll(_ link: CADisplayLink) {
+            guard let list = listView() else { return }
+            let top = -list.adjustedContentInset.top
+            let bottom = max(top, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+            let next = min(max(list.contentOffset.y + speed * link.duration, top), bottom)
+            guard next != list.contentOffset.y else { return }
+            list.contentOffset.y = next
+            updateHover()
+        }
+        private func listView() -> UICollectionView? {
+            func find(in view: UIView) -> UICollectionView? {
+                if let list = view as? UICollectionView, list.convert(list.bounds, to: nil).intersects(convert(bounds, to: nil)) { return list }
+                for child in view.subviews { if let list = find(in: child) { return list } }
+                return nil
+            }
+            var parent = superview
+            while let current = parent {
+                if let list = find(in: current) { return list }
+                parent = current.superview
+            }
+            return nil
         }
     }
 }
