@@ -241,13 +241,15 @@ test('PDF text menu stays anchored during selection and scrolling', async () => 
   } finally { await browser?.close(); await server.close(); }
 });
 
-for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) test(`a PDF drag stays in its column and quotes, highlights and copies it as a paragraph (${name})`, async () => {
+// A PDF opens at the pane's width, so this 10 pt text is drawn at exactly 30 device pixels:
+// the size at which PDF.js once measured a font's first text three times too wide.
+for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) for (const [width, zoom, scale] of [[1200, '300%', 1], [600, '150%', 2]]) test(`a PDF drag stays in its column and quotes, highlights and copies it as a paragraph (${name}, ${zoom} at ${scale}x)`, async () => {
   const server = await browserHarness(import.meta.url).createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
     await server.listen();
     browser = await engine.launch();
-    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    const page = await browser.newPage({ deviceScaleFactor: scale, viewport: { width, height: 900 } });
     await page.addInitScript(() => localStorage.setItem('pdf-view:text-pdf', JSON.stringify({ zoom: 2 })));
     await page.addInitScript(`(${installTestBridge.toString()})({ tauri: { invoke: async command => {
       if (command === 'get_content') return { state: [], updates: [], files: [] };
@@ -259,6 +261,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) test(
     const viewer = page.locator('#viewer');
     const line = text => viewer.locator('.textLayer span').filter({ hasText: text });
     await line('The left column').waitFor();
+    assert.equal(await viewer.getByLabel('Zoom level').textContent(), zoom);
     const start = await line('The left column').boundingBox(), end = await line('line and closes').boundingBox();
     await page.mouse.move(start.x + 1, start.y + start.height / 2);
     await page.mouse.down();
