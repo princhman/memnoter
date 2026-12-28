@@ -616,7 +616,7 @@ private struct FileDragSource: ViewModifier {
                         Label {
                             Text(document.displayName)
                         } icon: {
-                            Image(systemName: document.symbol).foregroundStyle(document.fileColor)
+                            Image(systemName: document.symbol)
                         }
                     case .folder(let folder, _):
                         Label(folder.name, systemImage: "folder")
@@ -624,8 +624,10 @@ private struct FileDragSource: ViewModifier {
                 }
                 .lineLimit(1).truncationMode(.middle)
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                // The drag snapshot otherwise shows the target name and insertion line through the label.
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                // iPadOS fades drag previews. Invert the row colours so the
+                // lifted name stays legible over the destination text.
+                .foregroundStyle(Color(uiColor: .systemBackground))
+                .background(Color.primary, in: RoundedRectangle(cornerRadius: 12))
             }
         } else { content }
     }
