@@ -1,3 +1,4 @@
+import { highlight, usePassage } from "@/lib/agent/citation";
 import { DocumentZoom } from "./document-zoom";
 import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
 import { PDF_CANVAS_MARGIN, PdfCanvasLayer, writingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
@@ -241,6 +242,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const quoteRegions = usePdfQuoteRegions(doc.moduleId, doc.id, paneModuleId);
   const navigateToQuote = usePdfQuoteNavigation(doc.moduleId);
   const root = useRef<HTMLDivElement>(null);
+  usePassage(doc.id, ({ page, text }) => highlight(root.current?.querySelector(`[data-pdf-page="${page}"] .textLayer`), text));
   const pageInput = useRef<HTMLInputElement>(null);
   const [selecting, setSelecting] = useState(false);
   const annotations = usePdfAnnotations(doc.id);

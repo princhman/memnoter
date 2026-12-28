@@ -31,6 +31,7 @@ export type AgentContext = {
 };
 
 export type OpenTarget = {
+  passage?: import("./citation.ts").Passage;
   moduleId?: string; headingRef?: string; documentId?: string; page?: number; questionId?: string;
   /** The module's question bank rather than its note. */
   questions?: boolean;
@@ -54,6 +55,9 @@ export class ToolImage {
 }
 
 export type Plan = {
+  citation?: string;
+  /** A readable result when approval requires showing the raw source. */
+  diff?: { removes?: string; adds?: string };
   kind: ToolKind;
   /** What the chat shows, in plain words: "Read Linear algebra". */
   activity: string;
@@ -101,7 +105,7 @@ export function checkArguments(definition: Tool, args: Args) {
 }
 
 const read = (activity: string, run: Plan["run"]): Plan => ({ kind: "read", activity, run });
-const change = (kind: "write" | "delete", activity: string, ask: string, run: Plan["run"], extra?: Pick<Plan, "removes" | "adds" | "target">): Plan => ({ kind, activity, ask, run, ...extra });
+const change = (kind: "write" | "delete", activity: string, ask: string, run: Plan["run"], extra?: Pick<Plan, "removes" | "adds" | "target" | "diff">): Plan => ({ kind, activity, ask, run, ...extra });
 
 // Enough of the first line to find the block again.
 const findable = (markdown: string) => markdown.split("\n").map(line => line.replace(/^[#>\-*\d.\s]+|[*_`$].*$|::.*$/g, "").trim()).find(line => line.length > 2)?.slice(0, 40);
@@ -310,7 +314,7 @@ const xmlText = (xml: string, paragraph: string) => xml
   .join("\n")
   .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 
-async function officeText(document: DocumentRecord) {
+async function officeText(document: DocumentRecord, slide?: number, path?: string) {
   if (["markdown", "docx", "pptx"].includes(document.kind)) await flushOpenDocument(document.id);
   if (document.kind === "markdown") return new TextDecoder("utf-8", { fatal: true }).decode(await fileBytes(document.id));
   const { default: JSZip } = await import("jszip");
@@ -318,9 +322,11 @@ async function officeText(document: DocumentRecord) {
   if (document.kind === "docx") return xmlText(await zip.file("word/document.xml")!.async("string"), "</w:p>");
   if (document.kind === "latex") {
     const sources = Object.keys(zip.files).filter(name => /\.(tex|bib)$/i.test(name)).sort();
+    if (path) return sources.includes(path) ? zip.file(path)!.async("string") : "";
     return (await Promise.all(sources.map(async name => `% ${name}\n${await zip.file(name)!.async("string")}`))).join("\n\n");
   }
   const slides = await slideOrder(zip);
+  if (slide !== undefined) return slides[slide - 1] ? xmlText(await zip.file(slides[slide - 1])!.async("string"), "</a:p>") : "";
   return (await Promise.all(slides.map(async (name, index) => `Slide ${index + 1}\n${xmlText(await zip.file(name)!.async("string"), "</a:p>")}`))).join("\n\n");
 }
 
@@ -379,6 +385,33 @@ export const TOOLS: Tool[] = [
         }
         return `${module.name} (${module.id})\n${lines.join("\n")}${index < blocks.length ? `\nMore from offset ${index}.` : ""}`;
       }));
+    }),
+  tool("cite_source", "Show a clickable citation in chat. Quote a unique exact phrase within one paragraph, without Markdown formatting. For notes give moduleId and block ref. For files give documentId, plus page for PDF or slide (1-based), or path for LaTeX.",
+    { moduleId: text(), ref: text(), documentId: text(), page: number(), path: text(), quote: text() }, ["quote"], async (args, host) => {
+      const citation = args.quote.trim();
+      if (!citation || citation.length > 500) throw new Error("Quote between 1 and 500 characters.");
+      const normalize = (value: string) => value.replace(/\s+/g, " ");
+      const check = (source: string) => {
+        const text = normalize(source), phrase = normalize(citation);
+        if (!text.includes(phrase) || text.indexOf(phrase) !== text.lastIndexOf(phrase)) throw new Error("Choose an exact, unique quote from this source.");
+        return "Citation shown.";
+      };
+      if (!args.documentId) {
+        const module = await moduleOf(args, host);
+        const [block] = await targets(host, module.id, [args.ref]);
+        return { ...read(module.name, async () => check(block.node.textContent)), citation,
+          target: { moduleId: module.id, passage: { text: citation, ref: args.ref } } };
+      }
+      const file = await documentOf(args.documentId);
+      const page = file.kind === "pdf" || file.kind === "pptx" ? args.page : undefined;
+      if (["pdf", "pptx"].includes(file.kind) && !(page >= 1)) throw new Error("Give a page or slide number.");
+      if (file.kind === "latex" && !args.path) throw new Error("Give the LaTeX source path.");
+      if (file.kind === "recording" || file.kind === "handwriting") throw new Error("This file has no searchable text.");
+      const label = file.name + (page ? (file.kind === "pdf" ? " · p. " : " · slide ") + page : "");
+      return { ...read(label, async () => check(file.kind === "pdf"
+        ? await withPdf(file.id, pdf => pageText(pdf, page - 1))
+        : await officeText(file, page, args.path))), citation,
+        target: { documentId: file.id, page: file.kind === "pdf" ? page : undefined, passage: { text: citation, page, path: args.path } } };
     }),
   tool("read_image", "Look at a picture in a note. imageId comes from a mention.", { moduleId: text(), imageId: text() }, ["imageId"], async (args, host) => {
     const module = await moduleOf(args, host);
@@ -620,7 +653,7 @@ export const TOOLS: Tool[] = [
           await call("worksheet_mark", { moduleId: module.id, attemptId: args.worksheetId, revisionId: args.revisionId, leafPartId: args.partId, outOf: args.outOf, marks: args.marks });
           await refreshMarks(module.id);
           return "Marked.";
-        }), { target: { moduleId: module.id, questions: true } });
+        }), { diff: { removes: previous && previous.join("/"), adds: `${args.marks}/${args.outOf}` }, target: { moduleId: module.id, questions: true } });
     }),
 
   tool("list_files", "Files including Markdown, Word, slides, PDF and LaTeX. folderId is the folder each is in.", { moduleId: text(), offset: number() }, [], async args =>
@@ -663,7 +696,8 @@ export const TOOLS: Tool[] = [
           await call("save_file_folder_item", { item: { kind: "placement", id: document.id, folder_id: folder?.id ?? null, sort_order: saved?.sort_order ?? 0 } });
           await queryClient.invalidateQueries({ queryKey: documentsKey });
           return "Moved.";
-        }), { target: { documentId: document.id } });
+        }), { diff: { removes: folders.find(item => item.id === locations.get(document.id))?.name ?? "Files", adds: folder?.name ?? "Files" },
+          target: { documentId: document.id } });
     }),
   tool("read_file", "Read a file's text. PDFs come page by page. query returns only the places that mention it.",
     { documentId: text(), page: number("first PDF page"), offset: number("first character, other files"), query: text() }, ["documentId"], async args => {
@@ -676,7 +710,7 @@ export const TOOLS: Tool[] = [
       const module = await moduleOf(args, host);
       return change("write", `Created ${args.name}`, `Create ${args.name} (${args.kind}) in ${module.name}`,
         () => createFile(module.id, args.kind, args.name, args.markdown),
-        { adds: args.markdown, target: result => ({ documentId: result.documentId }) });
+        { adds: args.markdown || args.name, target: result => ({ documentId: result.documentId }) });
     }),
   tool("read_file_source", "Read editable Markdown or Office XML for a module file. Returns contentId and editable parts (slides in display order, then notes). Defaults to the first part.",
     { documentId: text(), part: text(), offset: number("character offset") }, ["documentId"], async args => {
@@ -699,9 +733,13 @@ export const TOOLS: Tool[] = [
       const next = source.slice(0, at) + args.after + source.slice(at + before.length);
       if (next === source) throw new Error("The file already contains that text.");
       const bytes = await encode(next);
+      const paragraph = file.kind === "docx" ? "</w:p>" : "</a:p>";
+      const oldText = part && xmlText(source, paragraph);
+      const newText = part && xmlText(next, paragraph);
+      const diff = oldText !== newText ? { removes: oldText, adds: newText } : undefined;
       return change(before ? "delete" : "write", `Edited ${file.name}`, `Edit ${file.name}${part ? " (" + part + ")" : ""}`,
         () => saveFile(file, args.contentId, bytes),
-        { removes: before, adds: args.after, target: { documentId: file.id } });
+        { removes: before, adds: args.after, diff, target: { documentId: file.id } });
     }),
   tool("arrange_slides", "Change a module presentation using contentId from read_file_source. Slide numbers start at 1. Add or duplicate after slide. For move, to is the final slide number.",
     { documentId: text(), contentId: text(), action: choice(["add", "duplicate", "move", "delete"]), slide: number(), to: number() },
@@ -775,6 +813,7 @@ export const TOOLS: Tool[] = [
     const redated = args.dueOn !== undefined && !!todo.dueOn && args.dueOn !== todo.dueOn;
     const kind = args.delete || retitled || redated ? "delete" : "write";
     const removes = [args.delete || retitled ? todo.title : "", redated ? `Due ${todo.dueOn}` : ""].filter(Boolean).join("\n");
+    const completion = args.done === undefined || args.delete ? undefined : args.done ? "Completed" : "Open";
     const adds = args.delete ? "" : [retitled ? args.title : "", redated && args.dueOn ? `Due ${args.dueOn}` : ""].filter(Boolean).join("\n");
     return change(kind, args.delete ? "Deleted a todo" : "Updated a todo", `${args.delete ? "Delete" : "Change"} a todo`, async () => {
       if (args.delete) deleteTodo(todo.id);
@@ -783,7 +822,8 @@ export const TOOLS: Tool[] = [
         if (args.done !== undefined) completeTodo(todo.id, args.done);
       }
       return "Done.";
-    }, { removes: removes || undefined, adds: adds || (args.delete ? undefined : args.title), target: { todos: true } });
+    }, { removes: removes || undefined, adds: adds || (args.delete ? undefined : args.title),
+      diff: completion ? { removes: [removes, todo.completedAt ? "Completed" : "Open"].filter(Boolean).join("\n"), adds: [adds, completion].filter(Boolean).join("\n") } : undefined, target: { todos: true } });
   }),
 
   tool("open", "Show the user something: a module's note (headingRef jumps to a section), a file (page) or a question.",

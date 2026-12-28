@@ -1,3 +1,4 @@
+import { highlight, usePassage } from "@/lib/agent/citation";
 import { ArrowLeft, FolderOpen, Pencil, Search } from "lucide-react";
 import type { Transaction } from "@tiptap/pm/state";
 import { getSchema, type Editor, type JSONContent } from "@tiptap/core";
@@ -225,6 +226,7 @@ function MarkdownEditor({ model, editable, root, path, fullscreen, id, onEditor 
 export function MarkdownDocument({ doc, leading, trailing, fullscreen = false }: ComponentProps<typeof PdfViewer>) {
   const navigate = useNavigate();
   const root = useRef<HTMLDivElement>(null);
+  usePassage(doc.id, ({ text }) => highlight(root.current?.querySelector(".tiptap"), text));
   const [session] = useState(() => openWordDocument(doc));
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [model, setModel] = useState<Model>();

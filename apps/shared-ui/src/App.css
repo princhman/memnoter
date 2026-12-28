@@ -2917,3 +2917,5 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .agent-reply :is(th, td):first-child { padding-left: 0.5rem; }
 .agent-reply .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.25rem 0; margin: 0; }
 .agent-reply hr { display: none; }
+
+::highlight(agent-source) { background-color: rgb(250 204 21 / 55%); }
