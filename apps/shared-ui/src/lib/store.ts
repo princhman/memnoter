@@ -49,6 +49,8 @@ type appState = {
   paragraphSpacing: ParagraphSpacing;
   // Todos can have a deadline as well as the day they are planned for.
   todoDeadlines: boolean;
+  // Clozes look like plain text except in the block holding the caret.
+  hideClozeHighlights: boolean;
 };
 
 declare global {
@@ -62,7 +64,7 @@ const SIDEBAR_HEADING_DEPTH_KEY = "app-preference:sidebarHeadingDepth";
 const PARAGRAPH_SPACING_KEY = "app-preference:paragraphSpacing";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline", "todoDeadlines"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline", "todoDeadlines", "hideClozeHighlights"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -85,6 +87,7 @@ const defaultState: appState = {
   sidebarHeadingDepth: 1,
   paragraphSpacing: "normal",
   todoDeadlines: false,
+  hideClozeHighlights: false,
 };
 
 function parseParagraphSpacing(value: unknown): ParagraphSpacing {
@@ -149,7 +152,7 @@ export function saveState() {
   window.clearTimeout(saveTimeout);
   saveTimeout = undefined;
   if (capabilities.nativeViewState) {
-    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, todoDeadlines: _deadlines, ...viewState } = appStore.state;
+    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, todoDeadlines: _deadlines, hideClozeHighlights: _clozes, ...viewState } = appStore.state;
     postNativeEvent("viewState", viewState);
     return;
   }
@@ -307,6 +310,10 @@ export function setParagraphSpacing(value: string) {
   appStore.setState(state => ({ ...state, paragraphSpacing }));
 }
 
+export function setHideClozeHighlights(enabled: boolean) {
+  setPreference("hideClozeHighlights", enabled);
+}
+
 export function setSwipeToNavigate(enabled: boolean) {
   setPreference("swipeToNavigate", enabled);
 }
@@ -347,14 +354,19 @@ if (capabilities.nativeViewState) {
   });
 }
 
-// The Editor setting reaches notes and agent replies through one CSS variable.
+// Editor settings reach notes and agent replies through CSS.
 if (typeof document !== "undefined" && isTauri()) {
-  const apply = (spacing: ParagraphSpacing) => document.documentElement.style.setProperty("--paragraph-spacing", String(paragraphSpacings[spacing]));
-  apply(appStore.state.paragraphSpacing);
-  let applied = appStore.state.paragraphSpacing;
+  const root = document.documentElement;
+  const apply = ({ paragraphSpacing, hideClozeHighlights }: appState) => {
+    root.style.setProperty("--paragraph-spacing", String(paragraphSpacings[paragraphSpacing]));
+    root.toggleAttribute("data-hide-cloze-highlights", hideClozeHighlights);
+  };
+  let applied = appStore.state;
+  apply(applied);
   appStore.subscribe(() => {
-    if (appStore.state.paragraphSpacing === applied) return;
-    applied = appStore.state.paragraphSpacing;
-    apply(applied);
+    const state = appStore.state;
+    if (state.paragraphSpacing === applied.paragraphSpacing && state.hideClozeHighlights === applied.hideClozeHighlights) return;
+    applied = state;
+    apply(state);
   });
 }

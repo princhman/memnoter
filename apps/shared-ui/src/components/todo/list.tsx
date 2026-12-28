@@ -280,7 +280,7 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
   return (
     <div ref={root} data-long={rowIds.length > LONG || undefined} className="group/list relative">
       {deadlines && (
-        <div ref={dates} aria-hidden="true" className="pointer-events-none invisible absolute top-0 right-0 grid h-0 min-w-6 overflow-hidden px-1 text-xs whitespace-nowrap tabular-nums">
+        <div ref={dates} aria-hidden="true" className="pointer-events-none invisible absolute top-0 right-0 grid h-0 min-w-6 overflow-hidden border border-transparent px-1 text-xs whitespace-nowrap tabular-nums">
           {dateLabels.map(label => <span key={label}>{label}</span>)}
         </div>
       )}

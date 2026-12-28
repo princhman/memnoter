@@ -44,6 +44,8 @@ export const settingsCopy = {
     "In notes and agent chat replies.", "line spacing paragraph gap compact relaxed"),
   todoDeadlines: setting("todo-deadlines", "Deadlines",
     "Give a todo a deadline as well as the day you plan to do it. It appears in Today when its deadline comes.", "todo due date task"),
+  hideClozeHighlights: setting("hide-cloze-highlights", "Hide cloze highlights",
+    "Show a cloze's highlight only while the cursor is on its line.", "flashcards cards underline background"),
   spelling: setting("spelling", "Spelling language",
     "The language the editor checks spelling in. Changes apply after you quit and reopen Memnoter."),
   learnAhead: setting("learn-ahead", "Learn ahead",
