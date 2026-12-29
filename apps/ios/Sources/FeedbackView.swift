@@ -158,10 +158,14 @@ struct FeedbackView: View {
         Section {
             if model.draft.screenshot != nil {
                 HStack {
-                    if let thumbnail {
-                        Image(uiImage: thumbnail).resizable().scaledToFit().frame(maxHeight: 44).accessibilityHidden(true)
+                    // A label, so its text starts where the other rows' does.
+                    Label {
+                        Text("Screenshot")
+                    } icon: {
+                        ZStack { if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFit() } }
+                            .frame(width: 28, height: 40)
+                            .accessibilityHidden(true)
                     }
-                    Text("Screenshot")
                     Spacer()
                     remove("Remove screenshot", disabled: model.locked) { model.removeScreenshot() }
                 }
@@ -173,7 +177,7 @@ struct FeedbackView: View {
                     remove("Remove video", disabled: model.sending) { model.removeVideo() }
                 }
             }
-            if model.loading > 0 { ProgressView("Adding…") }
+            if model.loading > 0 { Label { Text("Adding…") } icon: { ProgressView() } }
             if model.draft.screenshot == nil || model.draft.video == nil {
                 Menu {
                     // The keyboard would come back over what was added.
@@ -183,6 +187,9 @@ struct FeedbackView: View {
                     Label(model.draft.screenshot != nil ? "Add video"
                           : model.draft.video != nil ? "Add screenshot" : "Add screenshot or video",
                           systemImage: "paperclip")
+                        // Without these, large text is cut off mid-word.
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         // A menu otherwise opens only from its text, not the whole row.
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
