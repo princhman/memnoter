@@ -26,11 +26,59 @@ struct FormattingBar: View {
     @State private var editingLink = false
     @State private var link = ""
     @State private var pickingImage = false
+    private enum Corner: String {
+        case topLeft, topRight, bottomLeft, bottomRight
+        var left: Bool { self == .topLeft || self == .bottomLeft }
+        var upper: Bool { self == .topLeft || self == .topRight }
+    }
+    @GestureState private var drag: CGSize = .zero
+    @AppStorage("ipadFormattingBarCorner") private var corner = Corner.bottomRight
+    @AppStorage("ipadFormattingBarCollapsed") private var collapsed = false
+    private let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
     private var rowWidth: CGFloat { max(36, maximumWidth - 8) }
-    private var pinnedWidth: CGFloat { session.state.inTable ? 94 : 44 }
+    private var pinnedWidth: CGFloat { (session.state.inTable ? 94 : 44) + (isPad ? 36 : 0) }
 
     var body: some View {
+        if isPad && collapsed {
+            GeometryReader { area in
+                let top = max(area.safeAreaInsets.top, session.web.safeAreaInsets.top)
+                let width = max(0, area.size.width - 44)
+                let height = max(0, area.size.height - top - 44)
+                let origin = CGPoint(x: corner.left ? 0 : width, y: corner.upper ? 0 : height)
+                let x = min(width, max(0, origin.x + drag.width))
+                let y = min(height, max(0, origin.y + drag.height))
+                Button { collapsed = false } label: {
+                    Text("Aa")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay { Circle().strokeBorder(.primary.opacity(0.08)) }
+                        .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show formatting toolbar")
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                        .updating($drag) { value, offset, _ in offset = value.translation }
+                        .onEnded { value in
+                            let left = origin.x + value.translation.width < width / 2
+                            let upper = origin.y + value.translation.height < height / 2
+                            corner = upper ? (left ? .topLeft : .topRight) : (left ? .bottomLeft : .bottomRight)
+                        }
+                )
+                .offset(x: x, y: top + y)
+            }
+            .onChange(of: corner.upper, initial: true) { _, upper in
+                session.formattingTopInset = upper ? 76 : 0
+            }
+            .onDisappear { session.formattingTopInset = 0 }
+        } else {
+            expandedBar
+        }
+    }
+
+    private var expandedBar: some View {
         HStack(spacing: 0) {
             TouchScrollingRow {
                 buttons.fixedSize(horizontal: true, vertical: false)
@@ -42,6 +90,10 @@ struct FormattingBar: View {
             if session.state.inTable {
                 tableMenu
                 divider
+            }
+            if isPad {
+                Button { collapsed = true } label: { Image(systemName: "arrow.down.right") }
+                    .buttonStyle(FormatButtonStyle()).accessibilityLabel("Collapse formatting toolbar")
             }
             Button { session.web.endEditing(true) } label: { Image(systemName: "keyboard.chevron.compact.down") }
                 .buttonStyle(FormatButtonStyle()).accessibilityLabel("Hide keyboard")

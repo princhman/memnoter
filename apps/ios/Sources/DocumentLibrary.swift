@@ -13,6 +13,8 @@ enum DocumentImport {
     /// bytes cross into the web view.
     private static let conversionLimits = ["doc": 32 * 1024 * 1024, "ppt": 50 * 1024 * 1024]
 
+    static func needsEditor(_ url: URL) -> Bool { conversionLimits[url.pathExtension.lowercased()] != nil }
+
     /// What one picked file produced: conversion warnings shown after a successful import.
     struct Outcome { var warnings: [String] = [] }
 
@@ -255,5 +257,41 @@ struct StandaloneDocumentReader: View {
             defaults.set(initial.merging(savedViews) { _, preview in preview }, forKey: "pdfViewState")
         }
         return defaults
+    }
+}
+
+/// Asks where files shared from another app should go.
+struct SharedFilesSheet: View {
+    let names: [String]
+    let modules: [NoteModule]
+    let ready: Bool
+    let choose: (String?) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                        Label(name, systemImage: "doc").lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Section("Add to") {
+                    ForEach(modules) { module in
+                        Button { choose(module.id) } label: {
+                            Label(module.name.isEmpty ? "Untitled module" : module.name, systemImage: "book.closed")
+                        }
+                    }
+                    Button { choose(nil) } label: { Label("Unassigned", systemImage: "tray") }
+                }
+                .foregroundStyle(.primary)
+                .disabled(!ready)
+            }
+            .navigationTitle(names.count == 1 ? "Add file" : "Add \(names.count) files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
     }
 }

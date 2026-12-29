@@ -133,6 +133,8 @@
 .presentation-show[data-presentation-ios] .presentation-show-list button { min-height:44px; }
 
 .presentation-editor[data-presentation-ios] .presentation-header { padding-inline:4px; overflow:hidden; }
+/* The iPad app shows these controls in its own bar. */
+.native-presentation-controls .presentation-editor[data-presentation-ios] .presentation-header { display:none; }
 .presentation-controls[data-presentation-ios] .presentation-present-label { display:none; }
 .presentation-editor[data-presentation-ios] .presentation-toolbar {
   height:44px;

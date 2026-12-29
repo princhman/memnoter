@@ -44,6 +44,11 @@ actor CoreClient {
     func raw(_ command: String, json: String = "{}") throws -> String {
         try core.dispatch(command: command, argsJson: json)
     }
+    /// A synced file's bytes, without expanding them into JSON numbers.
+    func readSyncFile(_ id: String) throws -> Data { try core.readSyncFile(fileId: id) }
+    func storeSyncFile(_ id: String, moduleId: String, fileType: String, bytes: Data, generation: String) throws -> String {
+        try core.storeSyncFile(fileId: id, moduleId: moduleId, fileType: fileType, bytes: bytes, generation: generation)
+    }
     func call<A: Encodable & Sendable, R: Decodable & Sendable>(_ command: String, _ args: A, as: R.Type = R.self) throws -> R {
         let json = String(decoding: try JSONEncoder().encode(args), as: UTF8.self)
         return try JSONDecoder().decode(R.self, from: Data(try raw(command, json: json).utf8))
@@ -64,7 +69,7 @@ actor CoreClient {
         defer { try? handle.close() }
         let size = try handle.seekToEnd()
         guard size > 0, size <= UInt64(BridgeProtocol.maxPdfBytes) else {
-            throw NSError(domain: "PDFReader", code: 2, userInfo: [NSLocalizedDescriptionKey: "PDF must be between 1 byte and 50 MB."])
+            throw NSError(domain: "PDFReader", code: 2, userInfo: [NSLocalizedDescriptionKey: "PDF must be between 1 byte and 100 MB."])
         }
         guard UInt64(args.offset) <= size else {
             throw NSError(domain: "PDFReader", code: 3, userInfo: [NSLocalizedDescriptionKey: "PDF read offset is outside the file."])
