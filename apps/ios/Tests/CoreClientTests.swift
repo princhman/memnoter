@@ -510,6 +510,23 @@ final class FileFolderLayoutTests: XCTestCase {
         XCTAssertFalse(rules.accepts(.folder(try XCTUnwrap(layout.folder(root.id)), scope: "m"), at: edge))
     }
 
+    func testMixedOwnershipAllowsSiblingReorderingButGuardsCrossParentEdges() throws {
+        let root = FileFolderRecord.folder(name: "Course", parent: nil, module: "m")
+        let child = FileFolderRecord.folder(name: "Notes", parent: root.id, module: "m")
+        let other = FileFolderRecord.folder(name: "Worksheets", parent: nil, module: "m")
+        let nested = FileFolderRecord.folder(name: "Answers", parent: other.id, module: "m")
+        let layout = FileFolderLayout(items: [root, child, other, nested, .placement("doc", in: nested.id, sortOrder: 0)],
+                                      documentIds: ["doc"])
+        let doc = LibraryDocument(id: "doc", moduleId: "other", moduleName: "", name: "A.pdf",
+                                  kind: "pdf", size: 1, pageCount: nil, createdAt: 0, available: true)
+        let source = FileMoveSource.folder(try XCTUnwrap(layout.folder(other.id)), scope: "m")
+        let edge = FileDropTarget.besideFolder(child.id, scope: "m", after: false)
+        let rules = FileDropRules(layout: layout, documents: [doc], canChangeOwner: false)
+        XCTAssertTrue(rules.accepts(source, at: .besideFolder(root.id, scope: "m", after: true)))
+        XCTAssertFalse(rules.accepts(source, at: edge))
+        XCTAssertTrue(FileDropRules(layout: layout, documents: [doc], canChangeOwner: true).accepts(source, at: edge))
+    }
+
     func testDeletedFolderReleasesFilesAndSubfoldersToLiveParent() {
         let root = FileFolderRecord.folder(name: "Course", parent: nil, module: "m")
         var old = FileFolderRecord.folder(name: "Old", parent: root.id, module: "m")

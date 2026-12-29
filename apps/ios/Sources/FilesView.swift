@@ -300,8 +300,8 @@ struct FilesView: View {
                 if case .folder = dragged {
                     let before = FileDropTarget.besideFolder(folder.id, scope: scope, after: false)
                     let after = FileDropTarget.besideFolder(folder.id, scope: scope, after: true)
-                    if y < height * 0.3, accepts(before) { return before }
-                    if y > height * 0.7, accepts(after) { return after }
+                    if y < height * 0.3 { return before }
+                    if y > height * 0.7 { return after }
                 }
                 return .into(folder: folder.id, scope: scope)
             })

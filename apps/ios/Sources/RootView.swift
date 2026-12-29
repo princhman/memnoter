@@ -846,7 +846,7 @@ struct RootView: View {
                                 // when it overlaps this editor column.
                                 let keyboardInset = editorFrame.intersects(keyboardFrame) ? max(0, editorFrame.maxY - keyboardFrame.minY) : 0
                                 Color.clear
-                                    .onChange(of: keyboardInset + (showBar ? 76 : 0) + (session.worksheetDrawing.request != nil ? available.size.height * min(worksheetDrawerMaximum(available.size.height) / max(1, available.size.height), max(max(0.18, 420 / max(1, available.size.height)), worksheetDrawingHeight)) : 0), initial: true) { _, overlap in
+                                    .onChange(of: keyboardInset + (showBar && session.formattingTopInset == 0 ? 76 : 0) + (session.worksheetDrawing.request != nil ? available.size.height * min(worksheetDrawerMaximum(available.size.height) / max(1, available.size.height), max(max(0.18, 420 / max(1, available.size.height)), worksheetDrawingHeight)) : 0), initial: true) { _, overlap in
                                         if !session.drawerGestureActive { session.bottomInset = overlap }
                                     }
                                 if showBar {
@@ -2116,7 +2116,11 @@ struct RootView: View {
                     else {
                         session.onReady = { [weak session] in
                             guard let session else { return }
-                            Task { do { try await session.openQuestions(questionScope) } catch { store.error = String(describing: error) } }
+                            Task {
+                                do { try await session.openQuestions(questionScope) }
+                                catch is CancellationError { return }
+                                catch { store.error = String(describing: error) }
+                            }
                         }
                     }
                     guard canContinue() else { return }
@@ -2132,9 +2136,16 @@ struct RootView: View {
                     try await session.open(destination)
                 } else if store.modules.contains(where: { $0.id == destination }), let session {
                     if session.ready { try await session.open(destination) }
-                    else { session.onReady = { [weak session] in
-                        guard let session else { return }
-                        Task { do { try await session.open(destination) } catch { store.error = String(describing: error) } } } }
+                    else {
+                        session.onReady = { [weak session] in
+                            guard let session else { return }
+                            Task {
+                                do { try await session.open(destination) }
+                                catch is CancellationError { return }
+                                catch { store.error = String(describing: error) }
+                            }
+                        }
+                    }
                 }
                 guard canContinue() else { return }
                 let moduleExists = store.modules.contains { $0.id == destination }

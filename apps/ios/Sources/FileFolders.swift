@@ -268,7 +268,8 @@ struct FileDropRules: Sendable {
             return allows(moving, in: nil, scope: scope)
         case (.folder(let moving, let from), .besideFolder(let id, let scope, _)):
             guard let anchor = layout.folder(id), !layout.isInside(id, moving.id) else { return false }
-            return from == scope || allows(moving, from: from, in: anchor.parentId, scope: scope)
+            if from == scope && anchor.parentId == moving.parentId { return true }
+            return canPlace(moving, in: scope)
         case (.folder(let moving, let from), .into(let folder, let scope)):
             return !layout.isInside(folder, moving.id) && allows(moving, from: from, in: folder, scope: scope)
         case (.folder(let moving, let from), .top(let scope)):
@@ -285,6 +286,11 @@ struct FileDropRules: Sendable {
 
     private func allows(_ folder: FileFolder, from: String, in parent: String?, scope: String) -> Bool {
         if from == scope { return folder.parentId != parent }
+        return canPlace(folder, in: scope)
+    }
+
+    // place_folder also assigns every document in the subtree to the target module.
+    private func canPlace(_ folder: FileFolder, in scope: String) -> Bool {
         return canChangeOwner || documents.allSatisfy { document in
             document.moduleId == scope || !(layout.locations[document.id].map { layout.isInside($0, folder.id) } ?? false)
         }
