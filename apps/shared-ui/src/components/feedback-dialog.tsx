@@ -1,48 +1,31 @@
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { Film, Play, Trash2 } from "lucide-react";
+import { Film, Paperclip, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { feedbackEmail } from "@/components/beta-notice";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { openExternalLink } from "@/lib/backend";
 import {
-  cancelVideoUpload, editFeedbackDraft, feedbackDrafts, isAttachable, readAttachment, sendFeedback, system,
-  type FeedbackDraft, type FeedbackKind,
+  cancelVideoUpload, editFeedbackDraft, feedbackDraft, isAttachable, readAttachment, sendFeedback, system,
+  type FeedbackDraft,
 } from "@/lib/feedback";
 import { formatKeys, isComposingKey } from "@/lib/shortcuts";
 
-const copy = {
-  bug: {
-    title: "Report a bug",
-    placeholder: "What happened, and what did you expect?",
-    videoHint: "A video is very helpful for understanding what went wrong.",
-    sent: "Thank you, your report was sent",
-    videoFailed: "Your report was sent, but the video didn't upload.",
-    uploading: "Report sent. Closing cancels the video.",
-    unsent: "Your bug report was not sent",
-  },
-  idea: {
-    title: "Send feedback",
-    placeholder: "What would make Memnoter better?",
-    videoHint: undefined,
-    sent: "Thank you, your feedback was sent",
-    videoFailed: "Your feedback was sent, but the video didn't upload.",
-    uploading: "Feedback sent. Closing cancels the video.",
-    unsent: "Your feedback was not sent",
-  },
-};
+const videoFailedText = "Your message was sent, but the video didn't upload.";
 
-function emailInstead(kind: FeedbackKind, version: string | undefined, draft: FeedbackDraft) {
+// Focus is a thin solid line, calmer than the thick ring other fields take.
+const focusClass = "outline-none focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-0";
+// Both fields look alike.
+const fieldClass = `rounded-lg border-0 bg-muted text-sm placeholder:text-muted-foreground ${focusClass}`;
+
+function emailInstead(version: string | undefined, draft: FeedbackDraft) {
   const files = [draft.screenshot && "screenshot", draft.video && "video"].filter(Boolean).join(" and ");
   const attach = files ? `(Please add your ${files} to this email.)\n\n` : "";
   const body = `${draft.message.trim()}\n\n${attach}---\nMemnoter ${version ?? "unknown version"} on ${system}`;
-  const subject = kind === "bug" ? `subject=${encodeURIComponent("Bug report")}&` : "";
-  openExternalLink(`mailto:${feedbackEmail}?${subject}body=${encodeURIComponent(body)}`);
+  openExternalLink(`mailto:${feedbackEmail}?subject=Memnoter&body=${encodeURIComponent(body)}`);
 }
 
 const attachmentTypes = "image/png,image/jpeg,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm";
@@ -64,7 +47,7 @@ function VideoThumbnail({ file }: { file: File }) {
     {/* Clipped while it has no frame, so it cannot cover the buttons beside it. */}
     {url && <span className={frame ? "relative flex" : "absolute size-0 overflow-hidden opacity-0"}>
       <video src={url} muted playsInline preload="auto" aria-label="Video preview"
-        className="h-12 w-auto max-w-24 rounded-md bg-muted object-contain p-1"
+        className="h-10 w-auto max-w-20 rounded-md bg-muted object-contain p-1"
         onLoadedMetadata={event => { event.currentTarget.currentTime = Math.min(0.1, event.currentTarget.duration); }}
         onLoadedData={event => setFrame(event.currentTarget.videoWidth > 0)} />
       {/* Tells it apart from the screenshot beside it. */}
@@ -72,10 +55,8 @@ function VideoThumbnail({ file }: { file: File }) {
     </span>}
     {!frame && <span className="flex min-w-0 items-center gap-2 text-xs">
       <Film aria-hidden="true" className="size-4 shrink-0" />
-      <span className="min-w-0">
-        <span className="block max-w-28 truncate">{file.name}</span>
-        <span className="block text-muted-foreground">{fileSize(file.size)}</span>
-      </span>
+      <span className="max-w-28 truncate">{file.name}</span>
+      <span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span>
     </span>}
   </>;
 }
@@ -88,20 +69,18 @@ function RemoveAttachment({ name, disabled, onClick }: { name: string; disabled:
   </IconTooltip>;
 }
 
-export function FeedbackDialog({ kind, open, onClose, version, helpTrigger }: {
-  kind: FeedbackKind;
+export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
   open: boolean;
   onClose: () => void;
   version: string | undefined;
   helpTrigger: RefObject<HTMLButtonElement | null>;
 }) {
-  const id = useId();
-  const current = useSelector(feedbackDrafts, drafts => drafts[kind]);
+  const current = useSelector(feedbackDraft, draft => draft);
   // Sending clears the draft as the window closes, which must not blank it mid-animation.
   const held = useRef(current);
   if (open) held.current = current;
   const draft = held.current;
-  // The report is with the server, and only the video is still to go.
+  // The message is with the server, and only the video is still to go.
   const videoFailed = draft.reported && !draft.sending;
   const locked = draft.sending || draft.reported;
   const [fileProblem, setFileProblem] = useState<string>();
@@ -113,19 +92,19 @@ export function FeedbackDialog({ kind, open, onClose, version, helpTrigger }: {
     messageField.current = field;
     field?.setSelectionRange(field.value.length, field.value.length);
   }, []);
-  const shown = useRef<FeedbackKind>(undefined);
-  shown.current = open ? kind : undefined;
+  const shown = useRef(open);
+  shown.current = open;
 
   const attach = useCallback(async (files: File[]) => {
-    const { sending, reported } = feedbackDrafts.state[kind];
+    const { sending, reported } = feedbackDraft.state;
     if (sending || reported) return;
     let problem: string | undefined;
     for (const file of files) {
-      try { editFeedbackDraft(kind, await readAttachment(file)); }
+      try { editFeedbackDraft(await readAttachment(file)); }
       catch (error) { problem = (error as Error).message; }
     }
     setFileProblem(problem);
-  }, [kind]);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -148,21 +127,29 @@ export function FeedbackDialog({ kind, open, onClose, version, helpTrigger }: {
   }, [open, attach]);
 
   async function send() {
-    await sendFeedback(kind, version, () => {
-      if (shown.current === kind) onClose();
-      toast.success(copy[kind].sent);
+    await sendFeedback(version, () => {
+      if (shown.current) onClose();
+      toast.success("Thank you, your message was sent");
     });
     // Closed before it finished, so the window cannot say what went wrong.
-    if (shown.current === kind) return;
-    const { reported, error } = feedbackDrafts.state[kind];
-    if (reported) toast.error(copy[kind].videoFailed, { description: "It is kept under Help." });
-    else if (error) toast.error(copy[kind].unsent, { description: "It is kept under Help." });
+    if (shown.current) return;
+    const { reported, error } = feedbackDraft.state;
+    if (reported) toast.error(videoFailedText, { description: "It is kept under Help." });
+    else if (error) toast.error("Your message was not sent", { description: "It is kept under Help." });
   }
 
   function close() {
-    cancelVideoUpload(kind);
+    cancelVideoUpload();
     onClose();
   }
+
+  const uploading = draft.sending && draft.progress !== null;
+  const problem = fileProblem ?? (videoFailed ? videoFailedText : uploading ? undefined : draft.error ?? undefined);
+  const status = problem ?? (uploading ? "Message sent. Closing cancels the video." : "Includes app version and system");
+  // The tooltip has what the line leaves out: the values sent, or why the video failed.
+  // It stays away when it would only repeat the line.
+  const detail = fileProblem ?? ((videoFailed ? draft.error || videoFailedText : problem)
+    ?? `Memnoter ${version ?? "unknown"} on ${system}`);
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) close(); }}>
@@ -185,80 +172,72 @@ export function FeedbackDialog({ kind, open, onClose, version, helpTrigger }: {
           event.preventDefault();
           void attach(files);
         }}>
-        <form ref={form} className="flex flex-col gap-4" onSubmit={event => {
+        <form ref={form} className="flex flex-col gap-3" onSubmit={event => {
           event.preventDefault();
+          setFileProblem(undefined);
           void send();
         }}>
-          <DialogHeader><DialogTitle>{copy[kind].title}</DialogTitle></DialogHeader>
-          <FieldGroup>
-            <Field>
-              <Label htmlFor={`${id}-message`}>Message</Label>
-              <textarea id={`${id}-message`} ref={attachMessageField} required value={draft.message} readOnly={locked}
-                placeholder={copy[kind].placeholder}
-                className="h-32 w-full resize-none rounded-lg bg-muted p-2.5 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
-                onChange={event => editFeedbackDraft(kind, { message: event.target.value })} />
-            </Field>
-            <Field>
-              <Label htmlFor={`${id}-email`}>Email (optional)</Label>
-              <Input id={`${id}-email`} type="email" autoComplete="email" maxLength={254} value={draft.email}
-                readOnly={locked} aria-describedby={`${id}-email-hint`}
-                onChange={event => editFeedbackDraft(kind, { email: event.target.value })} />
-              <p id={`${id}-email-hint`} className="text-xs text-muted-foreground">Only used to reply to you.</p>
-            </Field>
-            <Field aria-labelledby={`${id}-files`}>
-              <Label id={`${id}-files`}>Screenshot or video (optional)</Label>
-              {copy[kind].videoHint && <p className="text-xs text-muted-foreground">{copy[kind].videoHint}</p>}
-              {/* One row of one height, so attaching and removing move nothing. */}
-              <div className="flex h-12 items-center gap-3">
-                <input ref={filePicker} type="file" hidden multiple accept={attachmentTypes} onChange={event => {
-                  const files = Array.from(event.target.files ?? []);
-                  event.target.value = "";
-                  void attach(files);
+          <DialogHeader><DialogTitle>Contact us</DialogTitle></DialogHeader>
+          <div className="flex flex-col gap-2">
+            <textarea ref={attachMessageField} aria-label="Message" required value={draft.message} readOnly={locked}
+              placeholder="What happened, or what would you like to see?"
+              className={`h-32 w-full resize-none p-2.5 ${fieldClass}`}
+              onChange={event => editFeedbackDraft({ message: event.target.value })} />
+            <Input aria-label="Email (optional)" type="email" autoComplete="email" maxLength={254} value={draft.email}
+              readOnly={locked} placeholder="Email, if you'd like a reply" className={fieldClass}
+              onChange={event => editFeedbackDraft({ email: event.target.value })} />
+          </div>
+          <div className="flex flex-col">
+            {/* One row of one height, so attaching and removing move nothing. */}
+            <div className="flex h-10 items-center gap-3">
+              <input ref={filePicker} type="file" hidden multiple accept={attachmentTypes} onChange={event => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                void attach(files);
+              }} />
+              {draft.screenshot && <div className="flex shrink-0 items-center gap-1">
+                <img src={draft.screenshot.url} alt="Screenshot preview"
+                  className="h-10 w-auto max-w-20 rounded-md bg-muted object-contain p-1" />
+                <RemoveAttachment name="screenshot" disabled={locked} onClick={() => {
+                  editFeedbackDraft({ screenshot: null });
+                  messageField.current?.focus();
                 }} />
-                {draft.screenshot && <div className="flex shrink-0 items-center gap-1">
-                  <img src={draft.screenshot.url} alt="Screenshot preview"
-                    className="h-12 w-auto max-w-24 rounded-md bg-muted object-contain p-1" />
-                  <RemoveAttachment name="screenshot" disabled={locked} onClick={() => {
-                    editFeedbackDraft(kind, { screenshot: null });
-                    messageField.current?.focus();
-                  }} />
-                </div>}
-                {draft.video && <div className="flex min-w-0 shrink-0 items-center gap-1">
-                  <VideoThumbnail file={draft.video.file} />
-                  {/* After the report is sent, removing the video starts a new one. */}
-                  <RemoveAttachment name="video" disabled={draft.sending} onClick={() => {
-                    editFeedbackDraft(kind, draft.reported
-                      ? { message: "", email: "", screenshot: null, video: null, reported: false, attempt: null, error: null }
-                      : { video: null });
-                    messageField.current?.focus();
-                  }} />
-                </div>}
-                {!locked && !(draft.screenshot && draft.video) && <Button type="button" variant="outline"
-                  onClick={() => filePicker.current?.click()}>
-                  {draft.screenshot ? "Add video" : draft.video ? "Add screenshot" : "Add files"}
-                </Button>}
-                <p role="status" className="min-w-0 text-xs text-muted-foreground">
-                  {fileProblem ? <span className="text-destructive">{fileProblem}</span>
-                    : videoFailed ? draft.error
-                    : draft.error && (draft.screenshot || draft.video) ? "Email can't carry files. Add them by hand."
-                    : !draft.screenshot && !draft.video && "Or paste or drop them here."}
-                </p>
-              </div>
-            </Field>
-          </FieldGroup>
-          <p className="text-xs text-muted-foreground">
-            Also sends the app version ({version ?? "unknown"}) and system ({system}).
-          </p>
-          <DialogFooter className="-mt-2 flex-row items-center justify-end">
-            {draft.sending && draft.progress !== null
-              ? <p className="mr-auto min-w-0 text-xs text-muted-foreground">{copy[kind].uploading}</p>
-              : <p role="alert" className="mr-auto min-w-0 text-xs text-destructive">
-                {videoFailed ? copy[kind].videoFailed : draft.error}
-              </p>}
-            {videoFailed ? <Button type="button" variant="ghost" onClick={close}>Close</Button>
-              : draft.error && <Button type="button" variant="ghost" onClick={() => emailInstead(kind, version, draft)}>
-                Email instead
+              </div>}
+              {draft.video && <div className="flex min-w-0 items-center gap-1">
+                <VideoThumbnail file={draft.video.file} />
+                {/* After the message is sent, removing the video starts a new one. */}
+                <RemoveAttachment name="video" disabled={draft.sending} onClick={() => {
+                  editFeedbackDraft(draft.reported
+                    ? { message: "", email: "", screenshot: null, video: null, reported: false, attempt: null, error: null }
+                    : { video: null });
+                  messageField.current?.focus();
+                }} />
+              </div>}
+              {!(draft.screenshot && draft.video) && <Button type="button" variant="ghost" disabled={locked}
+                className={`shrink-0 text-muted-foreground ${draft.screenshot || draft.video ? "" : "-ml-2.5"}`}
+                onClick={() => filePicker.current?.click()}>
+                <Paperclip aria-hidden="true" />
+                {draft.screenshot ? "Add video" : draft.video ? "Add screenshot" : "Add screenshot or video"}
               </Button>}
+            </div>
+            {/* Keeps its line once a video is attached, so nothing moves. */}
+            <p className={`text-xs text-muted-foreground ${draft.video ? "invisible" : ""}`}>
+              A video is very helpful for understanding what went wrong.
+            </p>
+          </div>
+          <DialogFooter className="flex-row flex-wrap items-center justify-end sm:flex-nowrap">
+            {/* Everything the window has to say goes here, so it never grows. */}
+            <IconTooltip label={detail} side="top" disabled={detail === status}>
+              <p tabIndex={detail === status ? undefined : 0} role={problem ? "alert" : "status"}
+                className={`mr-auto line-clamp-2 w-full min-w-0 rounded-sm text-xs sm:w-auto ${focusClass} ${problem ? "text-destructive" : "text-muted-foreground"}`}>
+                {status}
+                {videoFailed && draft.error && <span className="sr-only"> {draft.error}</span>}
+              </p>
+            </IconTooltip>
+            {videoFailed ? <Button type="button" variant="ghost" onClick={close}>Close</Button>
+              : draft.error && <IconTooltip label="Attachments need adding by hand" disabled={!draft.screenshot && !draft.video}>
+                <Button type="button" variant="ghost" onClick={() => emailInstead(version, draft)}>Email instead</Button>
+              </IconTooltip>}
             <IconTooltip label={videoFailed ? "Retry" : "Send"} hint={formatKeys("Mod-Enter")}>
               {/* aria-disabled keeps focus on the button while it sends. */}
               <Button type="submit" className="min-w-32 tabular-nums aria-disabled:opacity-70" disabled={!draft.message.trim()}

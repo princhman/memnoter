@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Bug, CircleQuestionMark, Compass, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
+import { CircleQuestionMark, Compass, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
 import { Kbd } from "@/components/ui/kbd";
@@ -9,11 +9,11 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { capabilities, openExternalLink } from "@/lib/backend";
-import type { FeedbackKind } from "@/lib/feedback";
 import { acceptsAppShortcut } from "@/lib/shortcuts";
 import { canTakeOnboardingTour, onboardingTourLabel, takeOnboardingTour } from "@/lib/onboarding";
 
 const changelog = "https://memnoter.com/changelog";
+const contactHint = "Whether it's a bug, a feature request or a question, we would love to know.";
 const firstVersionKey = "memnoter:first-launched-version";
 
 export function useReleaseNotice(version: string | undefined) {
@@ -49,13 +49,13 @@ export function useReleaseNotice(version: string | undefined) {
   return { hasUpdate: !!version && unseenVersion === version && !menuOpened, acknowledge: () => setMenuOpened(true) };
 }
 
-export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShowShortcuts, onFeedback }: {
+export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShowShortcuts, onContact }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   version: string | undefined;
   hasUpdate: boolean;
   onMenuOpen: () => void;
   onShowShortcuts: () => void;
-  onFeedback: (kind: FeedbackKind) => void;
+  onContact: () => void;
 }) {
   return (
     <DropdownMenu onOpenChange={open => { if (open) onMenuOpen(); }}>
@@ -81,12 +81,12 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
           <Sparkles /> What's new
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => onFeedback("bug")}>
-          <Bug /> Report a bug
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onFeedback("idea")}>
-          <Mail /> Send feedback
-        </DropdownMenuItem>
+        {/* Beside the menu, so it covers none of the other items. */}
+        <IconTooltip label={contactHint} side="right">
+          <DropdownMenuItem onClick={onContact} aria-description={contactHint}>
+            <Mail /> Contact us
+          </DropdownMenuItem>
+        </IconTooltip>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/#download")}>
           <Download /> Get Memnoter for iPhone and iPad

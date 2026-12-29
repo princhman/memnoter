@@ -35,24 +35,67 @@ async function launch() {
   const answer = (route, status, body) => route.fulfill({ status, body,
     headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' } });
   await page.goto(`http://localhost:${server.httpServer.address().port}`);
-  const open = async name => {
+  const open = async () => {
     await page.getByRole('button', { name: 'Help', exact: true }).click();
-    await page.getByRole('menuitem', { name, exact: true }).click();
-    const dialog = page.getByRole('dialog', { name });
+    await page.getByRole('menuitem', { name: 'Contact us', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Contact us' });
     await dialog.waitFor();
     return dialog;
   };
   return { page, requests, request, answer, open };
 }
 
-test('a bug report sends only what was typed and attached, once, with the version and system', async () => {
+test('the one Help item explains itself beside the menu, on hover and from the keyboard', async () => {
+  const { page } = await launch();
+  const hint = "Whether it's a bug, a feature request or a question, we would love to know.";
+  const help = page.getByRole('button', { name: 'Help', exact: true });
+  const item = page.getByRole('menuitem', { name: 'Contact us', exact: true });
+  const tooltip = page.getByRole('tooltip').filter({ hasText: hint });
+  const beside = async () => {
+    await tooltip.waitFor();
+    const menu = await page.getByRole('menu').boundingBox();
+    // It slides in from the menu's side.
+    await page.waitForFunction(right => document.querySelector('[role="tooltip"]').getBoundingClientRect().left >= right,
+      (await item.boundingBox()).x + (await item.boundingBox()).width);
+    assert.ok((await tooltip.boundingBox()).x >= menu.x + menu.width - 8, 'it covers no item');
+  };
+  try {
+    await help.click();
+    assert.equal(await item.getAttribute('aria-description'), hint);
+    await item.hover();
+    await beside();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'hidden' });
+    await tooltip.waitFor({ state: 'hidden' });
+
+    await page.mouse.move(600, 20);
+    await help.press('Enter');
+    await page.getByRole('menu').waitFor();
+    for (let presses = 0; presses < 8 && !await item.evaluate(element => element === document.activeElement); presses++) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await beside();
+    await page.keyboard.press('ArrowDown');
+    await tooltip.waitFor({ state: 'hidden' });
+    await page.keyboard.press('ArrowUp');
+    await beside();
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog', { name: 'Contact us' }).waitFor();
+    await tooltip.waitFor({ state: 'hidden' });
+  } finally { await page.close(); }
+});
+
+test('a message sends only what was typed and attached, once, with the version and system', async () => {
   const { page, requests, request, answer, open } = await launch();
   try {
-    const dialog = await open('Report a bug');
+    const dialog = await open();
     const message = dialog.getByRole('textbox', { name: 'Message' });
     await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA');
     const send = dialog.getByRole('button', { name: 'Send', exact: true });
     assert.equal(await send.isDisabled(), true);
+    await dialog.getByRole('status').hover();
+    const version = await page.evaluate(async () => `Memnoter 0.2.3 on ${(await import('/src/lib/feedback.ts')).system}`);
+    await page.getByRole('tooltip').filter({ hasText: version }).waitFor();
     await message.fill('  The timer stops.  ');
 
     await dialog.locator('input[type="file"]').setInputFiles({ name: 'notes.gif', mimeType: 'image/gif', buffer: png });
@@ -71,26 +114,26 @@ test('a bug report sends only what was typed and attached, once, with the versio
     assert.match(body.id, /^[0-9a-f-]{36}$/);
     const system = await page.evaluate(async () => (await import('/src/lib/feedback.ts')).system);
     assert.deepEqual(body, {
-      id: body.id, kind: 'bug', message: 'The timer stops.',
+      id: body.id, message: 'The timer stops.',
       app: { version: '0.2.3', platform: system },
       screenshot: { type: 'image/png', data: png.toString('base64') },
     });
     await answer(route, 201, '{"ok":true}');
     await dialog.waitFor({ state: 'hidden' });
-    await page.getByText('Thank you, your report was sent').waitFor();
+    await page.getByText('Thank you, your message was sent').waitFor();
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Help');
     assert.equal(requests.length, 1, 'a second press while sending sends nothing');
 
-    await open('Report a bug');
+    await open();
     assert.equal(await message.inputValue(), '', 'a sent draft is cleared');
     assert.equal(await dialog.getByRole('img', { name: 'Screenshot preview' }).count(), 0);
   } finally { await page.close(); }
 });
 
-test('a failure keeps the draft per kind, offers email and retries with the same id', async () => {
+test('a failure keeps the draft, offers email and retries with the same id', async () => {
   const { page, request, answer, open } = await launch();
   try {
-    let dialog = await open('Send feedback');
+    let dialog = await open();
     let message = dialog.getByRole('textbox', { name: 'Message' });
     const email = dialog.getByRole('textbox', { name: 'Email (optional)' });
     await message.fill('Add a timer');
@@ -107,7 +150,6 @@ test('a failure keeps the draft per kind, offers email and retries with the same
     await send.click();
     let route = await request(1);
     const first = route.request().postDataJSON();
-    assert.equal(first.kind, 'idea');
     assert.equal(first.email, 'reader@example.com');
     assert.equal('screenshot' in first, false);
     await answer(route, 503, '{"error":"Feedback is unavailable. Try again later."}');
@@ -116,17 +158,12 @@ test('a failure keeps the draft per kind, offers email and retries with the same
 
     await dialog.getByRole('button', { name: 'Email instead' }).click();
     const link = await (await page.waitForFunction(() => window.openedLink)).jsonValue();
-    assert.ok(link.startsWith('mailto:hello@memnoter.com?body=Add%20a%20timer'), link);
+    assert.ok(link.startsWith('mailto:hello@memnoter.com?subject=Memnoter&body=Add%20a%20timer'), link);
     assert.equal(link.includes('to%20this%20email'), false);
 
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
-    const bug = await open('Report a bug');
-    assert.equal(await bug.getByRole('textbox', { name: 'Message' }).inputValue(), '', 'each kind has its own draft');
-    await page.keyboard.press('Escape');
-    await bug.waitFor({ state: 'hidden' });
-
-    dialog = await open('Send feedback');
+    dialog = await open();
     message = dialog.getByRole('textbox', { name: 'Message' });
     assert.equal(await message.inputValue(), 'Add a timer');
     assert.equal(await dialog.getByRole('textbox', { name: 'Email (optional)' }).inputValue(), 'reader@example.com');
@@ -141,8 +178,8 @@ test('a failure keeps the draft per kind, offers email and retries with the same
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await route.abort();
-    await page.getByText('Your feedback was not sent').waitFor();
-    dialog = await open('Send feedback');
+    await page.getByText('Your message was not sent').waitFor();
+    dialog = await open();
     await dialog.getByText('Could not send. Check your connection.').waitFor();
 
     await dialog.getByRole('button', { name: 'Send', exact: true }).click();
@@ -150,11 +187,11 @@ test('a failure keeps the draft per kind, offers email and retries with the same
     assert.equal(route.request().postDataJSON().id, first.id);
     await answer(route, 201, '{"ok":true}');
     await dialog.waitFor({ state: 'hidden' });
-    await page.getByText('Thank you, your feedback was sent').waitFor();
+    await page.getByText('Thank you, your message was sent').waitFor();
   } finally { await page.close(); }
 });
 
-test('a video follows its report, which a retry or a cancelled upload never sends again', async () => {
+test('a video follows its message, which a retry or a cancelled upload never sends again', async () => {
   const { page, requests, request, answer, open } = await launch();
   const folder = await mkdtemp(join(tmpdir(), 'memnoter-feedback-'));
   const sized = async (name, bytes) => {
@@ -164,8 +201,12 @@ test('a video follows its report, which a retry or a cancelled upload never send
     return join(folder, name);
   };
   try {
-    let dialog = await open('Report a bug');
-    await dialog.getByText('A video is very helpful for understanding what went wrong.').waitFor();
+    let dialog = await open();
+    const hint = dialog.getByText('A video is very helpful for understanding what went wrong.');
+    await hint.waitFor();
+    const height = async () => (await dialog.boundingBox()).height;
+    await page.waitForTimeout(300); // the window scales in
+    const empty = await height();
     const picker = dialog.locator('input[type="file"]');
     await picker.setInputFiles(await sized('long.mp4', 50 * 1024 * 1024 + 1));
     await dialog.getByText('That video is over 50 MB. Record a shorter one.').waitFor();
@@ -182,6 +223,8 @@ test('a video follows its report, which a retry or a cancelled upload never send
     }, png.toString('base64'));
     await dialog.getByText('CLIP.MOV').waitFor();
     await dialog.getByRole('img', { name: 'Screenshot preview' }).waitFor();
+    await hint.waitFor({ state: 'hidden' });
+    assert.equal(await height(), empty, 'attaching moves nothing');
     await dialog.getByRole('textbox', { name: 'Message' }).fill('It freezes');
 
     await dialog.getByRole('button', { name: 'Send', exact: true }).click();
@@ -196,9 +239,13 @@ test('a video follows its report, which a retry or a cancelled upload never send
     assert.equal(upload.request().url(), `https://feedback.memnoter.com/api/feedback/${id}/video`);
     assert.equal(upload.request().headers()['content-type'], 'video/quicktime');
     await dialog.getByRole('button', { name: /^Uploading \d+%$/ }).waitFor();
+    assert.equal(await height(), empty, 'uploading moves nothing');
     await answer(upload, 503, '{"error":"Videos are unavailable. Try again later."}');
-    await dialog.getByText("Your report was sent, but the video didn't upload.").waitFor();
-    await dialog.getByText('Videos are unavailable. Try again later.').waitFor();
+    await dialog.getByText("Your message was sent, but the video didn't upload.").waitFor();
+    assert.equal(await height(), empty, 'a failed upload moves nothing');
+    // Why it failed is on the line's tooltip.
+    await dialog.getByRole('alert').hover();
+    await page.getByRole('tooltip').filter({ hasText: 'Videos are unavailable. Try again later.' }).waitFor();
     assert.equal(await dialog.getByRole('button', { name: 'Email instead' }).count(), 0);
 
     await dialog.getByRole('button', { name: 'Retry' }).click();
@@ -207,8 +254,8 @@ test('a video follows its report, which a retry or a cancelled upload never send
     // Closing now cancels the upload and keeps the video.
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
-    await page.getByText("Your report was sent, but the video didn't upload.").waitFor();
-    dialog = await open('Report a bug');
+    await page.getByText("Your message was sent, but the video didn't upload.").waitFor();
+    dialog = await open();
     await dialog.getByText('CLIP.MOV').waitFor();
 
     await dialog.getByRole('button', { name: 'Retry' }).click();
@@ -216,21 +263,18 @@ test('a video follows its report, which a retry or a cancelled upload never send
     assert.equal(third.request().url(), upload.request().url());
     await answer(third, 201, '{"ok":true}');
     await dialog.waitFor({ state: 'hidden' });
-    await page.getByText('Thank you, your report was sent').waitFor();
+    await page.getByText('Thank you, your message was sent').waitFor();
     assert.deepEqual(requests.map(route => route.request().method()), ['POST', 'PUT', 'PUT', 'PUT']);
-
-    const feedback = await open('Send feedback');
-    assert.equal(await feedback.getByText('A video is very helpful').count(), 0);
   } finally {
     await page.close();
     await rm(folder, { recursive: true, force: true });
   }
 });
 
-test('a report changed after a failure takes a new id, and a changed video does not', async () => {
+test('a message changed after a failure takes a new id, and a changed video does not', async () => {
   const { page, request, answer, open } = await launch();
   try {
-    const dialog = await open('Report a bug');
+    const dialog = await open();
     const message = dialog.getByRole('textbox', { name: 'Message' });
     const picker = dialog.locator('input[type="file"]');
     await message.fill('It freezes');

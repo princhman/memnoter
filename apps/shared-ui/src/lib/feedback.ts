@@ -1,9 +1,7 @@
-// In-app bug reports and feedback. Only what the user typed or attached is sent,
+// The "Contact us" window. Only what the user typed or attached is sent,
 // with the app version and system.
 import { Store } from "@tanstack/react-store";
 import { IS_IOS, IS_IPAD, IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
-
-export type FeedbackKind = "bug" | "idea";
 
 const endpoint = import.meta.env.VITE_FEEDBACK_URL || "https://feedback.memnoter.com/api/feedback";
 
@@ -26,7 +24,7 @@ export type FeedbackDraft = {
   reported: boolean;
   /** How much of the video is up, from 0 to 1, while it uploads. */
   progress: number | null;
-  /** What the last attempt sent, under which id, so that an unchanged retry is not a second report. */
+  /** What the last attempt sent, under which id, so that an unchanged retry is not a second message. */
   attempt: { id: string; message: string; email: string; screenshot: string | undefined } | null;
   sending: boolean;
   /** Why the last attempt failed. Once `reported`, why the video did, and possibly empty. */
@@ -38,10 +36,10 @@ const emptyDraft: FeedbackDraft = {
 };
 
 // In memory only: a draft survives closing the window, not quitting the app.
-export const feedbackDrafts = new Store<Record<FeedbackKind, FeedbackDraft>>({ bug: emptyDraft, idea: emptyDraft });
+export const feedbackDraft = new Store<FeedbackDraft>(emptyDraft);
 
-export function editFeedbackDraft(kind: FeedbackKind, changes: Partial<FeedbackDraft>) {
-  feedbackDrafts.setState(drafts => ({ ...drafts, [kind]: { ...drafts[kind], ...changes } }));
+export function editFeedbackDraft(changes: Partial<FeedbackDraft>) {
+  feedbackDraft.setState(draft => ({ ...draft, ...changes }));
 }
 
 const videoTypes: Record<string, Video["type"]> = { mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm" };
@@ -72,8 +70,8 @@ export function readAttachment(file: File): Promise<Partial<FeedbackDraft>> {
   });
 }
 
-/** Resolves with why the report was not saved, or nothing once it is. */
-async function postReport(kind: FeedbackKind, id: string, draft: FeedbackDraft, version: string | undefined) {
+/** Resolves with why the message was not saved, or nothing once it is. */
+async function postReport(id: string, draft: FeedbackDraft, version: string | undefined) {
   const email = draft.email.trim();
   const { screenshot } = draft;
   const problem = navigator.onLine ? "Could not send. Check your connection." : "You are offline.";
@@ -83,7 +81,7 @@ async function postReport(kind: FeedbackKind, id: string, draft: FeedbackDraft, 
       credentials: "omit",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        id, kind, message: draft.message.trim(),
+        id, message: draft.message.trim(),
         email: email || undefined,
         app: { version: (version ?? "unknown").slice(0, 40), platform: system },
         screenshot: screenshot ? { type: screenshot.type, data: screenshot.url.slice(screenshot.url.indexOf(",") + 1) } : undefined,
@@ -141,44 +139,44 @@ function uploadVideo(id: string, video: Video, signal: AbortSignal, onProgress: 
   });
 }
 
-const uploads: Partial<Record<FeedbackKind, AbortController>> = {};
+let upload: AbortController | undefined;
 
-/** Stops a video from uploading. A report on its way still arrives, without it. */
-export function cancelVideoUpload(kind: FeedbackKind) {
-  uploads[kind]?.abort();
+/** Stops a video from uploading. A message on its way still arrives, without it. */
+export function cancelVideoUpload() {
+  upload?.abort();
 }
 
 /**
- * Sends the report, then its video. A retry after the report arrived sends the video alone.
+ * Sends the message, then its video. A retry after the message arrived sends the video alone.
  * Calls `onSent` once the server has all of it, just before clearing the draft. A failure keeps it.
  */
-export async function sendFeedback(kind: FeedbackKind, version: string | undefined, onSent: () => void) {
-  const draft = feedbackDrafts.state[kind];
+export async function sendFeedback(version: string | undefined, onSent: () => void) {
+  const draft = feedbackDraft.state;
   const message = draft.message.trim();
   if (draft.sending || !message) return;
   if (!draft.reported && message.length > messageLimit) {
-    editFeedbackDraft(kind, { error: `Shorten the message to ${messageLimit.toLocaleString("en-US")} characters. It has ${message.length.toLocaleString("en-US")}.` });
+    editFeedbackDraft({ error: `Shorten the message to ${messageLimit.toLocaleString("en-US")} characters. It has ${message.length.toLocaleString("en-US")}.` });
     return;
   }
   const content = { message, email: draft.email.trim(), screenshot: draft.screenshot?.url };
   const last = draft.attempt;
-  // A changed report takes a new id: the server may already have the old one and drop the
-  // change, which is worse than a rare duplicate. The video is not part of the report.
+  // A changed message takes a new id: the server may already have the old one and drop the
+  // change, which is worse than a rare duplicate. The video is not part of what is compared.
   const unchanged = last && (draft.reported || (last.message === content.message
     && last.email === content.email && last.screenshot === content.screenshot));
   const id = unchanged ? last.id : crypto.randomUUID();
-  const cancel = uploads[kind] = new AbortController();
-  editFeedbackDraft(kind, { attempt: { id, ...content }, sending: true, error: null });
+  const cancel = upload = new AbortController();
+  editFeedbackDraft({ attempt: { id, ...content }, sending: true, error: null });
 
   if (!draft.reported) {
-    const problem = await postReport(kind, id, draft, version);
-    if (problem !== undefined) return editFeedbackDraft(kind, { sending: false, error: problem });
+    const problem = await postReport(id, draft, version);
+    if (problem !== undefined) return editFeedbackDraft({ sending: false, error: problem });
   }
   if (draft.video) {
-    editFeedbackDraft(kind, { reported: true, progress: 0 });
-    const problem = await uploadVideo(id, draft.video, cancel.signal, progress => editFeedbackDraft(kind, { progress }));
-    if (problem !== undefined) return editFeedbackDraft(kind, { sending: false, progress: null, error: problem });
+    editFeedbackDraft({ reported: true, progress: 0 });
+    const problem = await uploadVideo(id, draft.video, cancel.signal, progress => editFeedbackDraft({ progress }));
+    if (problem !== undefined) return editFeedbackDraft({ sending: false, progress: null, error: problem });
   }
   onSent();
-  editFeedbackDraft(kind, emptyDraft);
+  editFeedbackDraft(emptyDraft);
 }
