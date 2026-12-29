@@ -411,6 +411,7 @@ private struct PdfViewStateRecord: Codable {
         // to reveal a caret while JS is revealing it in that container.
         web.scrollView.delegate = self
         web.scrollView.isScrollEnabled = false
+        if UIDevice.current.userInterfaceIdiom == .pad { _ = PDFTrackpadPinch(webView: web) }
         web.scrollView.bounces = false
         if #available(iOS 26.0, *) { web.scrollView.topEdgeEffect.isHidden = true }
         web.scrollView.contentInsetAdjustmentBehavior = .never
