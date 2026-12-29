@@ -1,4 +1,4 @@
-import { stripGroupMarkers } from "./group-card-commands";
+import { deleteMarkerText, stripGroupMarkers } from "./group-card-commands";
 import type { EditorState } from "@tiptap/pm/state";
 import { cardGroupsOf, clozeNotesOf, isCardBlock, isImageNode, parseBlock, type Range } from "./cards";
 
@@ -8,13 +8,10 @@ export function convertCardToText(state: EditorState, pos: number) {
   const { doc, tr } = state;
   const hit = doc.resolve(pos);
   const group = cardGroupsOf(doc).find(g => g.valid && pos >= g.from && pos < g.to);
-  if (group && group.closer !== null) {
-    stripGroupMarkers(tr, group);
-    return tr;
-  }
+  if (group) stripGroupMarkers(tr, group);
 
   const note = clozeNotesOf(doc).find(n => pos >= n.from && pos < n.to);
-  let range: Range | undefined = note;
+  let range: Range | undefined = group && group.closer !== null ? { from: group.from, to: group.closer } : note;
   for (let depth = 1; depth <= hit.depth; depth++) {
     const node = hit.node(depth);
     if (node.type.name === "table" || (!range && isCardBlock(node))) {
@@ -42,14 +39,15 @@ export function convertCardToText(state: EditorState, pos: number) {
       const { clozes, separator, cards } = parseBlock(block);
       if (clozes.length) {
         for (const { open, close } of [...clozes].reverse()) {
-          tr.delete(base + close.from, base + close.to);
-          tr.delete(base + open.from, base + open.to);
+          deleteMarkerText(tr, base + close.from, base + close.to);
+          deleteMarkerText(tr, base + open.from, base + open.to);
         }
       } else if (separator && cards.length) {
         const { from, to } = separator;
-        const spaces = block.textBetween(Math.max(0, from - 1), from) === " " &&
+        const spaces = block.textBetween(from, to).length === to - from &&
+          block.textBetween(Math.max(0, from - 1), from) === " " &&
           block.textBetween(to, Math.min(to + 1, block.content.size)) === " ";
-        tr.delete(base + from, base + to + Number(spaces));
+        deleteMarkerText(tr, base + from, base + to + Number(spaces));
       } else break;
     }
   });

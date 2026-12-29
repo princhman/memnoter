@@ -365,3 +365,34 @@ test("sync removes cards from the selection and confirmation checks the latest m
     const { cards } = await call("browse_cards", { query: { cardIds: ids } });
     assert.deepEqual(cards.map(card => card.metadata.resetAt !== null), [false, false, true]);
   }));
+
+test("removing a flashcard from Cards keeps its note text and the other cards", () =>
+  withTable(async ({ page, grid, moduleId }) => {
+    await grid.getByText("Orbit 0 question", { exact: true }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Remove flashcard…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Remove flashcard" }).click();
+    await page.getByText("2 cards", { exact: true }).waitFor();
+    await page.goto(`${url}/${moduleId}`);
+    const paragraphs = page.locator(".ProseMirror p");
+    await paragraphs.first().waitFor();
+    assert.equal(await paragraphs.first().textContent(), "Orbit 0 question Moon only");
+    assert.match(await paragraphs.nth(1).textContent(), / :: /);
+  }, { count: 3 }));
+
+test("the note Review button follows section focus including nested headings", () =>
+  withTable(async ({ page, moduleId }) => {
+    await page.goto(`${url}/${moduleId}`);
+    const editor = page.locator(".ProseMirror").first();
+    await editor.locator("p").first().waitFor();
+    await editor.evaluate(element => element.editor.commands.setContent(
+      "<h1>Europe</h1><p>France :: Paris</p><h2>Italy</h2><p>Italy :: Rome</p><h1>Asia</h1><p>Japan :: Tokyo</p>"
+    ));
+    const review = page.locator("a").filter({ hasText: "Review" }).last();
+    await editor.locator("h1").first().hover();
+    await page.getByLabel("Focus on this section", { exact: true }).first().click();
+    await review.filter({ hasText: /2$/ }).waitFor();
+    await review.click();
+    await page.getByLabel("Review card", { exact: true }).waitFor();
+    assert.deepEqual(JSON.parse(new URL(page.url()).searchParams.get("section")), ["Europe"]);
+    assert.match(await page.getByLabel("Review card", { exact: true }).innerText(), /France|Italy/);
+  }, { count: 3 }));

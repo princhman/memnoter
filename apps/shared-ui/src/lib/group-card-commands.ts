@@ -83,10 +83,21 @@ export const makeGroupCard = (kind: GroupKind): Command => ({ state, tr, dispatc
   return true;
 };
 
+// The parser skips inline images, so a delimiter can span non-text nodes.
+export function deleteMarkerText(tr: CommandProps['tr'], from: number, to: number) {
+  for (let i = to - 1; i >= from; i--) {
+    if (tr.doc.resolve(i).nodeAfter?.isText) tr.delete(i, i + 1);
+  }
+}
+
 export function stripGroupMarkers(tr: CommandProps['tr'], group: CardGroup) {
   if (group.closer === null) return;
-  tr.delete(group.closer, group.to);
-  tr.delete(group.marker.from - 1, group.marker.to);
+  const closer = tr.doc.nodeAt(group.closer)!;
+  if (closer.content.size === "::end".length) tr.delete(group.closer, group.to);
+  else deleteMarkerText(tr, group.closer + 1, group.to - 1);
+  let start = group.marker.from;
+  while (start > group.from + 1 && !tr.doc.resolve(start).nodeBefore?.isText) start--;
+  deleteMarkerText(tr, Math.max(group.from + 1, start - 1), group.marker.to);
   tr.setNodeAttribute(group.from, 'cardGroup', null);
 }
 
