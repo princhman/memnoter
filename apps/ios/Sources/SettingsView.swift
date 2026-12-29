@@ -37,6 +37,8 @@ struct SettingsView: View {
     let adaptExistingImages: () async throws -> Void
     let flushEditor: @MainActor () async throws -> Void
     let restored: () async -> Void
+    let feedback: FeedbackModel
+    @State private var contacting = false
     @AppStorage("skipCardsCreatedToday") private var skipCardsCreatedToday = false
     @AppStorage("sidebarSectionsEnabled") private var sidebarSectionsEnabled = false
     @AppStorage("learnAhead") private var learnAhead = false
@@ -173,11 +175,13 @@ struct SettingsView: View {
                         }
                     }
                 }
-                if matches("About version build privacy policy support") {
+                if matches("About version build privacy policy support contact us feedback feature requests") {
                     Section("About") {
                         Text(Self.versionLine).foregroundStyle(.secondary)
                         Link("Privacy Policy", destination: URL(string: "https://memnoter.com/privacy")!)
                         Link("Support", destination: URL(string: "https://memnoter.com/support")!)
+                        Button("Contact us") { contacting = true }
+                        Link("Feature requests", destination: URL(string: "https://feedback.memnoter.com")!)
                     }
                 }
             }.toggleStyle(SettingsSwitchStyle())
@@ -205,6 +209,7 @@ struct SettingsView: View {
                 }
         }.interactiveDismissDisabled(busy)
             .tint(Color("BrandAccent"))
+            .modifier(FeedbackPresentation(model: feedback, account: sync?.account?.email, presented: $contacting))
             .alert("Memnoter", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
