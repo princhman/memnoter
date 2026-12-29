@@ -26,11 +26,30 @@ struct FormattingBar: View {
     @State private var editingLink = false
     @State private var link = ""
     @State private var pickingImage = false
+    @AppStorage("ipadFormattingBarCollapsed") private var collapsed = false
+    private let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
     private var rowWidth: CGFloat { max(36, maximumWidth - 8) }
-    private var pinnedWidth: CGFloat { session.state.inTable ? 94 : 44 }
+    private var pinnedWidth: CGFloat { (session.state.inTable ? 94 : 44) + (isPad ? 36 : 0) }
 
     var body: some View {
+        if isPad && collapsed {
+            Button { collapsed = false } label: {
+                Text("Aa")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .background(.regularMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(.primary.opacity(0.08)) }
+                    .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show formatting toolbar")
+        } else {
+            expandedBar
+        }
+    }
+
+    private var expandedBar: some View {
         HStack(spacing: 0) {
             TouchScrollingRow {
                 buttons.fixedSize(horizontal: true, vertical: false)
@@ -42,6 +61,10 @@ struct FormattingBar: View {
             if session.state.inTable {
                 tableMenu
                 divider
+            }
+            if isPad {
+                Button { collapsed = true } label: { Image(systemName: "arrow.down.right") }
+                    .buttonStyle(FormatButtonStyle()).accessibilityLabel("Collapse formatting toolbar")
             }
             Button { session.web.endEditing(true) } label: { Image(systemName: "keyboard.chevron.compact.down") }
                 .buttonStyle(FormatButtonStyle()).accessibilityLabel("Hide keyboard")
