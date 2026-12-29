@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# As the release workflow has it: the editor bundle needs it.
+env:
+  NODE_OPTIONS: --max-old-space-size=6144
+
 concurrency:
   group: chore-preview-ios-contact-us
   cancel-in-progress: true
