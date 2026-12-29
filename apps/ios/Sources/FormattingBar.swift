@@ -26,6 +26,13 @@ struct FormattingBar: View {
     @State private var editingLink = false
     @State private var link = ""
     @State private var pickingImage = false
+    private enum Corner: String {
+        case topLeft, topRight, bottomLeft, bottomRight
+        var left: Bool { self == .topLeft || self == .bottomLeft }
+        var upper: Bool { self == .topLeft || self == .topRight }
+    }
+    @GestureState private var drag: CGSize = .zero
+    @AppStorage("ipadFormattingBarCorner") private var corner = Corner.bottomRight
     @AppStorage("ipadFormattingBarCollapsed") private var collapsed = false
     private let isPad = UIDevice.current.userInterfaceIdiom == .pad
 
@@ -34,16 +41,34 @@ struct FormattingBar: View {
 
     var body: some View {
         if isPad && collapsed {
-            Button { collapsed = false } label: {
-                Text("Aa")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.regularMaterial, in: Circle())
-                    .overlay { Circle().strokeBorder(.primary.opacity(0.08)) }
-                    .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+            GeometryReader { area in
+                let top = max(area.safeAreaInsets.top, session.web.safeAreaInsets.top)
+                let width = max(0, area.size.width - 44)
+                let height = max(0, area.size.height - top - 44)
+                let origin = CGPoint(x: corner.left ? 0 : width, y: corner.upper ? 0 : height)
+                let x = min(width, max(0, origin.x + drag.width))
+                let y = min(height, max(0, origin.y + drag.height))
+                Button { collapsed = false } label: {
+                    Text("Aa")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay { Circle().strokeBorder(.primary.opacity(0.08)) }
+                        .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show formatting toolbar")
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                        .updating($drag) { value, offset, _ in offset = value.translation }
+                        .onEnded { value in
+                            let left = origin.x + value.translation.width < width / 2
+                            let upper = origin.y + value.translation.height < height / 2
+                            corner = upper ? (left ? .topLeft : .topRight) : (left ? .bottomLeft : .bottomRight)
+                        }
+                )
+                .offset(x: x, y: top + y)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Show formatting toolbar")
         } else {
             expandedBar
         }
