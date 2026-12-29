@@ -49,10 +49,7 @@ for (const type of ['OutlineBlock', 'Heading', 'SectionCrumb', 'FocusableSection
   output += '}\n';
 }
 output += 'enum BridgeProtocol {\n';
-for (const [key, field] of Object.entries({BRIDGE_VERSION: 'version', FILE_SCHEME: 'fileScheme', APP_SCHEME: 'appScheme', EDITOR_ENTRY: 'editorEntry', REVIEW_ENTRY: 'reviewEntry', PDF_CHUNK_COMMAND: 'pdfChunkCommand', PDF_CHUNK_BYTES: 'pdfChunkBytes'})) output += `    static let ${field} = ${constants.get(key).getText(source)}\n`;
-const syncContract = JSON.parse(readFileSync(new URL("apps/sync/test/fixtures/protocol.json", root), "utf8"));
-// Deploy reader support before permitting larger uploads from mixed-version vaults.
-output += `    static let maxPdfBytes = ${Math.max(100_000_000, syncContract.MAX_FILE_BYTES)}\n`;
+for (const [key, field] of Object.entries({BRIDGE_VERSION: 'version', FILE_SCHEME: 'fileScheme', APP_SCHEME: 'appScheme', EDITOR_ENTRY: 'editorEntry', REVIEW_ENTRY: 'reviewEntry', PDF_CHUNK_COMMAND: 'pdfChunkCommand', PDF_CHUNK_BYTES: 'pdfChunkBytes', PDF_READER_MAX_BYTES: 'maxPdfBytes'})) output += `    static let ${field} = ${constants.get(key).getText(source)}\n`;
 const highlight = parse('apps/shared-ui/src/lib/highlight.ts');
 const colors = highlight.statements.filter(ts.isVariableStatement).flatMap(s => [...s.declarationList.declarations]).find(d => d.name.getText(highlight) === 'HIGHLIGHT_COLORS').initializer.expression;
 output += `    static let highlightColors = [${colors.elements.map(v => JSON.stringify(v.text)).join(', ')}]\n`;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PDF_CHUNK_BYTES, PDF_CHUNK_COMMAND } from '../src/editor-host/protocol.ts';
+import { PDF_CHUNK_BYTES, PDF_CHUNK_COMMAND, PDF_READER_MAX_BYTES } from '../src/editor-host/protocol.ts';
 
 globalThis.window = {};
 const { readNativePdf } = await import('../src/lib/native-pdf.ts');
@@ -38,11 +38,18 @@ test('native PDF reads exact bytes in bounded replies and stops on cancellation'
   assert.equal(cancelled.length, 1, 'an already cancelled reader makes no native call');
 });
 
+test('native PDF validates the reader limit independently of the upload limit', async () => {
+  transport(() => ({ offset: 0, total: 100_000_000, data: '' }));
+  await assert.rejects(readNativePdf('document', new AbortController().signal), /incomplete/);
+  transport(() => ({ offset: 0, total: 100_000_001, data: '' }));
+  await assert.rejects(readNativePdf('document', new AbortController().signal), /invalid/);
+});
+
 test('native PDF rejects invalid sizes, wrong offsets, truncated chunks and changing files', async () => {
   for (const reply of [
     null,
     { offset: 0, total: 0, data: '' },
-    { offset: 0, total: 52428801, data: '' },
+    { offset: 0, total: PDF_READER_MAX_BYTES + 1, data: '' },
     { offset: 0, total: Infinity, data: '' },
     { offset: 1, total: 3, data: 'YWJj' },
     { offset: 0, total: 3, data: 'YQ==' },
