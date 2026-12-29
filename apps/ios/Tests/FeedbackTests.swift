@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
@@ -34,6 +35,33 @@ private actor FakeFeedbackServer: FeedbackTransport {
     func bodies() -> [Data] { posts }
 }
 
+/// A one-frame MOV that says where it was taken, as the camera writes it.
+private func movie(at place: String) async throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let location = AVMutableMetadataItem()
+    location.identifier = .quickTimeMetadataLocationISO6709
+    location.dataType = kCMMetadataBaseDataType_UTF8 as String
+    location.value = place as NSString
+    writer.metadata = [location]
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64,
+    ])
+    let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+    writer.add(input)
+    XCTAssertTrue(writer.startWriting())
+    writer.startSession(atSourceTime: .zero)
+    var frame: CVPixelBuffer?
+    CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &frame)
+    while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertTrue(frames.append(try XCTUnwrap(frame), withPresentationTime: .zero))
+    input.markAsFinished()
+    writer.endSession(atSourceTime: CMTime(value: 1, timescale: 1))
+    await writer.finishWriting()
+    XCTAssertEqual(writer.status, .completed)
+    return url
+}
+
 @MainActor final class FeedbackTests: XCTestCase {
     private let app = FeedbackApp(version: "1.2.3", platform: "iPadOS")
     private let server = FakeFeedbackServer()
@@ -50,7 +78,7 @@ private actor FakeFeedbackServer: FeedbackTransport {
     }
 
     private func video(bytes: Int = 5) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).webm")
         XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: UInt64(bytes))
@@ -96,7 +124,7 @@ private actor FakeFeedbackServer: FeedbackTransport {
 
         let file = try video()
         defer { try? FileManager.default.removeItem(at: file) }
-        await feedback.attach { try FeedbackFiles.read(file) }
+        await feedback.attach { try await FeedbackFiles.read(file) }
         let withVideo = try await attempt()
         XCTAssertEqual(withVideo, ids.last, "adding a video")
         feedback.removeVideo()
@@ -116,7 +144,7 @@ private actor FakeFeedbackServer: FeedbackTransport {
         let file = try video()
         defer { try? FileManager.default.removeItem(at: file) }
         feedback.draft.message = "Stutters"
-        await feedback.attach { try FeedbackFiles.read(file) }
+        await feedback.attach { try await FeedbackFiles.read(file) }
         await server.answer(post: 201, video: 503)
         await feedback.send(account: nil, app: app)
         XCTAssertTrue(feedback.videoFailed)
@@ -138,7 +166,7 @@ private actor FakeFeedbackServer: FeedbackTransport {
         let file = try video()
         defer { try? FileManager.default.removeItem(at: file) }
         feedback.draft.message = "Stutters"
-        await feedback.attach { try FeedbackFiles.read(file) }
+        await feedback.attach { try await FeedbackFiles.read(file) }
         await server.answer(post: 201, video: 503)
         await feedback.send(account: nil, app: app)
         feedback.removeVideo()
@@ -160,13 +188,42 @@ private actor FakeFeedbackServer: FeedbackTransport {
             try? FileManager.default.removeItem(at: fits)
             try? FileManager.default.removeItem(at: over)
         }
-        await feedback.attach { try FeedbackFiles.read(over) }
+        await feedback.attach { try await FeedbackFiles.read(over) }
         XCTAssertNil(feedback.draft.video)
         XCTAssertEqual(feedback.attachmentProblem, "That video is over 50 MB. Record a shorter one.")
-        await feedback.attach { try FeedbackFiles.read(fits) }
+        await feedback.attach { try await FeedbackFiles.read(fits) }
         XCTAssertEqual(feedback.draft.video?.size, FeedbackLimits.video)
-        XCTAssertEqual(feedback.draft.video?.type, "video/quicktime")
+        XCTAssertEqual(feedback.draft.video?.type, "video/webm")
         feedback.removeVideo()
+    }
+
+    func testAMovieLosesItsLocationOrIsNotAttached() async throws {
+        let feedback = model()
+        let place = "+51.5074-000.1278/"
+        let file = try await movie(at: place)
+        let broken = file.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).mov")
+        try Data("not a movie".utf8).write(to: broken)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: broken)
+        }
+        func kept() -> Set<String> {
+            Set((try? FileManager.default.contentsOfDirectory(atPath: FeedbackFiles.folder.path)) ?? [])
+        }
+        XCTAssertNotNil(try Data(contentsOf: file).range(of: Data(place.utf8)), "the movie says where")
+        let before = kept()
+
+        await feedback.attach { try await FeedbackFiles.read(file) }
+        let prepared = try XCTUnwrap(feedback.draft.video, feedback.attachmentProblem ?? "")
+        XCTAssertEqual(prepared.type, "video/quicktime")
+        XCTAssertNil(try Data(contentsOf: prepared.url).range(of: Data(place.utf8)))
+        XCTAssertEqual(kept().subtracting(before), [prepared.url.lastPathComponent], "only the result is kept")
+        feedback.removeVideo()
+
+        await feedback.attach { try await FeedbackFiles.read(broken) }
+        XCTAssertNil(feedback.draft.video)
+        XCTAssertEqual(feedback.attachmentProblem, "Could not prepare that video.")
+        XCTAssertEqual(kept(), before)
     }
 
     func testAScreenshotStaysPNGWhileItFitsAndOtherwiseBecomesASmallerJPEG() throws {
