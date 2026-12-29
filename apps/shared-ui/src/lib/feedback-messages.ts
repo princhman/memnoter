@@ -12,7 +12,8 @@ export type Attachment = { name: string; type: string; url: string };
 export type Entry = { id: string; from: "you" | "team"; author: string; text: string; at: string; files: Attachment[] };
 export type Conversation = { id: string; status: Status; entries: Entry[] };
 export type Loaded<T> = { data?: T; loading?: boolean; error?: string };
-export type Reply = { text: string; attempt?: { id: string; text: string }; sending?: boolean; error?: string };
+type ReplyFile = { id: string; file: File };
+export type Reply = { text: string; files?: ReplyFile[]; attempt?: { id: string; text: string; files?: string[] }; sending?: boolean; error?: string };
 
 export const replyLimit = 5000;
 
@@ -73,11 +74,12 @@ const reason = (error: unknown) => error instanceof Error ? error.message : fail
 async function request(url: string, body?: unknown, timeout = 20_000) {
   let response: Response;
   try {
+    const upload = body instanceof File;
     response = await fetch(url, {
-      method: body === undefined ? "GET" : "POST",
+      method: upload ? "PUT" : body === undefined ? "GET" : "POST",
       credentials: "omit",
-      headers: { ...deviceAuthorization(), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { ...deviceAuthorization(), ...(upload || body === undefined ? {} : { "Content-Type": "application/json" }) },
+      body: upload ? body : body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeout),
     });
   } catch {
@@ -179,29 +181,54 @@ export function editReply(id: string, text: string) {
   setReply(id, { ...feedbackMessages.state.replies[id], text });
 }
 
+export function attachReplyFiles(id: string, selected: File[]) {
+  const reply = feedbackMessages.state.replies[id] ?? { text: "" };
+  if (reply.sending || !selected.length) return;
+  const files = reply.files ?? [];
+  if (files.length + selected.length > 5) {
+    setReply(id, { ...reply, error: "Attach up to five files per reply." });
+    return;
+  }
+  setReply(id, { ...reply, error: undefined, attempt: undefined,
+    files: [...files, ...selected.map(file => ({ file, id: crypto.randomUUID() }))] });
+}
+
+export function removeReplyFile(id: string, fileId: string) {
+  const reply = feedbackMessages.state.replies[id];
+  if (!reply || reply.sending) return;
+  setReply(id, { ...reply, error: undefined, attempt: undefined, files: reply.files?.filter(item => item.id !== fileId) });
+}
+
 export async function sendReply(id: string) {
   const reply = feedbackMessages.state.replies[id];
-  const text = reply?.text.trim();
-  if (!reply || !text || reply.sending) return;
+  const text = reply?.text.trim() ?? "";
+  if (!reply || (!text && !reply.files?.length) || reply.sending) return;
   if (text.length > replyLimit) {
     setReply(id, { ...reply, error: `Shorten the reply to ${replyLimit.toLocaleString("en-US")} characters. It has ${text.length.toLocaleString("en-US")}.` });
     return;
   }
   // An unchanged retry keeps its id. A changed reply takes a new one, so the
   // change cannot be dropped as a repeat.
-  const attempt = reply.attempt?.text === text ? reply.attempt : { id: crypto.randomUUID(), text };
-  setReply(id, { text: reply.text, attempt, sending: true });
+  const files = reply.files?.map(item => item.id);
+  const attempt = reply.attempt?.text === text ? reply.attempt : { id: crypto.randomUUID(), text, files: files?.length ? files : undefined };
+  setReply(id, { ...reply, attempt, error: undefined, sending: true });
   try {
+    for (const item of reply.files ?? []) {
+      const url = new URL(`${conversationUrl(id)}/files/${item.id}`);
+      url.searchParams.set("name", item.file.name);
+      const uploaded = await request(url.href, item.file, 120_000);
+      if ((await uploaded.json().catch(() => null))?.ok !== true) throw new Error(failed);
+    }
     const answer = await json(`${conversationUrl(id)}/replies`, attempt);
     if (answer?.ok !== true) throw new Error(failed);
   } catch (error) {
-    setReply(id, { text: reply.text, attempt, error: reason(error) });
+    setReply(id, { ...reply, attempt, sending: false, error: reason(error) });
     return;
   }
   setReply(id, undefined);
   // Shown at once. The server's copy replaces it when it arrives.
   const conversation = feedbackMessages.state.conversations[id]?.data;
-  if (conversation) {
+  if (conversation && !files?.length) {
     const entry: Entry = { id: attempt.id, from: "you", author: "", text, at: new Date().toISOString(), files: [] };
     setConversation(id, { data: { ...conversation, entries: [...conversation.entries, entry] } });
   }

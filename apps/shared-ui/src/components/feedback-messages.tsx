@@ -3,13 +3,13 @@
 // marks or presence. Also what it shares with Contact us.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { ArrowLeft, Download, Paperclip, Play } from "lucide-react";
+import { ArrowLeft, Download, Paperclip, Play, X } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { call } from "@/lib/backend";
 import {
-  editReply, feedbackMessages, fetchFile, loadConversation, loadMessages, sendReply,
+  attachReplyFiles, removeReplyFile, editReply, feedbackMessages, fetchFile, loadConversation, loadMessages, sendReply,
   type Attachment, type Entry, type Status,
 } from "@/lib/feedback-messages";
 import { formatKeys, isComposingKey } from "@/lib/shortcuts";
@@ -183,6 +183,7 @@ function FeedbackConversation({ id }: { id: string }) {
   const conversation = useSelector(feedbackMessages, state => state.conversations[id]);
   const reply = useSelector(feedbackMessages, state => state.replies[id]);
   const unread = useSelector(feedbackMessages, state => !!state.list.data?.find(message => message.id === id)?.unread);
+  const picker = useRef<HTMLInputElement>(null);
   const shown = useRef<string>(undefined);
   useEffect(() => {
     // Again when an answer arrives while it is open.
@@ -208,18 +209,38 @@ function FeedbackConversation({ id }: { id: string }) {
     <div ref={scroller} className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       {conversation.data.entries.map(entry => <Message key={entry.id} entry={entry} />)}
     </div>
-    <form className="flex flex-col gap-2" onSubmit={event => {
+    <form className="flex flex-col gap-2" onPaste={event => {
+      if (!event.clipboardData.files.length) return;
+      event.preventDefault();
+      attachReplyFiles(id, Array.from(event.clipboardData.files));
+    }} onSubmit={event => {
       event.preventDefault();
       void sendReply(id);
     }}>
       <textarea aria-label="Reply" placeholder="Reply" value={reply?.text ?? ""} readOnly={reply?.sending}
         className={`h-14 w-full shrink-0 resize-none p-2.5 ${fieldClass}`}
         onChange={event => editReply(id, event.target.value)} />
+      {!!reply?.files?.length && <div className="flex gap-1 overflow-x-auto">
+        {reply.files.map(({ id: fileId, file }) =>
+          <Button key={fileId} type="button" variant="secondary" size="sm" className="max-w-44"
+            aria-label={`Remove ${file.name}`} disabled={reply.sending} onClick={() => removeReplyFile(id, fileId)}>
+            <span className="truncate">{file.name}</span><X />
+          </Button>)}
+      </div>}
       <div className="flex items-center justify-end gap-2">
+        <input hidden multiple type="file" ref={picker} accept=".png,.jpg,.jpeg,.gif,.webp,.heic,.mp4,.mov,.webm,.pdf,.txt,.log,.csv,.md"
+          onChange={event => {
+            attachReplyFiles(id, Array.from(event.target.files ?? []));
+            event.target.value = "";
+          }} />
+        <IconTooltip label="Attach files">
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Attach files" disabled={reply?.sending}
+            onClick={() => picker.current?.click()}><Paperclip /></Button>
+        </IconTooltip>
         <p role="alert" className="mr-auto line-clamp-2 min-w-0 text-xs text-destructive">{problem}</p>
         <IconTooltip label="Send reply" hint={formatKeys("Mod-Enter")}>
           {/* aria-disabled keeps focus on the button while it sends. */}
-          <Button type="submit" className="min-w-24 aria-disabled:opacity-70" disabled={!reply?.text.trim()}
+          <Button type="submit" className="min-w-24 aria-disabled:opacity-70" disabled={!reply?.text.trim() && !reply?.files?.length}
             aria-disabled={reply?.sending || undefined}>
             {reply?.sending ? "Sending…" : "Send"}
           </Button>
@@ -253,7 +274,7 @@ export function MessagesDialog({ open, onClose, helpTrigger }: {
     if (focused.current !== id) body.current?.focus();
     focused.current = id;
   }, [id]);
-  useHeldDrops(open);
+  useHeldDrops(open, files => { if (id) attachReplyFiles(id, files); });
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
