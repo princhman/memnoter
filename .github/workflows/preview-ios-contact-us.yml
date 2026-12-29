@@ -1,0 +1,218 @@
+# Temporary, on the preview branch only. Never merge. Simulator builds: no secrets, no signing.
+name: Preview Contact us on iOS
+
+on:
+  push:
+    branches:
+      - chore/preview-ios-contact-us
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chore-preview-ios-contact-us
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+
+      # The core and the web bundle are kept by the hash of their sources.
+      - id: inputs
+        run: |
+          echo "core=$(python3 scripts/ios-build-inputs.py hash core)" >> "$GITHUB_OUTPUT"
+          echo "web=$(python3 scripts/ios-build-inputs.py hash web)" >> "$GITHUB_OUTPUT"
+      - id: core
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            apps/ios/MemnoterCore/MemnoterFFI.xcframework
+            apps/ios/MemnoterCore/Sources
+          key: preview-ios-core-${{ steps.inputs.outputs.core }}
+      - if: steps.core.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - if: steps.core.outputs.cache-hit != 'true'
+        uses: swatinem/rust-cache@v2
+      - if: steps.core.outputs.cache-hit != 'true'
+        run: ./scripts/build-ios-core.sh
+      - if: steps.core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            apps/ios/MemnoterCore/MemnoterFFI.xcframework
+            apps/ios/MemnoterCore/Sources
+          key: preview-ios-core-${{ steps.inputs.outputs.core }}
+      - if: steps.core.outputs.cache-hit == 'true'
+        run: python3 scripts/ios-build-inputs.py check core
+
+      - run: pnpm install --frozen-lockfile
+      - id: web
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/shared-ui/dist/ios
+          key: preview-ios-web-${{ steps.inputs.outputs.web }}
+      - if: steps.web.outputs.cache-hit != 'true'
+        run: ./scripts/build-ios-web.sh
+      - if: steps.web.outputs.cache-hit == 'true'
+        run: ./scripts/build-ios-web.sh --prebuilt
+      - if: steps.web.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: apps/shared-ui/dist/ios
+          key: preview-ios-web-${{ steps.inputs.outputs.web }}
+
+      - run: brew install xcodegen
+      - run: xcodegen generate
+        working-directory: apps/ios
+
+      - name: Compile the app and its tests
+        shell: bash
+        run: |
+          xcodebuild build-for-testing -project apps/ios/Memnoter.xcodeproj -scheme Memnoter \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+            -derivedDataPath apps/ios/build-preview 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Errors and warnings in this change
+        if: ${{ !cancelled() }}
+        run: |
+          grep -E "error:|(Feedback[A-Za-z]*|SettingsView|RootView|ContactUs[A-Za-z]*)\.swift:[0-9]+:[0-9]+: warning:" \
+            "$RUNNER_TEMP/build.log" | sed "s|$GITHUB_WORKSPACE/||" | sort -u | tee "$RUNNER_TEMP/diagnostics.txt" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: build-log
+          path: |
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/diagnostics.txt
+          retention-days: 3
+      - run: tar -czf products.tgz -C apps/ios/build-preview/Build Products
+      - uses: actions/upload-artifact@v4
+        with:
+          name: products
+          path: products.tgz
+          retention-days: 1
+
+  test:
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iphone, ipad]
+    env:
+      DEVICE: ${{ matrix.device }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+      - uses: actions/download-artifact@v4
+        with:
+          name: products
+      - name: Unpack the build
+        run: |
+          mkdir -p "$RUNNER_TEMP/build" "$RUNNER_TEMP/shots"
+          tar -xzf products.tgz -C "$RUNNER_TEMP/build"
+          echo "XCTESTRUN=$(ls "$RUNNER_TEMP"/build/Products/*.xctestrun | head -1)" >> "$GITHUB_ENV"
+          echo "SHOTS=$RUNNER_TEMP/shots" >> "$GITHUB_ENV"
+
+      - name: Boot the simulator
+        run: |
+          udid=$(python3 .github/preview/pick_simulator.py "$DEVICE" 2> "$SHOTS/simulator.txt")
+          cat "$SHOTS/simulator.txt"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+      - name: Start the stand-in server
+        run: |
+          nohup python3 .github/preview/stand_in.py "$SHOTS" "$UDID" > "$SHOTS/server.log" 2>&1 &
+          sleep 2
+          curl -sS -X POST http://localhost:8899/fail/api/feedback -d '{}'
+
+      - name: Stills, light
+        run: .github/preview/ui.sh testStills light
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: first-still-${{ matrix.device }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 3
+
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "id=$UDID" \
+            -parallel-testing-enabled NO -only-testing:MemnoterTests/FeedbackTests 2>&1 | tee "$SHOTS/unit-tests.log"
+
+      - name: Stills, dark
+        if: ${{ !cancelled() }}
+        run: |
+          xcrun simctl ui "$UDID" appearance dark
+          .github/preview/ui.sh testStills dark
+      - name: Stills, largest text
+        if: ${{ !cancelled() }}
+        run: |
+          xcrun simctl ui "$UDID" appearance light
+          xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
+          .github/preview/ui.sh testStills largest-text || status=$?
+          xcrun simctl ui "$UDID" content_size large
+          exit "${status:-0}"
+
+      - name: Add a photo and a video with a location to the library
+        if: ${{ !cancelled() }}
+        run: |
+          cp "$SHOTS/$DEVICE-about-light.png" "$RUNNER_TEMP/sample.png"
+          swift .github/preview/make_movie.swift "$RUNNER_TEMP/sample.png" "$SHOTS/sample.mov"
+          xcrun simctl addmedia "$UDID" "$RUNNER_TEMP/sample.png" "$SHOTS/sample.mov"
+          sleep 5
+      - name: Recording
+        if: ${{ !cancelled() }}
+        run: .github/preview/ui.sh testRecording light
+      - name: Failed send
+        if: ${{ !cancelled() }}
+        run: .github/preview/ui.sh testFailedSend light
+
+      - name: The uploaded video has no location
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cat "$SHOTS/server.log"
+          # Without a location in the sample, the check below would prove nothing.
+          keys=$(grep -a -c location.ISO6709 "$SHOTS/sample.mov" || true)
+          coordinates=$(grep -a -c -e '+51.5074-000.1278' "$SHOTS/sample.mov" || true)
+          echo "location keys in the source: $keys, coordinates: $coordinates"
+          test "$keys" -gt 0
+          test "$coordinates" -gt 0
+          found=0
+          for file in "$SHOTS"/upload-*.video; do
+            test -s "$file"
+            if grep -a -q -e location.ISO6709 -e '+51.5074' "$file"; then
+              echo "::error::The uploaded video still has its location"
+              exit 1
+            fi
+            echo "no location in $(basename "$file"), $(stat -f %z "$file") bytes"
+            found=1
+          done 2>&1 | tee "$SHOTS/location.txt"
+          test -s "$SHOTS/location.txt"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: contact-us-${{ matrix.device }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
