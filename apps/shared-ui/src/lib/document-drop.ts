@@ -10,7 +10,7 @@ export async function droppedDocuments(transfer: DataTransfer): Promise<File[]> 
       const readFile = entry.file.bind(entry);
       const file: File = await new Promise((resolve, reject) => readFile(resolve, reject));
       total += file.size;
-      if (files.length >= 500 || total > 100_000_000) throw new Error("LaTeX project exceeds its file or size limit");
+      if (files.length >= 500 || total > 50 * 1024 * 1024) throw new Error("LaTeX project exceeds its file or size limit");
       Object.defineProperty(file, "webkitRelativePath", { value: path }); files.push(file);
     } else if (entry.isDirectory && "createReader" in entry && typeof entry.createReader === "function") {
       const reader: FileSystemDirectoryReader = entry.createReader();

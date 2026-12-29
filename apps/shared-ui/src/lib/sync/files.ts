@@ -122,7 +122,7 @@ export function createFileSync({ generation, signal, server, token, key, onStore
       if (!running) break;
       const error = oversized.has(fileId) ? null : await attempt(fileId, () => upload(fileId));
       if (oversized.has(fileId)) {
-        uploadError ??= `A file is saved only on this device. Its encrypted size exceeds the ${MAX_FILE_BYTES / 1_000_000} MB sync limit.`;
+        uploadError ??= `A file is saved only on this device. Its encrypted size exceeds the ${MAX_FILE_BYTES / 1024 / 1024} MiB sync limit.`;
       }
       if (error !== null) uploadError ??= `Image upload failed: ${error}`;
     }

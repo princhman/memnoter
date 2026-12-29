@@ -4,11 +4,11 @@ use std::{
     collections::HashSet,
     io::{Cursor, Read},
 };
-const LIMIT: u64 = 100_000_000;
+const LIMIT: u64 = 50 * 1024 * 1024;
 
 pub(crate) fn validate(bytes: &[u8]) -> CommandResult<()> {
     if bytes.len() as u64 > LIMIT {
-        return Err("LaTeX project exceeds 100 MB".into());
+        return Err("LaTeX project exceeds 50 MB".into());
     }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     if archive.len() > 1001 {
@@ -46,7 +46,7 @@ pub(crate) fn validate(bytes: &[u8]) -> CommandResult<()> {
             .checked_add(file.size())
             .ok_or("LaTeX project is too large")?;
         if total > LIMIT {
-            return Err("Unpacked LaTeX project exceeds 100 MB".into());
+            return Err("Unpacked LaTeX project exceeds 50 MB".into());
         }
         // Read every entry, bounded independently of the ZIP's declared sizes.
         let mut data = Vec::new();
@@ -143,7 +143,7 @@ pub(crate) fn import(name: &str, bytes: Vec<u8>) -> CommandResult<Vec<u8>> {
             .checked_add(entry.size())
             .ok_or("Project is too large")?;
         if total > LIMIT {
-            return Err("Unpacked LaTeX project exceeds 100 MB".into());
+            return Err("Unpacked LaTeX project exceeds 50 MB".into());
         }
         let mut content = Vec::new();
         (&mut entry)
@@ -196,7 +196,7 @@ pub(crate) fn import_folder(path: &std::path::Path) -> CommandResult<Vec<u8>> {
                 .map_err(|e| e.to_string())?;
             *total += bytes.len() as u64;
             if *total > LIMIT {
-                return Err("Project exceeds 100 MB".into());
+                return Err("Project exceeds 50 MB".into());
             }
             files.push((name, bytes));
         }

@@ -12,7 +12,7 @@ test('project bytes leave room for encryption while oversized drafts remain edit
   project.write('asset.bin', new Uint8Array(maximum - overhead));
   assert.equal((await packProject(project)).byteLength, maximum);
   project.write('asset.bin', new Uint8Array(maximum - overhead + 1));
-  await assert.rejects(packProject(project), /LaTeX project exceeds 100 MB/);
+  await assert.rejects(packProject(project), /LaTeX project exceeds 50 MB/);
   const draft = await unpackProject(await packProject(project, {draft:true}), false, {draft:true});
   draft.write('main.tex', 'Still editable');
   assert.equal(draft.read('main.tex'), 'Still editable');

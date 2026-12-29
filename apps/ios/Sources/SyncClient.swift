@@ -693,7 +693,7 @@ extension Notification.Name { static let syncDidApply = Notification.Name("memno
 private func nativeDeriveKey(passphrase: String, salt: [UInt8]) -> [UInt8] {
     Array(syncDeriveKey(passphrase: passphrase, salt: Data(salt)))
 }
-/// Off the main actor: a 100 MB file takes a noticeable moment.
+/// Off the main actor: a large file takes a noticeable moment.
 private func nativeCrypt(key: [UInt8], doc: String, bytes: Data, decrypt: Bool) async throws -> Data {
     try await Task.detached(priority: .utility) { try syncCrypt(key: Data(key), doc: doc, bytes: bytes, decrypt: decrypt) }.value
 }

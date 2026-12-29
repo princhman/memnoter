@@ -222,7 +222,7 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
     const source = insertImages && canFormat ? view.current : null;
     const work = (async () => {
       for (const file of files) {
-        if (file.size > 100_000_000 || project.files.size >= 500) throw new Error("Project file limit exceeded");
+        if (file.size > 50 * 1024 * 1024 || project.files.size >= 500) throw new Error("Project file limit exceeded");
         const value = new Uint8Array(await file.arrayBuffer());
         let target = file.name, index = 1;
         while (project.files.has(target)) target = file.name.replace(/(\.[^.]+)?$/, `-${index++}$1`);
