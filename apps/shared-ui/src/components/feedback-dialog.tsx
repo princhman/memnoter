@@ -177,45 +177,38 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
                 readOnly={locked} placeholder="Email (optional)" className={`sm:flex-[3] ${fieldClass}`}
                 onChange={event => editFeedbackDraft({ email: event.target.value })} />
             </div>
-            <p className="text-xs text-muted-foreground">Answers appear in Conversations, and by email if you leave one.</p>
           </div>
-          <div className="flex flex-col">
-            {/* One row of one height, so attaching and removing move nothing. */}
-            <div className="flex h-10 items-center gap-3">
-              <input ref={filePicker} type="file" hidden multiple accept={attachmentTypes} onChange={event => {
-                const files = Array.from(event.target.files ?? []);
-                event.target.value = "";
-                void attach(files);
+          {/* One row of one height, so attaching and removing move nothing. */}
+          <div className="flex h-10 items-center gap-3">
+            <input ref={filePicker} type="file" hidden multiple accept={attachmentTypes} onChange={event => {
+              const files = Array.from(event.target.files ?? []);
+              event.target.value = "";
+              void attach(files);
+            }} />
+            {draft.screenshot && <div className="flex shrink-0 items-center gap-1">
+              <img src={draft.screenshot.url} alt="Screenshot preview"
+                className="h-10 w-auto max-w-20 rounded-md bg-muted object-contain p-1" />
+              <RemoveAttachment name="screenshot" disabled={locked} onClick={() => {
+                editFeedbackDraft({ screenshot: null });
+                messageField.current?.focus();
               }} />
-              {draft.screenshot && <div className="flex shrink-0 items-center gap-1">
-                <img src={draft.screenshot.url} alt="Screenshot preview"
-                  className="h-10 w-auto max-w-20 rounded-md bg-muted object-contain p-1" />
-                <RemoveAttachment name="screenshot" disabled={locked} onClick={() => {
-                  editFeedbackDraft({ screenshot: null });
-                  messageField.current?.focus();
-                }} />
-              </div>}
-              {draft.video && <div className="flex min-w-0 items-center gap-1">
-                <VideoThumbnail file={draft.video.file} />
-                {/* After the message is sent, removing the video starts a new one. */}
-                <RemoveAttachment name="video" disabled={draft.sending} onClick={() => {
-                  editFeedbackDraft(draft.reported
-                    ? { message: "", email: null, name: null, screenshot: null, video: null, reported: false, attempt: null, error: null }
-                    : { video: null });
-                  messageField.current?.focus();
-                }} />
-              </div>}
-              {!(draft.screenshot && draft.video) && <Button type="button" variant="ghost" disabled={locked}
-                className={`shrink-0 text-muted-foreground ${draft.screenshot || draft.video ? "" : "-ml-2.5"}`}
-                onClick={() => filePicker.current?.click()}>
-                <Paperclip aria-hidden="true" />
-                {draft.screenshot ? "Add video" : draft.video ? "Add screenshot" : "Add screenshot or video"}
-              </Button>}
-            </div>
-            {/* Keeps its line once a video is attached, so nothing moves. */}
-            <p className={`text-xs text-muted-foreground ${draft.video ? "invisible" : ""}`}>
-              A video is very helpful for understanding what went wrong.
-            </p>
+            </div>}
+            {draft.video && <div className="flex min-w-0 items-center gap-1">
+              <VideoThumbnail file={draft.video.file} />
+              {/* After the message is sent, removing the video starts a new one. */}
+              <RemoveAttachment name="video" disabled={draft.sending} onClick={() => {
+                editFeedbackDraft(draft.reported
+                  ? { message: "", email: null, name: null, screenshot: null, video: null, reported: false, attempt: null, error: null }
+                  : { video: null });
+                messageField.current?.focus();
+              }} />
+            </div>}
+            {!(draft.screenshot && draft.video) && <Button type="button" variant="ghost" disabled={locked}
+              className={`shrink-0 text-muted-foreground ${draft.screenshot || draft.video ? "" : "-ml-2.5"}`}
+              onClick={() => filePicker.current?.click()}>
+              <Paperclip aria-hidden="true" />
+              {draft.screenshot ? "Add video" : draft.video ? "Add screenshot" : "Add screenshot or video"}
+            </Button>}
           </div>
           <DialogFooter className="flex-row flex-wrap items-center justify-end sm:flex-nowrap">
             {/* Everything the window has to say goes here, so it never grows. */}

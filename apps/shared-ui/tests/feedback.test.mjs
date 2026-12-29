@@ -205,8 +205,6 @@ test('a video follows its message, which a retry or a cancelled upload never sen
   };
   try {
     let dialog = await open();
-    const hint = dialog.getByText('A video is very helpful for understanding what went wrong.');
-    await hint.waitFor();
     const height = async () => (await dialog.boundingBox()).height;
     await page.waitForTimeout(300); // the window scales in
     const empty = await height();
@@ -226,7 +224,6 @@ test('a video follows its message, which a retry or a cancelled upload never sen
     }, png.toString('base64'));
     await dialog.getByText('CLIP.MOV').waitFor();
     await dialog.getByRole('img', { name: 'Screenshot preview' }).waitFor();
-    await hint.waitFor({ state: 'hidden' });
     assert.equal(await height(), empty, 'attaching moves nothing');
     await dialog.getByRole('textbox', { name: 'Message' }).fill('It freezes');
 
