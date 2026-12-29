@@ -18,7 +18,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "../ui/dialog";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { Input } from "../ui/input";
@@ -96,22 +96,25 @@ export function CardActionMenuItems({
   return <>
     {include === "all" && canStudy && <DropdownMenuItem onClick={() => onAction("study")}><Play />Study selection</DropdownMenuItem>}
     {canEdit && <DropdownMenuItem onClick={() => onAction("edit")}><Pencil />Edit in note</DropdownMenuItem>}
-    {onRemove && <DropdownMenuItem onClick={onRemove}><BookMinus />Remove flashcard…</DropdownMenuItem>}
-    {canSuspend && <DropdownMenuItem onClick={() => onAction("suspend")}><CirclePause />Suspend<ActionKey keys={keys?.suspend} /></DropdownMenuItem>}
-    {canUnsuspend && <DropdownMenuItem onClick={() => onAction("unsuspend")}><CirclePlay />Unsuspend<ActionKey keys={canSuspend ? undefined : keys?.suspend} /></DropdownMenuItem>}
-    {canBury && <DropdownMenuItem onClick={() => onAction("bury")}><Archive />Bury until tomorrow<ActionKey keys={keys?.bury} /></DropdownMenuItem>}
-    {canUnbury && <DropdownMenuItem onClick={() => onAction("unbury")}><ArchiveRestore />Unbury<ActionKey keys={canBury ? undefined : keys?.bury} /></DropdownMenuItem>}
+    {onInfo && <DropdownMenuItem onClick={onInfo}><Info />Card info</DropdownMenuItem>}
+    {onExport && <DropdownMenuItem onClick={onExport}><Download />{exportCardsLabel}</DropdownMenuItem>}
+    {((include === "all" && canStudy) || canEdit || onInfo || onExport) && <DropdownMenuSeparator />}
     {include === "all" && <>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger><Flag />Flag</DropdownMenuSubTrigger>
         <DropdownMenuSubContent><CardFlagOptions value={flag} onSelect={onFlag} keys={keys?.flag} /></DropdownMenuSubContent>
       </DropdownMenuSub>
       <DropdownMenuItem onClick={() => onAction("tags")}><Tag />Edit tags…</DropdownMenuItem>
+      <DropdownMenuSeparator />
     </>}
-    {onExport && <DropdownMenuItem onClick={onExport}><Download />{exportCardsLabel}</DropdownMenuItem>}
+    {canSuspend && <DropdownMenuItem onClick={() => onAction("suspend")}><CirclePause />Suspend<ActionKey keys={keys?.suspend} /></DropdownMenuItem>}
+    {canUnsuspend && <DropdownMenuItem onClick={() => onAction("unsuspend")}><CirclePlay />Unsuspend<ActionKey keys={canSuspend ? undefined : keys?.suspend} /></DropdownMenuItem>}
+    {canBury && <DropdownMenuItem onClick={() => onAction("bury")}><Archive />Bury until tomorrow<ActionKey keys={keys?.bury} /></DropdownMenuItem>}
+    {canUnbury && <DropdownMenuItem onClick={() => onAction("unbury")}><ArchiveRestore />Unbury<ActionKey keys={canBury ? undefined : keys?.bury} /></DropdownMenuItem>}
     <DropdownMenuItem onClick={() => onAction("due")}><CalendarDays />Set due date…</DropdownMenuItem>
+    <DropdownMenuSeparator />
     <DropdownMenuItem onClick={() => onAction("forget")}><RotateCcw />Forget…</DropdownMenuItem>
-    {onInfo && <DropdownMenuItem onClick={onInfo}><Info />Card info</DropdownMenuItem>}
+    {onRemove && <DropdownMenuItem onClick={onRemove}><BookMinus />Remove flashcard…</DropdownMenuItem>}
   </>;
 }
 
