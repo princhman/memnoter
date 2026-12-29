@@ -262,6 +262,8 @@ struct TabletTrailingControls: View {
     let busy: Bool
     let noteTools: AnyView
     let pdfTools: AnyView
+    var openFullScreen: (() -> Void)? = nil
+    var fullScreenDisabled = false
     var closePreview: (() -> Void)? = nil
     var showsFilesToggle = true
 
@@ -272,6 +274,10 @@ struct TabletTrailingControls: View {
             }
             if session.pdfReader != nil {
                 pdfTools.modifier(TabletGlassPill())
+                if let openFullScreen {
+                    TabletRoundButton(title: "Open full screen", image: Image("Pdf-maximize-2"), action: openFullScreen)
+                        .disabled(fullScreenDisabled)
+                }
             }
             if showsFilesToggle && (!session.questionsOpen || session.questionsModuleId != nil) {
                 TabletFilesToggle(session: session, busy: busy, closePreview: closePreview)
@@ -285,6 +291,111 @@ struct TabletTrailingControls: View {
         .transaction { transaction in
             transaction.animation = nil
             transaction.disablesAnimations = true
+        }
+    }
+}
+
+/// One action in its own glass circle.
+struct TabletRoundButton: View {
+    let title: String
+    let image: Image
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { image.frame(width: 32, height: 44).contentShape(Rectangle()) }
+            .accessibilityLabel(title)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+            .modifier(TabletGlassPill())
+            .layoutPriority(1)
+    }
+}
+
+/// The bar for a previewed file that isn't a PDF: a presentation's controls, full screen and close.
+struct TabletPreviewControls: View {
+    let session: WebSession?
+    let expanded: Bool
+    let openFullScreen: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        TabletGlassRow {
+            if let session, let state = session.presentation {
+                TabletPresentationTools(session: session, state: state).modifier(TabletGlassPill())
+            }
+            if !expanded {
+                TabletRoundButton(title: "Open full screen", image: Image("Pdf-maximize-2"), action: openFullScreen)
+                TabletRoundButton(title: "Close preview", image: Image(systemName: "xmark"), action: close)
+            }
+        }
+        .fixedSize()
+        .transaction { $0.animation = nil; $0.disablesAnimations = true }
+    }
+}
+
+struct TabletPresentationTools: View {
+    /// Room the breadcrumb leaves for the pill at its widest zoom label.
+    static let width: CGFloat = 180
+    let session: WebSession
+    let state: PresentationBarState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Button("Zoom in", systemImage: "plus.magnifyingglass") { session.presentationAction("zoom-in") }.disabled(state.percent >= 400)
+                Button("Zoom out", systemImage: "minus.magnifyingglass") { session.presentationAction("zoom-out") }.disabled(state.percent <= 10)
+                Divider()
+                choice("Fit slide", selected: state.fit) { session.presentationAction("zoom-fit") }
+                ForEach([50, 75, 100, 125, 150, 200], id: \.self) { percent in
+                    choice("\(percent)%", selected: !state.fit && state.percent == percent) { session.presentationAction("zoom", percent) }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("\(state.percent)%").font(.subheadline).monospacedDigit()
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Zoom").accessibilityValue("\(state.percent)%")
+            Button { session.presentationAction("present") } label: {
+                Image(systemName: "play").frame(width: 36, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Present")
+            Menu {
+                Button("Present from beginning", systemImage: "play") { session.presentationAction("present-start") }
+                if !state.sections.isEmpty {
+                    Menu("Sections", systemImage: "folder") {
+                        ForEach(Array(state.sections.enumerated()), id: \.offset) { _, section in
+                            choice(section.name, selected: section.current) { session.presentationAction("section", section.slide) }
+                                .disabled(section.empty)
+                        }
+                    }
+                }
+                Divider()
+                Button("Find in presentation", systemImage: "magnifyingglass") { session.presentationAction("find") }
+                Button("Find and replace", systemImage: "arrow.left.arrow.right") { session.presentationAction("replace") }.disabled(!state.editable)
+                Divider()
+                Button("Download .pptx", systemImage: "square.and.arrow.down") { session.presentationAction("download") }
+                Button("Print / Save as PDF", systemImage: "printer") { session.presentationAction("print") }
+                if state.hasHidden {
+                    Button("Print including hidden slides", systemImage: "printer") { session.presentationAction("print-hidden") }
+                }
+                Divider()
+                Button("Slide numbers and footer", systemImage: "rectangle.bottomthird.inset.filled") { session.presentationAction("footer") }
+                    .disabled(!state.editable)
+            } label: { Image(systemName: "ellipsis").frame(width: 36, height: 44).contentShape(Rectangle()) }
+                .accessibilityLabel("More presentation actions")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 10)
+        .fixedSize()
+        .disabled(!state.ready)
+    }
+
+    @ViewBuilder private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if selected { Label(title, systemImage: "checkmark") } else { Text(title) }
         }
     }
 }

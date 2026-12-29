@@ -152,7 +152,8 @@ struct TodoView: View {
         let sections = TodoGroup.sections(store.items, moduleId: moduleId,
                                           today: TodoDate().key(store.today), settling: store.settling, editing: editing?.placement,
                                           deadlines: deadlines)
-        let listInset: CGFloat = 16 + max(0, (availableWidth - 720) / 2)
+        let listInset: CGFloat = 16
+        let columnMargin = max(0, (availableWidth - 720) / 2)
         List {
             TodoListComposer(client: client, store: store, modules: modules,
                              focused: $composerFocused, state: store.composer(in: moduleId))
@@ -198,12 +199,15 @@ struct TodoView: View {
                             .font(.subheadline.weight(.semibold))
                             .textCase(nil)
                             .accessibilityAddTraits(.isHeader)
-                            .listRowInsets(EdgeInsets(top: 0, leading: listInset, bottom: 0, trailing: listInset))
+                            // Plain list headers ignore the content margins.
+                            .listRowInsets(EdgeInsets(top: 0, leading: listInset + columnMargin, bottom: 0, trailing: listInset + columnMargin))
                     }
                 }
             }
         }
         .listStyle(.plain)
+        // Narrow the rows themselves, so a long press lifts only the column, not the whole width.
+        .contentMargins(.horizontal, columnMargin, for: .scrollContent)
         .tint(todoAccent)
         .listSectionSpacing(12)
         .scrollDismissesKeyboard(.interactively)

@@ -1,3 +1,4 @@
+import { usePassage } from "@/lib/agent/citation";
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { DocumentOpenState } from "../word-editor/document-open-state";
 import { toast } from "sonner";
@@ -47,6 +48,16 @@ function PresentationSession({ doc, fullscreen, leading, trailing }: Props) {
   }, [session]);
   const state = useSyncExternalStore(session.subscribe, read);
   const editor = useMemo(() => createPptxEditor({ ...installPresentationEngine(), zoom: readDocumentZoom(doc.id) ?? "fit", mode: "view", translate: key => key === "canvas.ariaLabel" ? "Slide canvas" : key === "canvas.inputAriaLabel" ? "Slide text" : key }), []);
+  usePassage(doc.id, ({ page, text }) => {
+    if (!page || editor.snapshot().status !== "ready") return false;
+    const options = { matchCase: true };
+    const matches = editor.find.matches(text, options);
+    const index = matches.findIndex(hit => hit.slide === page - 1 && hit.where === "slide");
+    if (index < 0) return false;
+    editor.goToSlide(page - 1);
+    for (let n = 0; n < matches.length && editor.find.position(text, options) !== index; n++) editor.find.next(text, options);
+    return editor.find.position(text, options) === index;
+  });
   const lifetime = useRef(0);
   const attached = useRef(false);
   const host = useRef<HTMLDivElement>(null);

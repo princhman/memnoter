@@ -1159,10 +1159,11 @@ body {
     gap: 0.5rem;
 }
 
-/* Scroll only the formula so both conversion actions remain reachable. */
+/* Long formulas wrap, so both conversion actions remain reachable. */
 .tiptap .inline-math-preview > span > :first-child {
     min-width: 0;
-    overflow-x: auto;
+    overflow-x: clip;
+    white-space: normal;
     pointer-events: auto;
 }
 
@@ -2917,3 +2918,5 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .agent-reply :is(th, td):first-child { padding-left: 0.5rem; }
 .agent-reply .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.25rem 0; margin: 0; }
 .agent-reply hr { display: none; }
+
+::highlight(agent-source) { background-color: rgb(250 204 21 / 55%); }

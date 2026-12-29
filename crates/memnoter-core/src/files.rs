@@ -151,7 +151,7 @@ pub(crate) mod assets {
 
 #[derive(Debug, serde::Serialize)]
 pub struct FileContents {
-    bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     file_type: String,
 }
 pub fn save_file(
