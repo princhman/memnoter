@@ -139,6 +139,10 @@ jobs:
           cat "$SHOTS/simulator.txt"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+          # A fresh simulator explains slide-to-type over the keyboard the first time.
+          for domain in com.apple.keyboard.preferences com.apple.Preferences; do
+            xcrun simctl spawn "$udid" defaults write "$domain" DidShowContinuousPathIntroduction -bool true
+          done
           xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
           echo "UDID=$udid" >> "$GITHUB_ENV"
       - name: Start the stand-in server

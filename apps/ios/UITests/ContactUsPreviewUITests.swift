@@ -19,6 +19,11 @@ final class ContactUsPreviewUITests: XCTestCase {
         pause(2)
         shot("sheet-empty")
         dump(app, "sheet")
+        if look == "largest-text" {
+            app.swipeUp()
+            pause(1.5)
+            shot("sheet-scrolled")
+        }
     }
 
     @MainActor func testRecording() throws {
@@ -35,10 +40,10 @@ final class ContactUsPreviewUITests: XCTestCase {
         message.tap()
         for word in ["Scrolling ", "stutters ", "in ", "long ", "notes"] { message.typeText(word) }
         pause(1)
-        attach(app, button: "Add screenshot or video", kind: "Screenshot", fallback: "Photo")
+        attach(app, button: "Add screenshot or video", kind: "Screenshot")
         require(app.staticTexts["Screenshot"], app)
         pause(1)
-        attach(app, button: "Add video", kind: "Video", fallback: "Video")
+        attach(app, button: "Add video", kind: "Video")
         let video = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Video, ")).firstMatch
         require(video, app)
         pause(1.5)
@@ -66,8 +71,8 @@ final class ContactUsPreviewUITests: XCTestCase {
         require(instead, app)
         pause(1.5)
         shot("send-failed")
-        dump(app, "failed")
-        if !instead.isHittable { app.swipeUp() }
+        XCTAssertEqual(app.keyboards.count, 0, "The keyboard must not cover how the send went")
+        XCTAssertTrue(instead.isHittable)
         instead.tap()
         pause(2.5)
         shot("email-instead")
@@ -97,7 +102,7 @@ final class ContactUsPreviewUITests: XCTestCase {
     }
 
     /// Through the system photo picker. The newest item of a kind is the one the host added.
-    @MainActor private func attach(_ app: XCUIApplication, button: String, kind: String, fallback: String) {
+    @MainActor private func attach(_ app: XCUIApplication, button: String, kind: String) {
         let add = app.buttons[button].firstMatch
         require(add, app)
         if !add.isHittable { app.swipeUp() }
@@ -106,14 +111,15 @@ final class ContactUsPreviewUITests: XCTestCase {
         require(library, app)
         pause(0.8)
         library.tap()
-        let named = app.images.matching(NSPredicate(format: "label BEGINSWITH %@", kind))
-        let items = named.firstMatch.waitForExistence(timeout: 10) ? named
-            : app.images.matching(NSPredicate(format: "label BEGINSWITH %@", fallback))
-        require(items.firstMatch, app)
+        // The picker is another process and can take a while to list anything.
+        let grid = app.images.matching(identifier: "PXGGridLayout-Info")
+        require(grid.firstMatch, app, timeout: 60)
         pause(1)
+        let item = grid.matching(NSPredicate(format: "label BEGINSWITH %@", kind)).firstMatch
+        require(item, app, timeout: 30)
         dump(app, "picker-\(kind)")
         shot("picker-\(kind.lowercased())")
-        items.firstMatch.tap()
+        item.tap()
     }
 
     @MainActor private func require(_ element: XCUIElement, _ app: XCUIApplication, timeout: TimeInterval = 15,
