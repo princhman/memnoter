@@ -2,6 +2,7 @@
 // with the app version and system.
 import { Store } from "@tanstack/react-store";
 import { IS_IOS, IS_IPAD, IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
+import { syncStatusStore } from "@/lib/sync/manager";
 
 const endpoint = import.meta.env.VITE_FEEDBACK_URL || "https://feedback.memnoter.com/api/feedback";
 
@@ -17,7 +18,8 @@ export type Video = { type: "video/mp4" | "video/quicktime" | "video/webm"; file
 
 export type FeedbackDraft = {
   message: string;
-  email: string;
+  /** Null until the user edits or clears it, and the default fills the field. */
+  email: string | null;
   screenshot: Screenshot | null;
   video: Video | null;
   /** The server has everything but the video, which is all that is left to send. */
@@ -32,11 +34,31 @@ export type FeedbackDraft = {
 };
 
 const emptyDraft: FeedbackDraft = {
-  message: "", email: "", screenshot: null, video: null, reported: false, progress: null, attempt: null, sending: false, error: null,
+  message: "", email: null, screenshot: null, video: null, reported: false, progress: null, attempt: null, sending: false, error: null,
 };
 
 // In memory only: a draft survives closing the window, not quitting the app.
 export const feedbackDraft = new Store<FeedbackDraft>(emptyDraft);
+
+const emailKey = "memnoter:feedback-email";
+
+/** The sync account's address, else the one last sent with from this device. */
+export function defaultEmail(account = syncStatusStore.state.account?.email) {
+  if (account) return account;
+  try {
+    return localStorage.getItem(emailKey) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberEmail(email: string) {
+  try {
+    if (email) localStorage.setItem(emailKey, email);
+  } catch {
+    // The next message starts without it.
+  }
+}
 
 export function editFeedbackDraft(changes: Partial<FeedbackDraft>) {
   feedbackDraft.setState(draft => ({ ...draft, ...changes }));
@@ -71,8 +93,7 @@ export function readAttachment(file: File): Promise<Partial<FeedbackDraft>> {
 }
 
 /** Resolves with why the message was not saved, or nothing once it is. */
-async function postReport(id: string, draft: FeedbackDraft, version: string | undefined) {
-  const email = draft.email.trim();
+async function postReport(id: string, draft: FeedbackDraft, email: string, version: string | undefined) {
   const { screenshot } = draft;
   const problem = navigator.onLine ? "Could not send. Check your connection." : "You are offline.";
   try {
@@ -158,7 +179,7 @@ export async function sendFeedback(version: string | undefined, onSent: () => vo
     editFeedbackDraft({ error: `Shorten the message to ${messageLimit.toLocaleString("en-US")} characters. It has ${message.length.toLocaleString("en-US")}.` });
     return;
   }
-  const content = { message, email: draft.email.trim(), screenshot: draft.screenshot?.url };
+  const content = { message, email: (draft.email ?? defaultEmail()).trim(), screenshot: draft.screenshot?.url };
   const last = draft.attempt;
   // A changed message takes a new id: the server may already have the old one and drop the
   // change, which is worse than a rare duplicate. The video is not part of what is compared.
@@ -169,11 +190,13 @@ export async function sendFeedback(version: string | undefined, onSent: () => vo
   editFeedbackDraft({ attempt: { id, ...content }, sending: true, error: null });
 
   if (!draft.reported) {
-    const problem = await postReport(id, draft, version);
+    const problem = await postReport(id, draft, content.email, version);
     if (problem !== undefined) return editFeedbackDraft({ sending: false, error: problem });
+    rememberEmail(content.email);
   }
   if (draft.video) {
-    editFeedbackDraft({ reported: true, progress: 0 });
+    // The field now shows what was sent, whatever the default becomes.
+    editFeedbackDraft({ reported: true, progress: 0, email: draft.reported ? draft.email : content.email });
     const problem = await uploadVideo(id, draft.video, cancel.signal, progress => editFeedbackDraft({ progress }));
     if (problem !== undefined) return editFeedbackDraft({ sending: false, progress: null, error: problem });
   }

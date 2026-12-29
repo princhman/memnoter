@@ -9,10 +9,11 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { openExternalLink } from "@/lib/backend";
 import {
-  cancelVideoUpload, editFeedbackDraft, feedbackDraft, isAttachable, readAttachment, sendFeedback, system,
+  cancelVideoUpload, defaultEmail, editFeedbackDraft, feedbackDraft, isAttachable, readAttachment, sendFeedback, system,
   type FeedbackDraft,
 } from "@/lib/feedback";
 import { formatKeys, isComposingKey } from "@/lib/shortcuts";
+import { syncStatusStore } from "@/lib/sync/manager";
 
 const videoFailedText = "Your message was sent, but the video didn't upload.";
 
@@ -80,6 +81,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
   const held = useRef(current);
   if (open) held.current = current;
   const draft = held.current;
+  const account = useSelector(syncStatusStore, sync => sync.account?.email);
   // The message is with the server, and only the video is still to go.
   const videoFailed = draft.reported && !draft.sending;
   const locked = draft.sending || draft.reported;
@@ -183,7 +185,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
               placeholder="What happened, or what would you like to see?"
               className={`h-32 w-full resize-none p-2.5 ${fieldClass}`}
               onChange={event => editFeedbackDraft({ message: event.target.value })} />
-            <Input aria-label="Email (optional)" type="email" autoComplete="email" maxLength={254} value={draft.email}
+            <Input aria-label="Email (optional)" type="email" autoComplete="email" maxLength={254} value={draft.email ?? defaultEmail(account)}
               readOnly={locked} placeholder="Email, if you'd like a reply" className={fieldClass}
               onChange={event => editFeedbackDraft({ email: event.target.value })} />
           </div>
@@ -208,7 +210,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
                 {/* After the message is sent, removing the video starts a new one. */}
                 <RemoveAttachment name="video" disabled={draft.sending} onClick={() => {
                   editFeedbackDraft(draft.reported
-                    ? { message: "", email: "", screenshot: null, video: null, reported: false, attempt: null, error: null }
+                    ? { message: "", email: null, screenshot: null, video: null, reported: false, attempt: null, error: null }
                     : { video: null });
                   messageField.current?.focus();
                 }} />

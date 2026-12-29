@@ -6,7 +6,10 @@ import { before, after, test } from 'node:test';
 import { browserHarness } from './support/browser.mjs';
 const { createServer, webkit } = browserHarness(import.meta.url);
 let browser, server;
+// A reserved name, so nothing a test sends can reach the real portal.
+const endpoint = 'https://feedback.test/api/feedback';
 before(async () => {
+  process.env.VITE_FEEDBACK_URL = endpoint;
   server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   await server.listen();
   browser = await webkit.launch();
@@ -27,7 +30,7 @@ async function launch() {
   });
   // Each request waits for the test to answer it.
   const requests = [];
-  await page.route(/^https:\/\/feedback\.memnoter\.com\/api\/feedback/, route => { requests.push(route); });
+  await page.route(`${endpoint}**`, route => { requests.push(route); });
   const request = async count => {
     while (requests.length < count) await new Promise(resolve => setTimeout(resolve, 20));
     return requests[count - 1];
@@ -236,7 +239,7 @@ test('a video follows its message, which a retry or a cancelled upload never sen
 
     const upload = await request(2);
     assert.equal(upload.request().method(), 'PUT');
-    assert.equal(upload.request().url(), `https://feedback.memnoter.com/api/feedback/${id}/video`);
+    assert.equal(upload.request().url(), `${endpoint}/${id}/video`);
     assert.equal(upload.request().headers()['content-type'], 'video/quicktime');
     await dialog.getByRole('button', { name: /^Uploading \d+%$/ }).waitFor();
     assert.equal(await height(), empty, 'uploading moves nothing');
@@ -303,5 +306,55 @@ test('a message changed after a failure takes a new id, and a changed video does
     assert.equal(await attempt(), ids.at(-1), 'adding a video');
     await dialog.getByRole('button', { name: 'Remove video' }).click();
     assert.equal(await attempt(), ids.at(-1), 'removing it');
+  } finally { await page.close(); }
+});
+
+test('the email starts as the sync account\'s or the last one used, and stays as the user leaves it', async () => {
+  const { page, request, answer, open } = await launch();
+  try {
+    let dialog;
+    let count = 0;
+    const email = () => dialog.getByRole('textbox', { name: 'Email (optional)' });
+    const reopen = async () => {
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      dialog = await open();
+    };
+    const send = async () => {
+      await dialog.getByRole('textbox', { name: 'Message' }).fill('Hello');
+      await dialog.getByRole('button', { name: 'Send', exact: true }).click();
+      const route = await request(++count);
+      await answer(route, 201, '{"ok":true}');
+      await dialog.waitFor({ state: 'hidden' });
+      return route.request().postDataJSON().email;
+    };
+    dialog = await open();
+    assert.equal(await email().inputValue(), '', 'nothing to start from');
+    await email().fill('last@example.com');
+    assert.equal(await send(), 'last@example.com');
+
+    await page.reload();
+    dialog = await open();
+    assert.equal(await email().inputValue(), 'last@example.com');
+    await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA');
+    await email().fill('');
+    await reopen();
+    assert.equal(await email().inputValue(), '', 'cleared stays cleared');
+    assert.equal(await send(), undefined);
+
+    dialog = await open();
+    assert.equal(await email().inputValue(), 'last@example.com', 'the next message starts from the default');
+    await page.evaluate(async () => {
+      const { syncStatusStore } = await import('/src/lib/sync/manager.ts');
+      syncStatusStore.setState(state => ({ ...state, account: { email: 'sync@example.com', server: '', userId: '1' } }));
+    });
+    assert.equal(await email().inputValue(), 'sync@example.com');
+    await email().fill('other@example.com');
+    await reopen();
+    assert.equal(await email().inputValue(), 'other@example.com', 'a changed one stays changed');
+    await email().fill('');
+    assert.equal(await send(), undefined);
+    dialog = await open();
+    assert.equal(await send(), 'sync@example.com');
   } finally { await page.close(); }
 });
