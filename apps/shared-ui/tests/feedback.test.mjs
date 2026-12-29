@@ -294,6 +294,8 @@ test('a message changed after a failure takes a new id, and a changed video does
     assert.equal(await attempt(), ids[0], 'an unchanged retry');
     await message.fill('It freezes on scroll');
     ids.push(await attempt());
+    await dialog.getByRole('textbox', { name: 'Name (optional)' }).fill('Sam');
+    ids.push(await attempt());
     await dialog.getByRole('textbox', { name: 'Email (optional)' }).fill('reader@example.com');
     ids.push(await attempt());
     await picker.setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: png });
@@ -356,5 +358,43 @@ test('the email starts as the sync account\'s or the last one used, and stays as
     assert.equal(await send(), undefined);
     dialog = await open();
     assert.equal(await send(), 'sync@example.com');
+  } finally { await page.close(); }
+});
+
+test('a name is sent only when typed, and is remembered once a message with it is saved', async () => {
+  const { page, request, answer, open } = await launch();
+  try {
+    let dialog;
+    let count = 0;
+    const name = () => dialog.getByRole('textbox', { name: 'Name (optional)' });
+    const send = async (status = 201, body = '{"ok":true}') => {
+      await dialog.getByRole('textbox', { name: 'Message' }).fill('Hello');
+      await dialog.getByRole('button', { name: 'Send', exact: true }).click();
+      const route = await request(++count);
+      await answer(route, status, body);
+      return route.request().postDataJSON();
+    };
+    dialog = await open();
+    await dialog.getByRole('textbox', { name: 'Email (optional)' }).fill('reader@example.com');
+    assert.equal(await name().inputValue(), '', 'not guessed from the address');
+    assert.equal(await name().getAttribute('maxlength'), '80');
+    await name().fill('  Sam Reader  ');
+    assert.equal((await send(503, '{"error":"Later."}')).name, 'Sam Reader');
+    await dialog.getByText('Later.').waitFor();
+    await page.reload();
+    dialog = await open();
+    assert.equal(await name().inputValue(), '', 'a failed send remembers nothing');
+
+    await name().fill('Sam Reader');
+    await send();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.reload();
+    dialog = await open();
+    assert.equal(await name().inputValue(), 'Sam Reader');
+    await name().fill('');
+    assert.equal('name' in await send(), false, 'removed for this message');
+    await dialog.waitFor({ state: 'hidden' });
+    dialog = await open();
+    assert.equal(await name().inputValue(), 'Sam Reader', 'as the email, the next one starts from the last sent');
   } finally { await page.close(); }
 });

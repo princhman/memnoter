@@ -20,6 +20,8 @@ export type FeedbackDraft = {
   message: string;
   /** Null until the user edits or clears it, and the default fills the field. */
   email: string | null;
+  /** Null the same way. */
+  name: string | null;
   screenshot: Screenshot | null;
   video: Video | null;
   /** The server has everything but the video, which is all that is left to send. */
@@ -27,38 +29,45 @@ export type FeedbackDraft = {
   /** How much of the video is up, from 0 to 1, while it uploads. */
   progress: number | null;
   /** What the last attempt sent, under which id, so that an unchanged retry is not a second message. */
-  attempt: { id: string; message: string; email: string; screenshot: string | undefined } | null;
+  attempt: { id: string; message: string; email: string; name: string; screenshot: string | undefined } | null;
   sending: boolean;
   /** Why the last attempt failed. Once `reported`, why the video did, and possibly empty. */
   error: string | null;
 };
 
 const emptyDraft: FeedbackDraft = {
-  message: "", email: null, screenshot: null, video: null, reported: false, progress: null, attempt: null, sending: false, error: null,
+  message: "", email: null, name: null, screenshot: null, video: null, reported: false, progress: null, attempt: null, sending: false, error: null,
 };
 
 // In memory only: a draft survives closing the window, not quitting the app.
 export const feedbackDraft = new Store<FeedbackDraft>(emptyDraft);
 
 const emailKey = "memnoter:feedback-email";
+const nameKey = "memnoter:feedback-name";
 
-/** The sync account's address, else the one last sent with from this device. */
-export function defaultEmail(account = syncStatusStore.state.account?.email) {
-  if (account) return account;
+function remembered(key: string) {
   try {
-    return localStorage.getItem(emailKey) ?? "";
+    return localStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
-function rememberEmail(email: string) {
+function remember(key: string, value: string) {
   try {
-    if (email) localStorage.setItem(emailKey, email);
+    if (value) localStorage.setItem(key, value);
   } catch {
     // The next message starts without it.
   }
 }
+
+/** The sync account's address, else the one last sent with from this device. */
+export function defaultEmail(account = syncStatusStore.state.account?.email) {
+  return account || remembered(emailKey);
+}
+
+/** The name last sent with from this device. It is never guessed. */
+export const defaultName = () => remembered(nameKey);
 
 export function editFeedbackDraft(changes: Partial<FeedbackDraft>) {
   feedbackDraft.setState(draft => ({ ...draft, ...changes }));
@@ -93,7 +102,7 @@ export function readAttachment(file: File): Promise<Partial<FeedbackDraft>> {
 }
 
 /** Resolves with why the message was not saved, or nothing once it is. */
-async function postReport(id: string, draft: FeedbackDraft, email: string, version: string | undefined) {
+async function postReport(id: string, draft: FeedbackDraft, email: string, name: string, version: string | undefined) {
   const { screenshot } = draft;
   const problem = navigator.onLine ? "Could not send. Check your connection." : "You are offline.";
   try {
@@ -104,6 +113,7 @@ async function postReport(id: string, draft: FeedbackDraft, email: string, versi
       body: JSON.stringify({
         id, message: draft.message.trim(),
         email: email || undefined,
+        name: name || undefined,
         app: { version: (version ?? "unknown").slice(0, 40), platform: system },
         screenshot: screenshot ? { type: screenshot.type, data: screenshot.url.slice(screenshot.url.indexOf(",") + 1) } : undefined,
       }),
@@ -179,24 +189,31 @@ export async function sendFeedback(version: string | undefined, onSent: () => vo
     editFeedbackDraft({ error: `Shorten the message to ${messageLimit.toLocaleString("en-US")} characters. It has ${message.length.toLocaleString("en-US")}.` });
     return;
   }
-  const content = { message, email: (draft.email ?? defaultEmail()).trim(), screenshot: draft.screenshot?.url };
+  const content = {
+    message, email: (draft.email ?? defaultEmail()).trim(), name: (draft.name ?? defaultName()).trim(),
+    screenshot: draft.screenshot?.url,
+  };
   const last = draft.attempt;
   // A changed message takes a new id: the server may already have the old one and drop the
   // change, which is worse than a rare duplicate. The video is not part of what is compared.
   const unchanged = last && (draft.reported || (last.message === content.message
-    && last.email === content.email && last.screenshot === content.screenshot));
+    && last.email === content.email && last.name === content.name && last.screenshot === content.screenshot));
   const id = unchanged ? last.id : crypto.randomUUID();
   const cancel = upload = new AbortController();
   editFeedbackDraft({ attempt: { id, ...content }, sending: true, error: null });
 
   if (!draft.reported) {
-    const problem = await postReport(id, draft, content.email, version);
+    const problem = await postReport(id, draft, content.email, content.name, version);
     if (problem !== undefined) return editFeedbackDraft({ sending: false, error: problem });
-    rememberEmail(content.email);
+    remember(emailKey, content.email);
+    remember(nameKey, content.name);
   }
   if (draft.video) {
-    // The field now shows what was sent, whatever the default becomes.
-    editFeedbackDraft({ reported: true, progress: 0, email: draft.reported ? draft.email : content.email });
+    // The fields now show what was sent, whatever the defaults become.
+    editFeedbackDraft({
+      reported: true, progress: 0,
+      email: draft.reported ? draft.email : content.email, name: draft.reported ? draft.name : content.name,
+    });
     const problem = await uploadVideo(id, draft.video, cancel.signal, progress => editFeedbackDraft({ progress }));
     if (problem !== undefined) return editFeedbackDraft({ sending: false, progress: null, error: problem });
   }

@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { openExternalLink } from "@/lib/backend";
 import {
-  cancelVideoUpload, defaultEmail, editFeedbackDraft, feedbackDraft, isAttachable, readAttachment, sendFeedback, system,
+  cancelVideoUpload, defaultEmail, defaultName, editFeedbackDraft, feedbackDraft, isAttachable, readAttachment, sendFeedback, system,
   type FeedbackDraft,
 } from "@/lib/feedback";
 import { formatKeys, isComposingKey } from "@/lib/shortcuts";
@@ -19,7 +19,7 @@ const videoFailedText = "Your message was sent, but the video didn't upload.";
 
 // Focus is a thin solid line, calmer than the thick ring other fields take.
 const focusClass = "outline-none focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-0";
-// Both fields look alike.
+// All fields look alike.
 const fieldClass = `rounded-lg border-0 bg-muted text-sm placeholder:text-muted-foreground ${focusClass}`;
 
 function emailInstead(version: string | undefined, draft: FeedbackDraft) {
@@ -185,9 +185,15 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
               placeholder="What happened, or what would you like to see?"
               className={`h-32 w-full resize-none p-2.5 ${fieldClass}`}
               onChange={event => editFeedbackDraft({ message: event.target.value })} />
-            <Input aria-label="Email (optional)" type="email" autoComplete="email" maxLength={254} value={draft.email ?? defaultEmail(account)}
-              readOnly={locked} placeholder="Email, if you'd like a reply" className={fieldClass}
-              onChange={event => editFeedbackDraft({ email: event.target.value })} />
+            <div className="flex flex-col gap-2 sm:flex-row">
+              {/* Not filled in by the system, which would guess the name of whoever owns the computer. */}
+              <Input aria-label="Name (optional)" autoComplete="off" maxLength={80} value={draft.name ?? defaultName()}
+                readOnly={locked} placeholder="Name (optional)" className={`sm:flex-[2] ${fieldClass}`}
+                onChange={event => editFeedbackDraft({ name: event.target.value })} />
+              <Input aria-label="Email (optional)" type="email" autoComplete="email" maxLength={254} value={draft.email ?? defaultEmail(account)}
+                readOnly={locked} placeholder="Email, if you'd like a reply" className={`sm:flex-[3] ${fieldClass}`}
+                onChange={event => editFeedbackDraft({ email: event.target.value })} />
+            </div>
           </div>
           <div className="flex flex-col">
             {/* One row of one height, so attaching and removing move nothing. */}
@@ -210,7 +216,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
                 {/* After the message is sent, removing the video starts a new one. */}
                 <RemoveAttachment name="video" disabled={draft.sending} onClick={() => {
                   editFeedbackDraft(draft.reported
-                    ? { message: "", email: null, screenshot: null, video: null, reported: false, attempt: null, error: null }
+                    ? { message: "", email: null, name: null, screenshot: null, video: null, reported: false, attempt: null, error: null }
                     : { video: null });
                   messageField.current?.focus();
                 }} />
