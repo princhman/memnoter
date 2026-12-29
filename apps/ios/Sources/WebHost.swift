@@ -228,13 +228,16 @@ private struct PdfViewStateRecord: Codable {
     private var reviewScope: Any = NSNull()
     private var reviewLoaded = false
     var web: WKWebView!
+    var formattingTopInset: CGFloat = 0 {
+        didSet { if ready && formattingTopInset != oldValue { reportBottomInset() } }
+    }
     var bottomInset: CGFloat = 0 {
         didSet { if ready { reportBottomInset() } }
     }
     private var reportedViewport: [CGFloat] = []
     private var insetReport: Task<Void, Never>?
     private func reportBottomInset() {
-        let viewport = [bottomInset, web.safeAreaInsets.top, web.bounds.height, web.bounds.width]
+        let viewport = [bottomInset, web.safeAreaInsets.top + formattingTopInset, web.bounds.height, web.bounds.width]
         insetReport?.cancel()
         guard viewport != reportedViewport else { return }
         insetReport = Task { @MainActor in

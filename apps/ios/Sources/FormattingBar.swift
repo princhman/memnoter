@@ -69,6 +69,10 @@ struct FormattingBar: View {
                 )
                 .offset(x: x, y: top + y)
             }
+            .onChange(of: corner.upper, initial: true) { _, upper in
+                session.formattingTopInset = upper ? 76 : 0
+            }
+            .onDisappear { session.formattingTopInset = 0 }
         } else {
             expandedBar
         }
