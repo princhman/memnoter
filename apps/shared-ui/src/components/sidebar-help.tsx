@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { CircleQuestionMark, Compass, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
+import { CircleQuestionMark, Compass, Download, Keyboard, Lightbulb, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
 import { Kbd } from "@/components/ui/kbd";
@@ -87,6 +87,9 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
             <Mail /> Contact us
           </DropdownMenuItem>
         </IconTooltip>
+        <DropdownMenuItem onClick={() => openExternalLink("https://feedback.memnoter.com")}>
+          <Lightbulb /> Feature requests
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/#download")}>
           <Download /> Get Memnoter for iPhone and iPad
