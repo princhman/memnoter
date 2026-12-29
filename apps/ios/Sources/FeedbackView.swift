@@ -45,12 +45,14 @@ struct FeedbackView: View {
     let account: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @FocusState private var messageFocused: Bool
+    @FocusState private var focus: Field?
     @State private var choosingPhoto = false
     @State private var choosingFile = false
     @State private var photo: PhotosPickerItem?
     @State private var thumbnail: UIImage?
     @State private var mailProblem: String?
+
+    private enum Field { case message, email }
 
     private var email: Binding<String> {
         Binding(get: { model.email(account: account) }, set: { model.editEmail($0, account: account) })
@@ -71,7 +73,7 @@ struct FeedbackView: View {
                 Section {
                     TextField("What happened, or what would you like to see?", text: $model.draft.message, axis: .vertical)
                         .lineLimit(5...12)
-                        .focused($messageFocused)
+                        .focused($focus, equals: .message)
                         .accessibilityLabel("Message")
                         .disabled(model.locked)
                 }
@@ -81,6 +83,7 @@ struct FeedbackView: View {
                         .textContentType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($focus, equals: .email)
                         .accessibilityLabel("Email (optional)")
                         .disabled(model.locked)
                 }
@@ -140,11 +143,14 @@ struct FeedbackView: View {
             if outcome == .sent { dismiss() } else if outcome != nil { model.outcome = nil }
         }
         .onChange(of: problem) { _, problem in
-            if let problem { AccessibilityNotification.Announcement(problem).post() }
+            guard let problem else { return }
+            // The keyboard would cover it.
+            focus = nil
+            AccessibilityNotification.Announcement(problem).post()
         }
         .onAppear {
             model.attachmentProblem = nil
-            messageFocused = !model.locked
+            focus = model.locked ? nil : .message
         }
     }
 
@@ -170,12 +176,16 @@ struct FeedbackView: View {
             if model.loading > 0 { ProgressView("Adding…") }
             if model.draft.screenshot == nil || model.draft.video == nil {
                 Menu {
-                    Button { choosingPhoto = true } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
-                    Button { choosingFile = true } label: { Label("Choose File", systemImage: "folder") }
+                    // The keyboard would come back over what was added.
+                    Button { focus = nil; choosingPhoto = true } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+                    Button { focus = nil; choosingFile = true } label: { Label("Choose File", systemImage: "folder") }
                 } label: {
                     Label(model.draft.screenshot != nil ? "Add video"
                           : model.draft.video != nil ? "Add screenshot" : "Add screenshot or video",
                           systemImage: "paperclip")
+                        // A menu otherwise opens only from its text, not the whole row.
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .disabled(model.locked || model.loading > 0)
             }
@@ -193,6 +203,8 @@ struct FeedbackView: View {
 
     private func send() {
         mailProblem = nil
+        // How it went shows below the fields, where the keyboard is.
+        focus = nil
         // Not tied to the sheet: a message on its way still arrives after it closes.
         Task { await model.send(account: account, app: app) }
     }
