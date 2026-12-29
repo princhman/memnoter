@@ -64,15 +64,21 @@ struct TodoItem: Codable, Identifiable, Sendable {
     var title: String
     var moduleId: String?
     var source: TodoSource?
+    /// The day it is planned for.
     var dueOn: String?
+    /// The last day it can be done, shown while the Deadlines setting is on.
+    var deadlineOn: String? = nil
     let createdAt: Int64
     var completedAt: Int64? = nil
     var deleted = false
 
     enum CodingKeys: String, CodingKey {
         case id, title, source, deleted
-        case moduleId = "module_id", dueOn = "due_on", createdAt = "created_at", completedAt = "completed_at"
+        case moduleId = "module_id", dueOn = "due_on", deadlineOn = "deadline_on", createdAt = "created_at", completedAt = "completed_at"
     }
+
+    /// A deadline that has come brings its todo into Today, whatever day it is planned for.
+    func deadlineReached(_ today: String) -> Bool { deadlineOn.map { $0 <= today } ?? false }
 
     static var timestamp: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 }
@@ -81,13 +87,14 @@ enum TodoGroup: String, CaseIterable {
     case overdue = "Overdue", today = "Today", upcoming = "Upcoming", none = "No date", done = "Done"
 
     static func sections(_ items: [TodoItem], moduleId: String?, today: String,
-                         settling: Set<String> = [], editing: TodoPlacement? = nil) -> [(TodoGroup, [TodoItem])] {
+                         settling: Set<String> = [], editing: TodoPlacement? = nil,
+                         deadlines: Bool = false) -> [(TodoGroup, [TodoItem])] {
         var groups: [Self: [(item: TodoItem, placement: TodoItem)]] = [:]
         for item in items {
             let pin = editing.flatMap { $0.item.id == item.id ? $0 : nil }
             let placement = pin?.item ?? item
             guard !item.deleted, moduleId == nil || placement.moduleId == moduleId else { continue }
-            let group = pin?.group ?? group(for: placement, today: today, settling: settling)
+            let group = pin?.group ?? group(for: placement, today: today, settling: settling, deadlines: deadlines)
             groups[group, default: []].append((item, placement))
         }
         return allCases.compactMap { group in
@@ -98,6 +105,7 @@ enum TodoGroup: String, CaseIterable {
                 switch group {
                 case .done: return (a.completedAt ?? 0, a.id) > (b.completedAt ?? 0, b.id)
                 case .none: return (a.createdAt, a.id) > (b.createdAt, b.id)
+                case .today: return (a.createdAt, a.id) < (b.createdAt, b.id)
                 default: return (a.dueOn ?? "", a.createdAt, a.id) < (b.dueOn ?? "", b.createdAt, b.id)
                 }
             }
@@ -111,11 +119,11 @@ enum TodoGroup: String, CaseIterable {
         }
     }
 
-    static func group(for item: TodoItem, today: String, settling: Set<String>) -> TodoGroup {
+    static func group(for item: TodoItem, today: String, settling: Set<String>, deadlines: Bool) -> TodoGroup {
         if item.completedAt != nil && !settling.contains(item.id) { return .done }
-        guard let due = item.dueOn else { return .none }
-        if due < today { return .overdue }
-        return due == today ? .today : .upcoming
+        if let due = item.dueOn, due < today { return .overdue }
+        if item.dueOn == today || (deadlines && item.deadlineReached(today)) { return .today }
+        return item.dueOn == nil ? .none : .upcoming
     }
 }
 
@@ -125,13 +133,14 @@ struct TodoPlacement {
 }
 
 enum TodoField: Encodable, Sendable {
-    case title(String), dueOn(String?), completedAt(Int64?), moduleId(String?), source(TodoSource?), deleted(Bool)
+    case title(String), dueOn(String?), deadlineOn(String?), completedAt(Int64?), moduleId(String?), source(TodoSource?), deleted(Bool)
     static func encode(_ fields: [Self], to encoder: Encoder) throws {
         var box = encoder.container(keyedBy: TodoItem.CodingKeys.self)
         for field in fields {
             switch field {
             case .title(let value): try box.encode(value, forKey: .title)
             case .dueOn(let value): try box.encode(value, forKey: .dueOn)
+            case .deadlineOn(let value): try box.encode(value, forKey: .deadlineOn)
             case .completedAt(let value): try box.encode(value, forKey: .completedAt)
             case .moduleId(let value): try box.encode(value, forKey: .moduleId)
             case .source(let value): try box.encode(value, forKey: .source)
@@ -180,9 +189,9 @@ final class TodoStore {
         let checked: Bool
     }
 
-    var dueCount: Int {
+    func dueCount(deadlines: Bool) -> Int {
         let key = TodoDate().key(today)
-        return items.filter { !$0.deleted && !isChecked($0) && ($0.dueOn.map { $0 <= key } ?? false) }.count
+        return items.filter { !$0.deleted && !isChecked($0) && (($0.dueOn.map { $0 <= key } ?? false) || (deadlines && $0.deadlineReached(key))) }.count
     }
 
     func isChecked(_ item: TodoItem) -> Bool {
@@ -256,9 +265,9 @@ final class TodoStore {
         return task
     }
 
-    func add(_ title: String, module: String?, date: String?, source: TodoSource?, client: CoreClient) async -> Bool {
+    func add(_ title: String, module: String?, date: String?, deadline: String? = nil, source: TodoSource?, client: CoreClient) async -> Bool {
         let item = TodoItem(id: UUID().uuidString.lowercased(), title: title, moduleId: module, source: source,
-                            dueOn: date, createdAt: TodoItem.timestamp)
+                            dueOn: date, deadlineOn: deadline, createdAt: TodoItem.timestamp)
         return await write(TodoWrite(todo: item), with: client).value
     }
 

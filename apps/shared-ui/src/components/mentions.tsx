@@ -23,7 +23,7 @@ import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { bankIndexQuery, questionLabel, useBankGate, type BankIndex } from "@/lib/question-bank";
 import { setModulePage } from "@/lib/store";
 import type { DocumentRecord } from "@/lib/documents";
-import { IS_MAC } from "@/lib/platform";
+import { IS_IOS, IS_MAC } from "@/lib/platform";
 import { useEditorHost } from "@/lib/editor-host-context";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
 import { openPdfDestination, type PdfDestination } from "@/lib/pdf-destinations";
@@ -439,10 +439,10 @@ const MentionMenu = forwardRef<InsertMenuHandle, MentionMenuProps>((props, ref) 
       void openPdfDestination(navigate, destination, { id: file.id, moduleId, page })
         .catch(() => toast.error("Could not open PDF. Try again."));
     };
-    return <section aria-label="Mention preview" className={file && IS_MAC ? "min-w-0 p-1" : "min-w-0 max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))] overflow-auto p-1"}>
+    return <section aria-label="Mention preview" className={file && !IS_IOS ? "min-w-0 p-1" : "min-w-0 max-h-[min(12.25rem,var(--suggestion-max-height,12.25rem))] overflow-auto p-1"}>
       {file ? <PdfMentionPreview key={file.id} file={file} page={page} browsePages={!!pdf}
-        editorElement={IS_MAC ? editorElement : undefined}
-        destinations={IS_MAC ? { fullscreen: open("fullscreen"), beside: besideModule ? open("beside") : undefined, files: open("files") } : undefined}
+        editorElement={!IS_IOS ? editorElement : undefined}
+        destinations={!IS_IOS ? { fullscreen: open("fullscreen"), beside: besideModule ? open("beside") : undefined, files: open("files") } : undefined}
         pdfDocument={pdfDocument?.id === file.id ? pdfDocument : undefined} />
         : target?.kind === "module" && <NoteMentionPreview id={target.id} editor={target.id === props.moduleId ? props.editor : undefined} />}
     </section>;

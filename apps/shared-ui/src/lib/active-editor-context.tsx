@@ -9,7 +9,9 @@ import {
 } from "react";
 
 // isReady: the content has loaded and the saved view has been restored.
-type ActiveEditor = { moduleId: string; editor: Editor; isReady: boolean; loadError: Error | null; insertQuote: ReturnType<typeof import("./note-document").useNoteDocument>["insertQuote"]; insertTextQuote: ReturnType<typeof import("./note-document").useNoteDocument>["insertTextQuote"] };
+type ActiveEditor = { moduleId: string; editor: Editor; isReady: boolean; loadError: Error | null; insertQuote: ReturnType<typeof import("./note-document").useNoteDocument>["insertQuote"]; insertTextQuote: ReturnType<typeof import("./note-document").useNoteDocument>["insertTextQuote"];
+  /** Saves audio files and inserts them. Resolves to whether the note has them all. */
+  insertAudio: (editor: Editor, files: File[], position: number) => Promise<boolean>; };
 
 const Context = createContext<{
   activeEditor: ActiveEditor | null;

@@ -10,7 +10,7 @@ import { newTurn } from "./tools.ts";
 import { checkAccount, forgetSignInFailure, startSignIn, type SignInMethod } from "./sign-in.ts";
 import { startSetup, type Probe } from "./setup.ts";
 import type { JSONContent } from "@tiptap/core";
-import type { AgentHost, OpenTarget, ToolKind } from "./tools.ts";
+import type { AgentHost, ToolKind } from "./tools.ts";
 import { windowViewStorage } from "../backend.ts";
 import { registerFlusher } from "../write-lifecycle.ts";
 
@@ -20,7 +20,7 @@ export type Message =
   /** `retry`: the turn it ended changed nothing, so it can be sent again. */
   | { id: number; type: "error"; text: string; retry?: boolean; signedOut?: boolean; setup?: boolean }
   | { id: number; type: "notice"; text: string }
-  | { id: number; type: "step"; label: string; kind: ToolKind; state: "running" | "done" | "failed"; failed?: string; target?: OpenTarget }
+  | ({ id: number; type: "step"; label: string; kind: ToolKind; state: "running" | "done" | "failed" } & StepEnd)
   | ({ id: number; type: "approval"; state: "pending" | "allowed" | "denied" } & Approval);
 
 export type Chat = {
@@ -140,8 +140,8 @@ const hooks = {
   }),
   step: ({ label, kind }: Step) => {
     const id = push({ type: "step", label, kind, state: "running" });
-    return ({ failed, target }: StepEnd) => change(messages => messages.map(message =>
-      message.id === id && message.type === "step" ? { ...message, state: failed ? "failed" : "done", failed, target } : message));
+    return (end: StepEnd) => change(messages => messages.map(message =>
+      message.id === id && message.type === "step" ? { ...message, state: end.failed ? "failed" : "done", ...end } : message));
   },
 };
 

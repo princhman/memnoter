@@ -280,6 +280,14 @@ pub fn run() {
             recording::recording_progress,
             #[cfg(desktop)]
             recording::recording_retry,
+            #[cfg(desktop)]
+            recording::clip_start,
+            #[cfg(desktop)]
+            recording::clip_stop,
+            #[cfg(desktop)]
+            recording::clip_done,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::clip_wav,
             windows::open_window,
             windows::show_main_settings,
             windows::request_desktop_file,

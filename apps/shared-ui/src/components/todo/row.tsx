@@ -1,4 +1,4 @@
-import { BookOpen, Calendar, FileQuestionMark, Ellipsis, FileText, NotebookText, Pencil, Trash2, Unlink } from "lucide-react";
+import { BookOpen, Calendar, FileQuestionMark, Ellipsis, FileText, Flag, NotebookText, Pencil, Trash2, Unlink } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,8 @@ type Props = {
   todo: Todo;
   today: Date;
   overdue: boolean;
+  deadlines: boolean;
+  deadlineMissed: boolean;
   // The group already says the date.
   hideDate: boolean;
   showModule: boolean;
@@ -57,19 +59,24 @@ export function liveRow(id: string) {
 
 const titleClass = "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] leading-5";
 
-export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, showModule, modules, sourceLabel, sourceFullLabel, sourceIcon, canOpen, editing, caret, current, actions }: Props) {
+// Shown only while the row is in use, or always on touch.
+const quietClass = "opacity-0 group-hover/todo:opacity-100 group-focus-visible/todo:opacity-100 group-has-[:focus-visible]/todo:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100";
+
+export const TodoRow = memo(function TodoRow({ todo, today, overdue, deadlines, deadlineMissed, hideDate, showModule, modules, sourceLabel, sourceFullLabel, sourceIcon, canOpen, editing, caret, current, actions }: Props) {
   const checked = todo.completedAt != null;
   const module = modules.find(item => item.id === todo.moduleId);
   // The row may have moved to another group by the time a popup closes.
   const row = () => liveRow(todo.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [dateOpen, setDateOpen] = useState(false);
-  // Set by "Date" in a menu; the picker opens once that menu has closed.
-  const dateNext = useRef(false);
+  const [deadlineOpen, setDeadlineOpen] = useState(false);
+  // Set by "Date" or "Deadline" in a menu; the picker opens once that menu has closed.
+  const pickerNext = useRef<((open: boolean) => void) | null>(null);
   const menuClosed = (open: boolean) => {
-    if (open || !dateNext.current) return;
-    dateNext.current = false;
-    setDateOpen(true);
+    if (open || !pickerNext.current) return;
+    const show = pickerNext.current;
+    pickerNext.current = null;
+    show(true);
   };
   // A menu that opens the picker or the editor must not take focus back.
   const takesFocus = useRef(false);
@@ -82,7 +89,8 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
   const items = (
     <>
       <DropdownMenuItem onClick={() => { takesFocus.current = true; actions.edit(todo.id); }}><Pencil />Edit</DropdownMenuItem>
-      <DropdownMenuItem onClick={() => { takesFocus.current = true; dateNext.current = true; }}><Calendar />Date</DropdownMenuItem>
+      <DropdownMenuItem onClick={() => { takesFocus.current = true; pickerNext.current = setDateOpen; }}><Calendar />Date</DropdownMenuItem>
+      {deadlines && <DropdownMenuItem onClick={() => { takesFocus.current = true; pickerNext.current = setDeadlineOpen; }}><Flag />Deadline</DropdownMenuItem>}
       <DropdownMenuSub>
         <DropdownMenuSubTrigger><BookOpen />Module</DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
@@ -177,11 +185,24 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, hideDate, s
                     </Link>}
               </div>
             )}
-            <div className={cn("col-start-2 row-start-1 -my-0.5 flex justify-end", meta && "@lg:col-start-3")}>
+            <div className={cn("col-start-2 row-start-1 -my-0.5 flex justify-end", meta && "@lg:col-start-3",
+              deadlines && "@lg:gap-1",
+              // What is shown ends at the right edge: the date with the deadline beside it, or under
+              // it in a narrow list, or the deadline alone, with the hidden date button before it.
+              deadlines && todo.deadlineOn && (todo.dueOn && !hideDate
+                ? "row-span-2 flex-col-reverse items-end justify-end @lg:row-span-1 @lg:flex-row @lg:items-start" : "flex-row-reverse justify-start"))}>
+              {deadlines && (
+                <DateControl kind="deadline" value={todo.deadlineOn} today={today} open={deadlineOpen} onOpenChange={setDeadlineOpen} tabIndex={-1} finalFocus={row}
+                  onChange={deadlineOn => todoActions.update(todo.id, { deadlineOn: deadlineOn ?? undefined })}
+                  className={cn("tabular-nums", deadlineMissed && !checked && "text-destructive hover:text-destructive aria-expanded:text-destructive",
+                    !todo.deadlineOn && quietClass)}>
+                  {todo.deadlineOn ? <><Flag className="size-3.5" />{dueShort(todo.deadlineOn, today)}</> : undefined}
+                </DateControl>
+              )}
               <DateControl value={todo.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} tabIndex={-1} finalFocus={row}
                 onChange={dueOn => todoActions.update(todo.id, { dueOn: dueOn ?? undefined })}
                 className={cn("tabular-nums", overdue && !checked && "text-destructive hover:text-destructive aria-expanded:text-destructive",
-                  (hideDate || !todo.dueOn) && "opacity-0 group-hover/todo:opacity-100 group-focus-visible/todo:opacity-100 group-has-[:focus-visible]/todo:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100")}>
+                  (hideDate || !todo.dueOn) && quietClass)}>
                 {todo.dueOn && !hideDate ? dueShort(todo.dueOn, today) : undefined}
               </DateControl>
             </div>

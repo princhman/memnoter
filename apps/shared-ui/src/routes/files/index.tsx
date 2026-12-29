@@ -1,4 +1,4 @@
-import { hideChat, useChatShowing } from "@/lib/agent/settings";
+import { hideChat } from "@/lib/agent/settings";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -10,7 +10,6 @@ import { ResizablePdfPane } from "@/components/resizable-pdf-pane";
 import { SidePanelTabs } from "@/components/side-panel-tabs";
 import { ToolButton } from "@/components/ui/tool-button";
 import { readFilesPreview, writeFilesPreview } from "@/lib/files-preview-state";
-import { IS_MAC } from "@/lib/platform";
 import { documentName, parsePdfPane } from "@/lib/pdf-state";
 import { useRegisterSide } from "@/lib/side-panel";
 import { useDocuments } from "@/lib/use-documents";
@@ -26,7 +25,6 @@ function Files() {
 }
 
 function FilesView({ moduleId }: { moduleId?: string }) {
-  const chat = useChatShowing();
   const navigate = Route.useNavigate();
   const { data: docs, isSuccess, isFetching } = useDocuments();
   const [activeId, setActiveId] = useState(() => readFilesPreview(moduleId));
@@ -55,12 +53,8 @@ function FilesView({ moduleId }: { moduleId?: string }) {
       <span className="min-w-0 truncate text-sm">{documentName(active.name)}</span>
     </>} />;
 
-  return <div data-files-view className={IS_MAC
-    ? "flex h-full min-h-0 min-w-0"
-    : "@container flex h-full min-h-0 min-w-0 flex-col @min-[44rem]:flex-row"}>
-    <div className={active && !IS_MAC
-      ? "flex min-h-0 min-w-0 basis-1/3 flex-col @min-[44rem]:max-w-sm"
-      : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+  return <div data-files-view className="flex h-full min-h-0 min-w-0">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileBrowser moduleId={moduleId} activeDocumentId={active?.id} onOpen={doc => { show(); setPreview(doc.id); }}
         onUnassigned={() => {
           if (activeId) writeFilesPreview(undefined, activeId);
@@ -71,14 +65,9 @@ function FilesView({ moduleId }: { moduleId?: string }) {
         renderModuleHeading={(scope, title, className) => <Link to="/files" search={{ module: scope }} title={title} className={className}>{title}</Link>}
         renderActions={button => toolbar && createPortal(button, toolbar)} />
     </div>
-    {preview && (IS_MAC
-      ? <ResizablePdfPane width={paneWidth} onWidthChange={setPaneWidth} label="File preview" panel hidden={hidden}>
-        <SidePanelTabs tab="page" />
-        <div className="min-h-0 flex-1">{preview}</div>
-      </ResizablePdfPane>
-      : <aside aria-label="File preview" className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${chat || hidden ? "hidden" : ""}`}>
-        <SidePanelTabs tab="page" />
-        <div className="min-h-0 flex-1">{preview}</div>
-      </aside>)}
+    {preview && <ResizablePdfPane width={paneWidth} onWidthChange={setPaneWidth} label="File preview" panel hidden={hidden}>
+      <SidePanelTabs tab="page" />
+      <div className="min-h-0 flex-1">{preview}</div>
+    </ResizablePdfPane>}
   </div>;
 }
