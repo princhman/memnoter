@@ -3,6 +3,7 @@ when the UI test asks: it cannot call simctl from inside the simulator."""
 import json
 import os
 import signal
+import socketserver
 import subprocess
 import sys
 import threading
@@ -55,6 +56,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "Not found."})
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer looks its own name up here, which stalls on macOS runners.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", self.server_address[1]
+
+
 def watch():
     recorder = None
     while True:
@@ -81,4 +89,6 @@ def watch():
 
 
 threading.Thread(target=watch, daemon=True).start()
-ThreadingHTTPServer(("127.0.0.1", 8899), Handler).serve_forever()
+server = Server(("127.0.0.1", 8899), Handler)
+print("listening", flush=True)
+server.serve_forever()

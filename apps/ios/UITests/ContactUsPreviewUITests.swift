@@ -77,7 +77,7 @@ final class ContactUsPreviewUITests: XCTestCase {
         let app = XCUIApplication()
         // The second argument pair is the address this device last sent with.
         app.launchArguments = ["--ui-testing-data-id", UUID().uuidString, "-feedbackEmail", "reader@example.com"]
-        app.launchEnvironment["MEMNOTER_FEEDBACK_URL"] = "http://localhost:8899\(path)"
+        app.launchEnvironment["MEMNOTER_FEEDBACK_URL"] = "http://127.0.0.1:8899\(path)"
         app.launch()
         return app
     }
