@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { CircleQuestionMark, Compass, Download, Keyboard, Lightbulb, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
+import { CircleQuestionMark, Compass, Download, Inbox, Keyboard, Lightbulb, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
 import { Kbd } from "@/components/ui/kbd";
@@ -49,22 +49,25 @@ export function useReleaseNotice(version: string | undefined) {
   return { hasUpdate: !!version && unseenVersion === version && !menuOpened, acknowledge: () => setMenuOpened(true) };
 }
 
-export function SidebarHelp({ triggerRef, version, hasUpdate, hasAnswer, onMenuOpen, onShowShortcuts, onContact }: {
+export function SidebarHelp({ triggerRef, version, hasUpdate, hasMessages, hasAnswer, onMenuOpen, onShowShortcuts, onContact, onMessages }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   version: string | undefined;
   hasUpdate: boolean;
-  /** A message sent from here has an answer that was not opened. */
+  /** A message was sent from here. */
+  hasMessages: boolean;
+  /** One has an answer that was not opened. */
   hasAnswer: boolean;
   onMenuOpen: () => void;
   onShowShortcuts: () => void;
   onContact: () => void;
+  onMessages: () => void;
 }) {
   return (
     <DropdownMenu onOpenChange={open => { if (open) onMenuOpen(); }}>
       <IconTooltip label="Help" side="top">
         <DropdownMenuTrigger render={<Button ref={triggerRef} variant="ghost" size="icon-sm"
           className="relative text-muted-foreground" aria-label="Help"
-          aria-description={hasAnswer ? "New answer in Contact us" : hasUpdate ? "New release available in What's new" : undefined} />}>
+          aria-description={hasAnswer ? "New answer in Your messages" : hasUpdate ? "New release available in What's new" : undefined} />}>
           <CircleQuestionMark aria-hidden="true" />
           {(hasUpdate || hasAnswer) && <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-sidebar-primary" />}
         </DropdownMenuTrigger>
@@ -85,11 +88,14 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, hasAnswer, onMenuO
         <DropdownMenuSeparator />
         {/* Beside the menu, so it covers none of the other items. */}
         <IconTooltip label={contactHint} side="right">
-          <DropdownMenuItem onClick={onContact} aria-description={hasAnswer ? `New answer. ${contactHint}` : contactHint}>
+          <DropdownMenuItem onClick={onContact} aria-description={contactHint}>
             <Mail /> Contact us
-            {hasAnswer && <span aria-hidden="true" className="ml-auto size-1.5 rounded-full bg-primary" />}
           </DropdownMenuItem>
         </IconTooltip>
+        {hasMessages && <DropdownMenuItem onClick={onMessages} aria-description={hasAnswer ? "New answer" : undefined}>
+          <Inbox /> Your messages
+          {hasAnswer && <span aria-hidden="true" className="ml-auto size-1.5 rounded-full bg-primary" />}
+        </DropdownMenuItem>}
         <DropdownMenuItem onClick={() => openExternalLink("https://feedback.memnoter.com")}>
           <Lightbulb /> Feature requests
         </DropdownMenuItem>

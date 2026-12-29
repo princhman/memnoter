@@ -424,15 +424,50 @@ async function standIn(page) {
 }
 
 async function sendFirst({ page, request, answer, open }) {
+  const help = page.getByRole('button', { name: 'Help', exact: true });
+  await help.click();
+  await page.getByRole('menuitem', { name: 'Contact us', exact: true }).waitFor();
+  assert.equal(await yourMessages(page).count(), 0, 'nothing sent yet');
+  await page.keyboard.press('Escape');
+  await page.getByRole('menu').waitFor({ state: 'hidden' });
   const dialog = await open();
-  assert.equal(await dialog.getByRole('button', { name: 'Your messages' }).count(), 0, 'nothing sent yet');
   await dialog.getByRole('textbox', { name: 'Message' }).fill('The timer stops');
   await dialog.getByRole('button', { name: 'Send', exact: true }).click();
   const route = await request(1);
   const key = (await route.request().allHeaders()).authorization;
   await answer(route, 201, '{"ok":true}');
   await dialog.waitFor({ state: 'hidden' });
+  // Offered at once, without a restart.
+  await help.click();
+  await yourMessages(page).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('menu').waitFor({ state: 'hidden' });
   return key;
+}
+
+const yourMessages = page => page.getByRole('menuitem', { name: 'Your messages', exact: true });
+
+async function openMessages(page) {
+  await page.getByRole('button', { name: 'Help', exact: true }).click();
+  await yourMessages(page).click();
+  const dialog = page.getByRole('dialog', { name: 'Your messages', exact: true });
+  await dialog.waitFor();
+  return dialog;
+}
+
+// Escape closes the window, and the keyboard is back on the Help button.
+async function escape(page) {
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Help');
+}
+
+async function pressUntil(page, key, target) {
+  for (let presses = 0; presses < 12; presses++) {
+    if (await target.evaluate(element => element === document.activeElement)) return;
+    await page.keyboard.press(key);
+  }
+  assert.fail(`${key} never reached ${target}`);
 }
 
 const until = async condition => {
@@ -452,7 +487,7 @@ const answered = () => ({
 
 test('an answer shows a dot until it is opened, and only this device\'s key asks for it', async () => {
   const launched = await launch();
-  const { page, open } = launched;
+  const { page } = launched;
   const server = await standIn(page);
   let outside = 0;
   await page.route('https://elsewhere.test/**', route => { outside++; return route.abort(); });
@@ -464,16 +499,22 @@ test('an answer shows a dot until it is opened, and only this device\'s key asks
     server.list = [{ id: 'm1', title: 'The timer stops', status: 'answered', unread: true, updatedAt: '2026-12-29T09:30:00Z' }];
     server.conversations.m1 = answered();
     await page.reload();
-    await page.locator('[aria-label="Help"][aria-description="New answer in Contact us"]').waitFor();
+    await page.locator('[aria-label="Help"][aria-description="New answer in Your messages"]').waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForTimeout(100);
     assert.equal(server.calls.length, 1, 'not again within a few minutes');
 
-    const dialog = await open();
-    await dialog.getByRole('button', { name: 'Your messages' }).click();
-    const messages = page.getByRole('dialog', { name: 'Your messages' });
-    await messages.getByRole('button', { name: /The timer stops.*Answered/ }).click();
-    const conversation = page.getByRole('dialog', { name: 'Your message' });
+    await page.getByRole('button', { name: 'Help', exact: true }).click();
+    assert.equal(await yourMessages(page).getAttribute('aria-description'), 'New answer');
+    assert.doesNotMatch(await page.getByRole('menuitem', { name: 'Contact us', exact: true }).getAttribute('aria-description'), /answer\./i);
+    await yourMessages(page).click();
+    // One conversation still opens as a list, which leads nowhere else.
+    const messages = page.getByRole('dialog', { name: 'Your messages', exact: true });
+    const row = messages.getByRole('button', { name: /The timer stops.*Answered/ });
+    await row.waitFor();
+    assert.equal(await messages.getByRole('button', { name: 'Back' }).count(), 0);
+    await row.click();
+    const conversation = page.getByRole('dialog', { name: 'Your message', exact: true });
     await conversation.getByText('<b>Fixed</b> in the next build.').waitFor();
     await page.waitForFunction(() => document.querySelector('[role="dialog"] img[alt="where.png"]')?.naturalWidth === 1);
     await until(() => server.calls.some(call => call.path === '/m1/read'));
@@ -492,45 +533,62 @@ test('an answer shows a dot until it is opened, and only this device\'s key asks
     await conversation.getByText('Something went wrong. Try again later.').waitFor();
     assert.equal(outside, 0, 'the key never leaves the feedback server');
     assert.ok(server.calls.every(call => call.key === key), 'one key for every call');
+    await conversation.getByRole('button', { name: 'Back' }).click();
+    await row.waitFor();
+    await escape(page);
   } finally { await page.close(); }
 });
 
-test('a failed reply keeps its text and retries with the same id', async () => {
+test('a failed reply and an unsent message both outlast their windows, from the keyboard too', async () => {
   const launched = await launch();
   const { page, open } = launched;
   const server = await standIn(page);
   try {
     await sendFirst(launched);
     server.down = true;
-    let dialog = await open();
-    await dialog.getByRole('button', { name: 'Your messages' }).click();
+    await openMessages(page);
     await page.getByText('Messages are unavailable. Try again later.').waitFor();
     server.down = false;
     await page.getByRole('button', { name: 'Try again' }).click();
     await page.getByText('No messages yet.').waitFor();
+    await escape(page);
+
+    let dialog = await open();
+    assert.equal(await dialog.getByRole('button', { name: 'Your messages' }).count(), 0, 'it is for writing only');
+    await dialog.getByRole('textbox', { name: 'Message' }).fill('A second thought');
+    await escape(page);
 
     server.list = [{ id: 'm1', title: 'The timer stops', status: 'answered', unread: false, updatedAt: '2026-12-29T09:30:00Z' }];
     server.conversations.m1 = answered();
     server.conversations.m1.entries[1].files = [];
-    await page.getByRole('button', { name: 'Back' }).click();
-    await page.getByRole('button', { name: 'Your messages' }).click();
-    await page.getByRole('button', { name: /The timer stops/ }).click();
+    const row = page.getByRole('button', { name: /The timer stops/ });
     const reply = page.getByRole('textbox', { name: 'Reply' });
     const send = page.getByRole('button', { name: 'Send', exact: true });
+    // Menu, list, conversation and reply without the pointer.
+    await page.getByRole('button', { name: 'Help', exact: true }).press('Enter');
+    await page.getByRole('menu').waitFor();
+    await pressUntil(page, 'ArrowDown', yourMessages(page));
+    await page.keyboard.press('Enter');
+    await row.waitFor();
+    await page.keyboard.press('ArrowDown');
+    assert.ok(await row.evaluate(element => element === document.activeElement), 'arrows reach the rows');
+    await page.keyboard.press('Enter');
+    await reply.waitFor();
+    await pressUntil(page, 'Tab', reply);
     assert.equal(await send.isDisabled(), true);
-    await reply.fill('It still stops');
+    await page.keyboard.type('It still stops');
     server.replies = [[503, { error: 'Try again in a minute.' }], [503, { error: 'Try again in a minute.' }]];
     const attempts = () => server.calls.filter(call => call.path === '/m1/replies').map(call => call.body);
-    await reply.press('ControlOrMeta+Enter');
+    await page.keyboard.press('ControlOrMeta+Enter');
     await page.getByText('Try again in a minute.').waitFor();
     assert.equal(await reply.inputValue(), 'It still stops');
+    await escape(page);
 
-    // Closing the window keeps the reply.
-    await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({ state: 'hidden' });
     dialog = await open();
-    await dialog.getByRole('button', { name: 'Your messages' }).click();
-    await page.getByRole('button', { name: /The timer stops/ }).click();
+    assert.equal(await dialog.getByRole('textbox', { name: 'Message' }).inputValue(), 'A second thought');
+    await escape(page);
+    await openMessages(page);
+    await row.click();
     assert.equal(await reply.inputValue(), 'It still stops');
     await send.click();
     await until(() => attempts().length === 2);

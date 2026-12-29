@@ -1,23 +1,44 @@
-// The list of messages sent from this device and the conversation behind each.
-// It reads like mail, not chat: no bubbles, typing marks or presence.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+// "Your messages": the list of messages sent from this device and the
+// conversation behind each. It reads like mail, not chat: no bubbles, typing
+// marks or presence. Also what it shares with Contact us.
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { Paperclip } from "lucide-react";
+import { ArrowLeft, Paperclip } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { call } from "@/lib/backend";
 import {
   editReply, feedbackMessages, fetchFile, loadConversation, loadMessages, sendReply,
   type Attachment, type Entry, type Status,
 } from "@/lib/feedback-messages";
-import { formatKeys } from "@/lib/shortcuts";
+import { formatKeys, isComposingKey } from "@/lib/shortcuts";
 
 // Focus is a thin solid line, calmer than the thick ring other fields take.
 export const focusClass = "outline-none focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-0";
 // All fields look alike.
 export const fieldClass = `rounded-lg border-0 bg-muted text-sm placeholder:text-muted-foreground ${focusClass}`;
 
-export const statusLabels: Record<Status, string> = { received: "Received", answered: "Answered", done: "Done" };
+/** A file dropped while a window is open must not reach the note behind it, or make the webview open the file. */
+export function useHeldDrops(open: boolean, take?: (files: File[]) => unknown) {
+  useEffect(() => {
+    if (!open) return;
+    const receive = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === "drop") take?.(Array.from(event.dataTransfer.files));
+    };
+    window.addEventListener("dragover", receive, true);
+    window.addEventListener("drop", receive, true);
+    return () => {
+      window.removeEventListener("dragover", receive, true);
+      window.removeEventListener("drop", receive, true);
+    };
+  }, [open, take]);
+}
+
+const statusLabels: Record<Status, string> = { received: "Received", answered: "Answered", done: "Done" };
 
 function date(value: string, time?: boolean) {
   const at = new Date(value);
@@ -37,7 +58,7 @@ function Nothing({ children, retry }: { children: ReactNode; retry?: () => void 
   </div>;
 }
 
-export function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
+function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
   const { data, loading, error } = useSelector(feedbackMessages, state => state.list);
   useEffect(() => { void loadMessages(); }, []);
   if (!data) {
@@ -145,7 +166,7 @@ function Message({ entry }: { entry: Entry }) {
   </article>;
 }
 
-export function FeedbackConversation({ id }: { id: string }) {
+function FeedbackConversation({ id }: { id: string }) {
   const conversation = useSelector(feedbackMessages, state => state.conversations[id]);
   const reply = useSelector(feedbackMessages, state => state.replies[id]);
   const unread = useSelector(feedbackMessages, state => !!state.list.data?.find(message => message.id === id)?.unread);
@@ -193,4 +214,68 @@ export function FeedbackConversation({ id }: { id: string }) {
       </div>
     </form>
   </>;
+}
+
+export function MessagesDialog({ open, onClose, helpTrigger }: {
+  open: boolean;
+  onClose: () => void;
+  helpTrigger: RefObject<HTMLButtonElement | null>;
+}) {
+  // The open conversation, or the list without one.
+  const [id, setId] = useState<string>();
+  // It opens on the list, and keeps what it shows while it closes.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setId(undefined);
+  }
+  const status = useSelector(feedbackMessages, state => {
+    const status = id ? state.conversations[id]?.data?.status : undefined;
+    return status && statusLabels[status];
+  });
+  const body = useRef<HTMLDivElement>(null);
+  // Focus follows the view, as the control that changed it is gone.
+  const focused = useRef(id);
+  useEffect(() => {
+    if (focused.current !== id) body.current?.focus();
+    focused.current = id;
+  }, [id]);
+  useHeldDrops(open);
+
+  return (
+    <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
+      {/* One height, so loading and opening a conversation move nothing. */}
+      <DialogContent data-holds-shortcuts className="flex h-96 flex-col sm:max-w-md" initialFocus={body}
+        finalFocus={() => helpTrigger.current?.getClientRects().length ? helpTrigger.current : true}
+        onKeyDown={event => {
+          if (event.key === "Escape" || event.key === "Tab") return;
+          // Nothing behind the window acts on keys typed in it.
+          event.stopPropagation();
+          if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || isComposingKey(event.nativeEvent)) return;
+          event.preventDefault();
+          if (!event.repeat) (event.target as Element).closest("form")?.requestSubmit();
+        }}>
+        {/* On one line with the close button. */}
+        <DialogHeader className="-mt-2 mb-2 h-7 flex-row items-center gap-1 pr-8">
+          {id && <Button type="button" variant="ghost" size="icon-sm" className="-ml-1.5" aria-label="Back" onClick={() => setId(undefined)}>
+            <ArrowLeft aria-hidden="true" />
+          </Button>}
+          <DialogTitle>{id ? "Your message" : "Your messages"}</DialogTitle>
+          {status && <span className="ml-auto text-xs text-muted-foreground">{status}</span>}
+        </DialogHeader>
+        {/* Arrows move along the list: on a Mac, Tab can skip buttons. */}
+        <div ref={body} tabIndex={-1} className="flex min-h-0 flex-1 flex-col gap-3 outline-none" onKeyDown={event => {
+          const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+          if (id || !step) return;
+          const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("li button"));
+          if (!rows.length) return;
+          event.preventDefault();
+          const next = rows.indexOf(document.activeElement as HTMLElement) + step;
+          rows[Math.max(0, Math.min(next, rows.length - 1))].focus();
+        }}>
+          {id ? <FeedbackConversation key={id} id={id} /> : <FeedbackMessageList onOpen={setId} />}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
