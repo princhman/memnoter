@@ -1,10 +1,9 @@
 // The "Contact us" window. Only what the user typed or attached is sent,
 // with the app version and system.
 import { Store } from "@tanstack/react-store";
+import { deviceAuthorization, feedbackEndpoint as endpoint, markSent } from "@/lib/feedback-messages";
 import { IS_IOS, IS_IPAD, IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { syncStatusStore } from "@/lib/sync/manager";
-
-const endpoint = import.meta.env.VITE_FEEDBACK_URL || "https://feedback.memnoter.com/api/feedback";
 
 export const system = IS_IPAD ? "iPadOS" : IS_IOS ? "iOS" : IS_MAC ? "macOS"
   : IS_WINDOWS ? "Windows" : IS_LINUX ? "Linux" : "Unknown";
@@ -109,7 +108,7 @@ async function postReport(id: string, draft: FeedbackDraft, email: string, name:
     const response = await fetch(endpoint, {
       method: "POST",
       credentials: "omit",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...deviceAuthorization() },
       body: JSON.stringify({
         id, message: draft.message.trim(),
         email: email || undefined,
@@ -207,6 +206,7 @@ export async function sendFeedback(version: string | undefined, onSent: () => vo
     if (problem !== undefined) return editFeedbackDraft({ sending: false, error: problem });
     remember(emailKey, content.email);
     remember(nameKey, content.name);
+    markSent();
   }
   if (draft.video) {
     // The fields now show what was sent, whatever the defaults become.

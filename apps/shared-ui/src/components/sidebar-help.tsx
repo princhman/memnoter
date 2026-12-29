@@ -49,10 +49,12 @@ export function useReleaseNotice(version: string | undefined) {
   return { hasUpdate: !!version && unseenVersion === version && !menuOpened, acknowledge: () => setMenuOpened(true) };
 }
 
-export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShowShortcuts, onContact }: {
+export function SidebarHelp({ triggerRef, version, hasUpdate, hasAnswer, onMenuOpen, onShowShortcuts, onContact }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   version: string | undefined;
   hasUpdate: boolean;
+  /** A message sent from here has an answer that was not opened. */
+  hasAnswer: boolean;
   onMenuOpen: () => void;
   onShowShortcuts: () => void;
   onContact: () => void;
@@ -62,9 +64,9 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
       <IconTooltip label="Help" side="top">
         <DropdownMenuTrigger render={<Button ref={triggerRef} variant="ghost" size="icon-sm"
           className="relative text-muted-foreground" aria-label="Help"
-          aria-description={hasUpdate ? "New release available in What's new" : undefined} />}>
+          aria-description={hasAnswer ? "New answer in Contact us" : hasUpdate ? "New release available in What's new" : undefined} />}>
           <CircleQuestionMark aria-hidden="true" />
-          {hasUpdate && <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-sidebar-primary" />}
+          {(hasUpdate || hasAnswer) && <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-sidebar-primary" />}
         </DropdownMenuTrigger>
       </IconTooltip>
       <DropdownMenuContent side="top">
@@ -83,8 +85,9 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
         <DropdownMenuSeparator />
         {/* Beside the menu, so it covers none of the other items. */}
         <IconTooltip label={contactHint} side="right">
-          <DropdownMenuItem onClick={onContact} aria-description={contactHint}>
+          <DropdownMenuItem onClick={onContact} aria-description={hasAnswer ? `New answer. ${contactHint}` : contactHint}>
             <Mail /> Contact us
+            {hasAnswer && <span aria-hidden="true" className="ml-auto size-1.5 rounded-full bg-primary" />}
           </DropdownMenuItem>
         </IconTooltip>
         <DropdownMenuItem onClick={() => openExternalLink("https://feedback.memnoter.com")}>

@@ -1,0 +1,196 @@
+// The list of messages sent from this device and the conversation behind each.
+// It reads like mail, not chat: no bubbles, typing marks or presence.
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useSelector } from "@tanstack/react-store";
+import { Paperclip } from "lucide-react";
+import { IconTooltip } from "@/components/icon-tooltip";
+import { Button } from "@/components/ui/button";
+import { call } from "@/lib/backend";
+import {
+  editReply, feedbackMessages, fetchFile, loadConversation, loadMessages, sendReply,
+  type Attachment, type Entry, type Status,
+} from "@/lib/feedback-messages";
+import { formatKeys } from "@/lib/shortcuts";
+
+// Focus is a thin solid line, calmer than the thick ring other fields take.
+export const focusClass = "outline-none focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-0";
+// All fields look alike.
+export const fieldClass = `rounded-lg border-0 bg-muted text-sm placeholder:text-muted-foreground ${focusClass}`;
+
+export const statusLabels: Record<Status, string> = { received: "Received", answered: "Answered", done: "Done" };
+
+function date(value: string, time?: boolean) {
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return "";
+  return at.toLocaleString(undefined, {
+    month: "short", day: "numeric",
+    year: at.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+    ...(time ? { hour: "numeric", minute: "2-digit" } : {}),
+  });
+}
+
+/** What stands in the middle while there is nothing to show. */
+function Nothing({ children, retry }: { children: ReactNode; retry?: () => void }) {
+  return <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
+    <p role={retry ? "alert" : "status"}>{children}</p>
+    {retry && <Button type="button" variant="ghost" onClick={retry}>Try again</Button>}
+  </div>;
+}
+
+export function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
+  const { data, loading, error } = useSelector(feedbackMessages, state => state.list);
+  useEffect(() => { void loadMessages(); }, []);
+  if (!data) {
+    return error && !loading ? <Nothing retry={() => void loadMessages()}>{error}</Nothing> : <Nothing>Loading…</Nothing>;
+  }
+  if (!data.length) return <Nothing>No messages yet.</Nothing>;
+  return <>
+    <ul className="-mx-2.5 min-h-0 flex-1 overflow-y-auto">
+      {data.map(message => <li key={message.id}>
+        <button type="button" onClick={() => onOpen(message.id)}
+          className={`group flex w-full items-baseline gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-accent hover:text-accent-foreground ${focusClass}`}>
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="truncate">{message.title}</span>
+            {message.unread && <span className="size-1.5 shrink-0 rounded-full bg-primary"><span className="sr-only">New answer</span></span>}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground group-hover:text-accent-foreground">{statusLabels[message.status]}</span>
+          <span className="w-12 shrink-0 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums group-hover:text-accent-foreground">
+            {date(message.updatedAt)}
+          </span>
+        </button>
+      </li>)}
+    </ul>
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+  </>;
+}
+
+const inlineImages = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/** Saves a file where the user chooses, saying so while it works and if it fails. */
+function useDownload(file: Attachment) {
+  const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
+  async function download() {
+    if (state.busy) return;
+    setState({ busy: true });
+    try {
+      const bytes = new Uint8Array(await (await fetchFile(file)).arrayBuffer());
+      await call("save_download", { name: file.name, bytes: Array.from(bytes) });
+      setState({});
+    } catch (error) {
+      setState({ error: error instanceof Error ? error.message : "Could not save it." });
+    }
+  }
+  const note = <span role="status" className={`shrink-0 text-xs ${state.error ? "text-destructive" : "text-muted-foreground"}`}>
+    {state.busy ? "Downloading…" : state.error}
+  </span>;
+  return { busy: state.busy, download: () => void download(), note };
+}
+
+function FileDownload({ file }: { file: Attachment }) {
+  const { busy, download, note } = useDownload(file);
+  return <div className="flex min-w-0 items-center gap-2">
+    <IconTooltip label="Download">
+      <Button type="button" variant="ghost" aria-disabled={busy || undefined} className="-ml-2.5 max-w-full min-w-0" onClick={download}>
+        <Paperclip aria-hidden="true" />
+        <span className="truncate">{file.name}</span>
+      </Button>
+    </IconTooltip>
+    {note}
+  </div>;
+}
+
+/** Shown small, and saved full size by clicking it. */
+function InlineImage({ file }: { file: Attachment }) {
+  const [url, setUrl] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const { download, note } = useDownload(file);
+  const { name, type, url: path } = file;
+  useEffect(() => {
+    let made: string | undefined;
+    let gone = false;
+    setFailed(false);
+    fetchFile({ name, type, url: path }).then(blob => {
+      if (gone) return;
+      made = URL.createObjectURL(new Blob([blob], { type }));
+      setUrl(made);
+    }, () => { if (!gone) setFailed(true); });
+    return () => {
+      gone = true;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [name, type, path]);
+  if (failed) return <FileDownload file={file} />;
+  // The frame is there before the picture, so nothing moves when it arrives.
+  return <div className="flex h-20 shrink-0 items-end gap-2">
+    {url && <IconTooltip label="Download">
+      <button type="button" aria-label={`Download ${name}`} onClick={download} className={`h-full min-w-0 rounded-md ${focusClass}`}>
+        <img src={url} alt={name} onError={() => setFailed(true)} className="h-full w-auto max-w-full rounded-md bg-muted object-contain p-1" />
+      </button>
+    </IconTooltip>}
+    {note}
+  </div>;
+}
+
+function Message({ entry }: { entry: Entry }) {
+  return <article className="flex flex-col gap-1">
+    <p className="flex items-baseline gap-2 text-xs">
+      <span className="font-medium">{entry.from === "you" ? "You" : entry.author || "Memnoter"}</span>
+      <time dateTime={entry.at} className="text-muted-foreground">{date(entry.at, true)}</time>
+    </p>
+    {/* Plain text, whatever it looks like. */}
+    <p className="break-words whitespace-pre-wrap select-text">{entry.text}</p>
+    {/* Files first: a picture that runs past the edge shows there is more, a hidden line would not. */}
+    {entry.files?.filter(file => !inlineImages.includes(file.type)).map(file => <FileDownload key={file.url} file={file} />)}
+    {entry.files?.filter(file => inlineImages.includes(file.type)).map(file => <InlineImage key={file.url} file={file} />)}
+  </article>;
+}
+
+export function FeedbackConversation({ id }: { id: string }) {
+  const conversation = useSelector(feedbackMessages, state => state.conversations[id]);
+  const reply = useSelector(feedbackMessages, state => state.replies[id]);
+  const unread = useSelector(feedbackMessages, state => !!state.list.data?.find(message => message.id === id)?.unread);
+  const shown = useRef<string>(undefined);
+  useEffect(() => {
+    // Again when an answer arrives while it is open.
+    if (shown.current === id && !unread) return;
+    shown.current = id;
+    void loadConversation(id);
+  }, [id, unread]);
+
+  // It opens at the start of the newest message.
+  const scroller = useRef<HTMLDivElement>(null);
+  const count = conversation?.data?.entries.length;
+  useLayoutEffect(() => {
+    const last = scroller.current?.lastElementChild as HTMLElement | null | undefined;
+    if (scroller.current && last) scroller.current.scrollTop = last.offsetTop;
+  }, [count]);
+
+  if (!conversation?.data) {
+    return conversation?.error
+      ? <Nothing retry={() => void loadConversation(id)}>{conversation.error}</Nothing> : <Nothing>Loading…</Nothing>;
+  }
+  const problem = reply?.error ?? conversation.error;
+  return <>
+    <div ref={scroller} className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+      {conversation.data.entries.map(entry => <Message key={entry.id} entry={entry} />)}
+    </div>
+    <form className="flex flex-col gap-2" onSubmit={event => {
+      event.preventDefault();
+      void sendReply(id);
+    }}>
+      <textarea aria-label="Reply" placeholder="Reply" value={reply?.text ?? ""} readOnly={reply?.sending}
+        className={`h-14 w-full shrink-0 resize-none p-2.5 ${fieldClass}`}
+        onChange={event => editReply(id, event.target.value)} />
+      <div className="flex items-center justify-end gap-2">
+        <p role="alert" className="mr-auto line-clamp-2 min-w-0 text-xs text-destructive">{problem}</p>
+        <IconTooltip label="Send reply" hint={formatKeys("Mod-Enter")}>
+          {/* aria-disabled keeps focus on the button while it sends. */}
+          <Button type="submit" className="min-w-24 aria-disabled:opacity-70" disabled={!reply?.text.trim()}
+            aria-disabled={reply?.sending || undefined}>
+            {reply?.sending ? "Sending…" : "Send"}
+          </Button>
+        </IconTooltip>
+      </div>
+    </form>
+  </>;
+}

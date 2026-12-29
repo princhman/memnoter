@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { Film, Paperclip, Play, Trash2 } from "lucide-react";
+import { ArrowLeft, Film, Paperclip, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { feedbackEmail } from "@/components/beta-notice";
+import { FeedbackConversation, FeedbackMessageList, fieldClass, focusClass, statusLabels } from "@/components/feedback-messages";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,15 +13,11 @@ import {
   cancelVideoUpload, defaultEmail, defaultName, editFeedbackDraft, feedbackDraft, isAttachable, readAttachment, sendFeedback, system,
   type FeedbackDraft,
 } from "@/lib/feedback";
+import { feedbackMessages } from "@/lib/feedback-messages";
 import { formatKeys, isComposingKey } from "@/lib/shortcuts";
 import { syncStatusStore } from "@/lib/sync/manager";
 
 const videoFailedText = "Your message was sent, but the video didn't upload.";
-
-// Focus is a thin solid line, calmer than the thick ring other fields take.
-const focusClass = "outline-none focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-0";
-// All fields look alike.
-const fieldClass = `rounded-lg border-0 bg-muted text-sm placeholder:text-muted-foreground ${focusClass}`;
 
 function emailInstead(version: string | undefined, draft: FeedbackDraft) {
   const files = [draft.screenshot && "screenshot", draft.video && "video"].filter(Boolean).join(" and ");
@@ -70,6 +67,8 @@ function RemoveAttachment({ name, disabled, onClick }: { name: string; disabled:
   </IconTooltip>;
 }
 
+type View = { name: "write" } | { name: "messages" } | { name: "conversation"; id: string };
+
 export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
   open: boolean;
   onClose: () => void;
@@ -82,6 +81,32 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
   if (open) held.current = current;
   const draft = held.current;
   const account = useSelector(syncStatusStore, sync => sync.account?.email);
+  const [view, setView] = useState<View>({ name: "write" });
+  // It opens on a new message, and keeps what it shows while it closes.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setView({ name: "write" });
+  }
+  const writing = view.name === "write";
+  const viewName = useRef(view.name);
+  viewName.current = view.name;
+  const sent = useSelector(feedbackMessages, state => state.sent);
+  const unread = useSelector(feedbackMessages, state => state.unread);
+  const conversationId = view.name === "conversation" ? view.id : undefined;
+  const conversationStatus = useSelector(feedbackMessages, state => {
+    const status = conversationId ? state.conversations[conversationId]?.data?.status : undefined;
+    return status && statusLabels[status];
+  });
+  const messages = useRef<HTMLDivElement>(null);
+  // Focus follows the view, as the control that changed it is gone.
+  const focused = useRef<string>("write");
+  useEffect(() => {
+    const key = conversationId ?? view.name;
+    if (focused.current === key) return;
+    focused.current = key;
+    (view.name === "write" ? messageField.current : messages.current)?.focus();
+  }, [view.name, conversationId]);
   // The message is with the server, and only the video is still to go.
   const videoFailed = draft.reported && !draft.sending;
   const locked = draft.sending || draft.reported;
@@ -117,7 +142,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
       if (!event.dataTransfer?.types.includes("Files")) return;
       event.preventDefault();
       event.stopPropagation();
-      if (event.type !== "drop") return;
+      if (event.type !== "drop" || viewName.current !== "write") return;
       void attach(Array.from(event.dataTransfer.files));
     };
     window.addEventListener("dragover", receive, true);
@@ -130,7 +155,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
 
   async function send() {
     await sendFeedback(version, () => {
-      if (shown.current) onClose();
+      if (shown.current && viewName.current === "write") onClose();
       toast.success("Thank you, your message was sent");
     });
     // Closed before it finished, so the window cannot say what went wrong.
@@ -155,7 +180,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) close(); }}>
-      <DialogContent data-holds-shortcuts className="sm:max-w-md" initialFocus={messageField} showCloseButton={!videoFailed}
+      <DialogContent data-holds-shortcuts className="sm:max-w-md" initialFocus={messageField} showCloseButton={!videoFailed || !writing}
         finalFocus={() => helpTrigger.current?.getClientRects().length ? helpTrigger.current : true}
         onKeyDown={event => {
           if (event.key === "Escape" || event.key === "Tab") return;
@@ -163,23 +188,44 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
           event.stopPropagation();
           if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || isComposingKey(event.nativeEvent)) return;
           event.preventDefault();
-          if (!event.repeat) form.current?.requestSubmit();
+          if (event.repeat) return;
+          ((event.target as Element).closest("form") ?? (writing ? form.current : null))?.requestSubmit();
         }}
         onPaste={event => {
           // Copied text often carries a picture of itself, so keep the text. A
           // copied video file comes with its name as text, so take the video.
           const text = event.clipboardData.types.includes("text/plain");
           const files = Array.from(event.clipboardData.files).filter(file => isAttachable(file) && !(text && file.type.startsWith("image/")));
-          if (!files.length) return;
+          if (!files.length || !writing) return;
           event.preventDefault();
           void attach(files);
         }}>
-        <form ref={form} className="flex flex-col gap-3" onSubmit={event => {
+        {/* On one line with the close button. */}
+        <DialogHeader className="-mt-2 mb-2 h-7 flex-row items-center gap-1 pr-8">
+          {!writing && <Button type="button" variant="ghost" size="icon-sm" className="-ml-1.5" aria-label="Back"
+            onClick={() => setView(view.name === "conversation" ? { name: "messages" } : { name: "write" })}>
+            <ArrowLeft aria-hidden="true" />
+          </Button>}
+          <DialogTitle>{writing ? "Contact us" : view.name === "messages" ? "Your messages" : "Your message"}</DialogTitle>
+          {writing && sent && <Button type="button" variant="ghost" size="sm" className="ml-auto text-muted-foreground"
+            aria-description={unread ? "New answer" : undefined} onClick={() => setView({ name: "messages" })}>
+            {unread && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />}
+            Your messages
+          </Button>}
+          {conversationStatus && <span className="ml-auto text-xs text-muted-foreground">{conversationStatus}</span>}
+        </DialogHeader>
+        {/* The other views take the form's size, so the window stays as it is. */}
+        <div className="relative min-w-0">
+        {!writing && <div ref={messages} tabIndex={-1} className="absolute inset-0 flex flex-col gap-3 outline-none">
+          {view.name === "conversation"
+            ? <FeedbackConversation key={view.id} id={view.id} />
+            : <FeedbackMessageList onOpen={id => setView({ name: "conversation", id })} />}
+        </div>}
+        <form ref={form} className={`flex flex-col gap-3 ${writing ? "" : "invisible **:transition-none"}`} onSubmit={event => {
           event.preventDefault();
           setFileProblem(undefined);
           void send();
         }}>
-          <DialogHeader><DialogTitle>Contact us</DialogTitle></DialogHeader>
           <div className="flex flex-col gap-2">
             <textarea ref={attachMessageField} aria-label="Message" required value={draft.message} readOnly={locked}
               placeholder="What happened, or what would you like to see?"
@@ -191,9 +237,10 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
                 readOnly={locked} placeholder="Name (optional)" className={`sm:flex-[2] ${fieldClass}`}
                 onChange={event => editFeedbackDraft({ name: event.target.value })} />
               <Input aria-label="Email (optional)" type="email" autoComplete="email" maxLength={254} value={draft.email ?? defaultEmail(account)}
-                readOnly={locked} placeholder="Email, if you'd like a reply" className={`sm:flex-[3] ${fieldClass}`}
+                readOnly={locked} placeholder="Email (optional)" className={`sm:flex-[3] ${fieldClass}`}
                 onChange={event => editFeedbackDraft({ email: event.target.value })} />
             </div>
+            <p className="text-xs text-muted-foreground">Answers appear here, and by email if you leave one.</p>
           </div>
           <div className="flex flex-col">
             {/* One row of one height, so attaching and removing move nothing. */}
@@ -256,6 +303,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
             </IconTooltip>
           </DialogFooter>
         </form>
+        </div>
       </DialogContent>
     </Dialog>
   );

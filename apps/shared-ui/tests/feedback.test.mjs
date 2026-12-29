@@ -398,3 +398,149 @@ test('a name is sent only when typed, and is remembered once a message with it i
     assert.equal(await name().inputValue(), 'Sam Reader', 'as the email, the next one starts from the last sent');
   } finally { await page.close(); }
 });
+
+// Answers to the calls behind "Your messages", which a test changes as it goes.
+async function standIn(page) {
+  const server = {
+    calls: [], list: [], conversations: {}, down: false, replies: [],
+  };
+  await page.route('https://feedback.test/api/messages**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/api/messages', '');
+    const body = request.method() === 'POST' ? request.postDataJSON() : undefined;
+    server.calls.push({ method: request.method(), path, body, key: (await request.allHeaders()).authorization });
+    const send = (status, answer, type = 'application/json') => route.fulfill({ status,
+      body: typeof answer === 'string' || Buffer.isBuffer(answer) ? answer : JSON.stringify(answer),
+      headers: { 'access-control-allow-origin': '*', 'content-type': type } });
+    if (server.down) return send(503, { error: 'Messages are unavailable. Try again later.' });
+    if (path === '') return send(200, { messages: server.list });
+    if (path.endsWith('.png')) return send(200, png, 'image/png');
+    if (path.endsWith('.log')) return send(200, 'line', 'text/plain');
+    if (path.endsWith('/read')) return send(200, { ok: true });
+    if (path.endsWith('/replies')) return server.replies.length ? send(...server.replies.shift()) : send(201, { ok: true });
+    return send(200, server.conversations[path.slice(1)]);
+  });
+  return server;
+}
+
+async function sendFirst({ page, request, answer, open }) {
+  const dialog = await open();
+  assert.equal(await dialog.getByRole('button', { name: 'Your messages' }).count(), 0, 'nothing sent yet');
+  await dialog.getByRole('textbox', { name: 'Message' }).fill('The timer stops');
+  await dialog.getByRole('button', { name: 'Send', exact: true }).click();
+  const route = await request(1);
+  const key = (await route.request().allHeaders()).authorization;
+  await answer(route, 201, '{"ok":true}');
+  await dialog.waitFor({ state: 'hidden' });
+  return key;
+}
+
+const until = async condition => {
+  while (!condition()) await new Promise(resolve => setTimeout(resolve, 20));
+};
+
+const answered = () => ({
+  id: 'm1', status: 'answered', entries: [
+    { id: 'e1', from: 'you', author: '', text: 'The timer stops', at: '2026-12-28T10:00:00Z', files: [] },
+    { id: 'e2', from: 'team', author: 'Vlad', text: '<b>Fixed</b> in the next build.', at: '2026-12-29T09:30:00Z', files: [
+      { name: 'where.png', type: 'image/png', url: '/api/messages/m1/files/where.png' },
+      { name: 'timer.log', type: 'text/plain', url: '/api/messages/m1/files/timer.log' },
+      { name: 'elsewhere.log', type: 'text/plain', url: 'https://elsewhere.test/steal.log' },
+    ] },
+  ],
+});
+
+test('an answer shows a dot until it is opened, and only this device\'s key asks for it', async () => {
+  const launched = await launch();
+  const { page, open } = launched;
+  const server = await standIn(page);
+  let outside = 0;
+  await page.route('https://elsewhere.test/**', route => { outside++; return route.abort(); });
+  try {
+    const key = await sendFirst(launched);
+    assert.match(key, /^Bearer [A-Za-z0-9_-]{43}$/);
+    assert.equal(server.calls.length, 0, 'nothing to look for before a message was sent');
+
+    server.list = [{ id: 'm1', title: 'The timer stops', status: 'answered', unread: true, updatedAt: '2026-12-29T09:30:00Z' }];
+    server.conversations.m1 = answered();
+    await page.reload();
+    await page.locator('[aria-label="Help"][aria-description="New answer in Contact us"]').waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(100);
+    assert.equal(server.calls.length, 1, 'not again within a few minutes');
+
+    const dialog = await open();
+    await dialog.getByRole('button', { name: 'Your messages' }).click();
+    const messages = page.getByRole('dialog', { name: 'Your messages' });
+    await messages.getByRole('button', { name: /The timer stops.*Answered/ }).click();
+    const conversation = page.getByRole('dialog', { name: 'Your message' });
+    await conversation.getByText('<b>Fixed</b> in the next build.').waitFor();
+    await page.waitForFunction(() => document.querySelector('[role="dialog"] img[alt="where.png"]')?.naturalWidth === 1);
+    await until(() => server.calls.some(call => call.path === '/m1/read'));
+    assert.deepEqual(server.calls.find(call => call.path === '/m1/read').body, { at: '2026-12-29T09:30:00Z' });
+    await page.locator('[aria-label="Help"]:not([aria-description])').waitFor();
+
+    await page.evaluate(() => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = (command, args, options) => command === 'save_download'
+        ? Promise.resolve(void (window.saved = args)) : invoke(command, args, options);
+    });
+    await conversation.getByRole('button', { name: 'timer.log' }).click();
+    await page.waitForFunction(() => window.saved);
+    assert.deepEqual(await page.evaluate(() => window.saved), { name: 'timer.log', bytes: [...Buffer.from('line')] });
+    await conversation.getByRole('button', { name: 'elsewhere.log' }).click();
+    await conversation.getByText('Something went wrong. Try again later.').waitFor();
+    assert.equal(outside, 0, 'the key never leaves the feedback server');
+    assert.ok(server.calls.every(call => call.key === key), 'one key for every call');
+  } finally { await page.close(); }
+});
+
+test('a failed reply keeps its text and retries with the same id', async () => {
+  const launched = await launch();
+  const { page, open } = launched;
+  const server = await standIn(page);
+  try {
+    await sendFirst(launched);
+    server.down = true;
+    let dialog = await open();
+    await dialog.getByRole('button', { name: 'Your messages' }).click();
+    await page.getByText('Messages are unavailable. Try again later.').waitFor();
+    server.down = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await page.getByText('No messages yet.').waitFor();
+
+    server.list = [{ id: 'm1', title: 'The timer stops', status: 'answered', unread: false, updatedAt: '2026-12-29T09:30:00Z' }];
+    server.conversations.m1 = answered();
+    server.conversations.m1.entries[1].files = [];
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('button', { name: 'Your messages' }).click();
+    await page.getByRole('button', { name: /The timer stops/ }).click();
+    const reply = page.getByRole('textbox', { name: 'Reply' });
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    assert.equal(await send.isDisabled(), true);
+    await reply.fill('It still stops');
+    server.replies = [[503, { error: 'Try again in a minute.' }], [503, { error: 'Try again in a minute.' }]];
+    const attempts = () => server.calls.filter(call => call.path === '/m1/replies').map(call => call.body);
+    await reply.press('ControlOrMeta+Enter');
+    await page.getByText('Try again in a minute.').waitFor();
+    assert.equal(await reply.inputValue(), 'It still stops');
+
+    // Closing the window keeps the reply.
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    dialog = await open();
+    await dialog.getByRole('button', { name: 'Your messages' }).click();
+    await page.getByRole('button', { name: /The timer stops/ }).click();
+    assert.equal(await reply.inputValue(), 'It still stops');
+    await send.click();
+    await until(() => attempts().length === 2);
+    await reply.fill('It still stops on Windows');
+    await send.click();
+    await page.waitForFunction(() => document.querySelector('textarea[aria-label="Reply"]').value === '');
+    const [first, retry, changed] = attempts();
+    assert.deepEqual(retry, first);
+    assert.deepEqual(Object.keys(first), ['id', 'text']);
+    assert.notEqual(changed.id, first.id);
+    assert.equal(changed.text, 'It still stops on Windows');
+  } finally { await page.close(); }
+});
