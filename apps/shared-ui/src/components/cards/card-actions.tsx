@@ -1,6 +1,6 @@
 import { Combobox } from "@base-ui/react/combobox";
 import {
-  Archive, ArchiveRestore, CalendarDays, CirclePause, CirclePlay, Download, Ellipsis, Flag, Info, Pencil,
+  BookMinus, Archive, ArchiveRestore, CalendarDays, CirclePause, CirclePlay, Download, Ellipsis, Flag, Info, Pencil,
   Play, Plus, RotateCcw, Tag, X,
 } from "lucide-react";
 import { useMemo, useRef, useState, type RefObject } from "react";
@@ -72,6 +72,7 @@ export type CardAction =
   | "tags" | "due" | "forget" | "study" | "edit";
 
 export type CardActionsMenuProps = {
+  onRemove?: () => void;
   onAction: (action: CardAction) => void;
   onFlag: (flag: CardFlag) => void;
   onExport?: () => void;
@@ -89,12 +90,13 @@ export type CardActionsMenuProps = {
 
 // Context menus and dropdowns use the same Base UI menu primitives.
 export function CardActionMenuItems({
-  onAction, onFlag, onExport, flag, canSuspend = true, canUnsuspend = true, canBury = true,
+  onRemove, onAction, onFlag, onExport, flag, canSuspend = true, canUnsuspend = true, canBury = true,
   canUnbury = true, canStudy = true, canEdit = false, include = "all", onInfo, keys,
 }: CardActionsMenuProps) {
   return <>
     {include === "all" && canStudy && <DropdownMenuItem onClick={() => onAction("study")}><Play />Study selection</DropdownMenuItem>}
     {canEdit && <DropdownMenuItem onClick={() => onAction("edit")}><Pencil />Edit in note</DropdownMenuItem>}
+    {onRemove && <DropdownMenuItem onClick={onRemove}><BookMinus />Remove flashcard…</DropdownMenuItem>}
     {canSuspend && <DropdownMenuItem onClick={() => onAction("suspend")}><CirclePause />Suspend<ActionKey keys={keys?.suspend} /></DropdownMenuItem>}
     {canUnsuspend && <DropdownMenuItem onClick={() => onAction("unsuspend")}><CirclePlay />Unsuspend<ActionKey keys={canSuspend ? undefined : keys?.suspend} /></DropdownMenuItem>}
     {canBury && <DropdownMenuItem onClick={() => onAction("bury")}><Archive />Bury until tomorrow<ActionKey keys={keys?.bury} /></DropdownMenuItem>}
@@ -262,6 +264,40 @@ export function CardForgetDialog({ count, onClose, onConfirm }: CardDialogProps 
       <DialogFooter>
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button onClick={onConfirm}>Forget {count === 1 ? "card" : "cards"}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
+export function RemoveFlashcardDialog({ card, onClose, onRemoved }: {
+  card: { id: string; moduleId: string };
+  onClose: () => void;
+  onRemoved: () => Promise<unknown>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const remove = async () => {
+    setSaving(true);
+    try {
+      const { removeFlashcard } = await import("@/lib/remove-flashcard");
+      await removeFlashcard(card);
+      await onRemoved();
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not remove the flashcard.");
+      setSaving(false);
+    }
+  };
+  return <Dialog open onOpenChange={open => { if (!open && !saving) onClose(); }}>
+    <DialogContent showCloseButton={false}>
+      <DialogHeader>
+        <DialogTitle>Remove flashcard?</DialogTitle>
+        <DialogDescription>This removes all flashcards made from the same block, table or image. Your note keeps its content and formatting.</DialogDescription>
+      </DialogHeader>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <DialogFooter>
+        <Button variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button>
+        <Button disabled={saving} onClick={remove}>Remove flashcard</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

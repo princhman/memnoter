@@ -113,8 +113,8 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close, convert,
     group: "Card actions", icon: Layers, title: "Review section", hint: "", keywords: [],
     retainSelection: true, run: reviewSection,
   });
-  if (convert && "convert to text".includes(query.trim().toLowerCase())) items.unshift({
-    group: "Card actions", icon: Text, title: "Convert to text", hint: "", keywords: [],
+  if (convert && "remove flashcard".includes(query.trim().toLowerCase())) items.unshift({
+    group: "Card actions", icon: Text, title: "Remove flashcard", hint: "", keywords: [],
     retainSelection: true, run: convert,
   });
   const dismiss = () => {

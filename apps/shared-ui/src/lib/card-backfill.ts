@@ -11,8 +11,15 @@ import type { WritePermit } from "@/lib/write-lifecycle";
 
 // Loads a note into an editor that is never shown. That gives its card blocks
 // ids exactly as opening the note would, and those ids are saved like any edit.
-export async function indexStoredCards(moduleId: string, doc: import("yjs").Doc, permit?: WritePermit) {
-  if (isModuleOpen(moduleId)) return;
+export function indexStoredCards(moduleId: string, doc: import("yjs").Doc, permit?: WritePermit) {
+  return withStoredCardEditor(moduleId, doc, permit);
+}
+
+export async function withStoredCardEditor(moduleId: string, doc: import("yjs").Doc, permit?: WritePermit, edit?: (editor: Editor) => void) {
+  if (isModuleOpen(moduleId)) {
+    if (edit) throw new Error("Close the note before removing a flashcard.");
+    return;
+  }
   // A note opened meanwhile gives its blocks ids of its own; keep only those.
   const save = (update: Uint8Array, origin: unknown) => {
     if (origin !== LOAD_ORIGIN && !isModuleOpen(moduleId)) {
@@ -30,8 +37,12 @@ export async function indexStoredCards(moduleId: string, doc: import("yjs").Doc,
         extensions: noteExtensions({ document: doc, onFirstRender: resolve }),
       });
     });
-    if (isModuleOpen(moduleId) || isSchemaReadOnly(editor!)) return;
+    if (isModuleOpen(moduleId) || isSchemaReadOnly(editor!)) {
+      if (edit) throw new Error("This note cannot be edited right now.");
+      return;
+    }
 
+    edit?.(editor!);
     const sync = startCardSync(editor!, moduleId, () => {
       void queryClient.invalidateQueries({ queryKey: dueCountsKey });
     }, permit, true);
