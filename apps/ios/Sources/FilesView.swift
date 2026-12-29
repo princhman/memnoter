@@ -406,7 +406,13 @@ struct FilesView: View {
             }
         case (.folder(_, let from), .top(let scope)):
             if from == scope { move(source, into: nil) } else { move(source, toModule: scope) }
-        case (.folder(let moving, _), .besideFolder(let id, let scope, let after)):
+        case (.folder(let moving, let from), .besideFolder(let id, let scope, let after)):
+            guard let anchor = layout.folder(id) else { return }
+            if from != scope || moving.parentId != anchor.parentId {
+                mutate("place_folder", PlaceFolderArgs(id: moving.id, target: .init(
+                    moduleId: scope.isEmpty ? nil : scope, parentId: anchor.parentId, anchor: id, after: after)))
+                return
+            }
             let tree = FileBrowserTree(layout: layout, documents: documents, modules: modules, filter: moduleFilter)
             let rules = FileDropRules(layout: layout, documents: documents, canChangeOwner: canChangeOwner)
             let changes = rules.reorder(moving.id, beside: id, after: after,

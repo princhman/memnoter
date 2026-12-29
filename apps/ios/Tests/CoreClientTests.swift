@@ -499,6 +499,17 @@ private final class AppStoreLookupServer: URLProtocol, @unchecked Sendable {
 }
 
 final class FileFolderLayoutTests: XCTestCase {
+    func testFolderEdgeAcceptsDifferentParentsButRejectsDescendants() throws {
+        let root = FileFolderRecord.folder(name: "Course", parent: nil, module: "m")
+        let child = FileFolderRecord.folder(name: "Notes", parent: root.id, module: "m")
+        let other = FileFolderRecord.folder(name: "Worksheets", parent: nil, module: "m")
+        let layout = FileFolderLayout(items: [root, child, other], documentIds: [])
+        let rules = FileDropRules(layout: layout, documents: [], canChangeOwner: false)
+        let edge = FileDropTarget.besideFolder(child.id, scope: "m", after: false)
+        XCTAssertTrue(rules.accepts(.folder(try XCTUnwrap(layout.folder(other.id)), scope: "m"), at: edge))
+        XCTAssertFalse(rules.accepts(.folder(try XCTUnwrap(layout.folder(root.id)), scope: "m"), at: edge))
+    }
+
     func testDeletedFolderReleasesFilesAndSubfoldersToLiveParent() {
         let root = FileFolderRecord.folder(name: "Course", parent: nil, module: "m")
         var old = FileFolderRecord.folder(name: "Old", parent: root.id, module: "m")

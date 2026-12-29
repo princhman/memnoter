@@ -349,6 +349,7 @@ private struct PdfViewStateRecord: Codable {
     }
     var state = EditorState()
     var error: String?
+    var showRecoveryWarning = false
     var saveStatus = ""
     @ObservationIgnored private var terminations: [Date] = []
     var onReady: (() -> Void)?
@@ -1135,11 +1136,11 @@ private struct PdfViewStateRecord: Codable {
         state = EditorState()
         immersivePreviewOpen = false
         saveStatus = ""
-        if unsaved { error = "The editor had to restart. Your last edit may not have been saved." }
         guard terminations.count <= 3 else {
             error = "The editor keeps stopping. Reopen Memnoter to try again."
             return
         }
+        if unsaved { showRecoveryWarning = true }
         // A newer navigation can replace or clear this callback during reload.
         if onReady == nil { onReady = { [weak self] in self?.restoreSurface() } }
         webView.reload()
@@ -1180,7 +1181,20 @@ private struct PdfViewStateRecord: Codable {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "memnoter")
     }
 }
-struct WebSurface: UIViewRepresentable {
+struct WebSurface: View {
+    @Bindable var session: WebSession
+
+    var body: some View {
+        EditorSurface(session: session)
+            .alert("The editor had to restart", isPresented: $session.showRecoveryWarning) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Your last edit may not have been saved.")
+            }
+    }
+}
+
+private struct EditorSurface: UIViewRepresentable {
     let session: WebSession
     func makeUIView(context: Context) -> WKWebView { session.web }
     func updateUIView(_ uiView: WKWebView, context: Context) {}

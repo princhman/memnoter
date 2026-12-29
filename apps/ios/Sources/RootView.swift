@@ -2165,6 +2165,8 @@ struct RootView: View {
                     if !applied { store.error = "This reference is no longer available." }
                 }
                 await store.refresh()
+            } catch is CancellationError {
+                return
             } catch {
                 if canContinue() { store.error = String(describing: error) }
             }

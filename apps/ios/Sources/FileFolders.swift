@@ -267,8 +267,8 @@ struct FileDropRules: Sendable {
         case (.document(let moving), .top(let scope)):
             return allows(moving, in: nil, scope: scope)
         case (.folder(let moving, let from), .besideFolder(let id, let scope, _)):
-            // Folders reorder among their siblings; anywhere else they move inside.
-            return moving.id != id && from == scope && layout.folder(id).map { $0.parentId == moving.parentId } == true
+            guard let anchor = layout.folder(id), !layout.isInside(id, moving.id) else { return false }
+            return from == scope || allows(moving, from: from, in: anchor.parentId, scope: scope)
         case (.folder(let moving, let from), .into(let folder, let scope)):
             return !layout.isInside(folder, moving.id) && allows(moving, from: from, in: folder, scope: scope)
         case (.folder(let moving, let from), .top(let scope)):
