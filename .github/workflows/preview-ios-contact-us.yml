@@ -144,7 +144,7 @@ jobs:
       - name: Start the stand-in server
         run: |
           nohup python3 .github/preview/stand_in.py "$SHOTS" "$UDID" > "$SHOTS/server.log" 2>&1 &
-          curl -sS --retry 60 --retry-delay 1 --retry-connrefused -X POST http://127.0.0.1:8899/fail/api/feedback -d '{}'
+          curl -sS --retry 60 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8899/
 
       - name: Stills, light
         run: .github/preview/ui.sh testStills light
