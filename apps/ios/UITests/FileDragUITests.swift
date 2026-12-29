@@ -44,5 +44,16 @@ final class FileDragUITests: XCTestCase {
             }
         }, object: nil)
         wait(for: [reordered], timeout: 5)
+
+        // Drop inside Chapter 2, then pull the nested folder back to the
+        // edge of Chapter 1. It should become a sibling, not a child.
+        last.press(forDuration: 0.7, thenDragTo: second)
+        XCTAssertTrue(last.existsOrWait(timeout: 5))
+        XCTAssertGreaterThan(last.frame.midY, second.frame.midY)
+        last.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.7, thenDragTo: target, withVelocity: 300, thenHoldForDuration: 0.4)
+        XCTAssertLessThan(last.frame.midY, first.frame.midY)
+        first.tap()
+        XCTAssertTrue(last.exists)
     }
 }
