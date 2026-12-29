@@ -399,7 +399,7 @@ test('a name is sent only when typed, and is remembered once a message with it i
   } finally { await page.close(); }
 });
 
-// Answers to the calls behind "Your messages", which a test changes as it goes.
+// Answers to the calls behind "Conversations", which a test changes as it goes.
 async function standIn(page) {
   const server = {
     calls: [], list: [], conversations: {}, down: false, replies: [],
@@ -427,7 +427,7 @@ async function sendFirst({ page, request, answer, open }) {
   const help = page.getByRole('button', { name: 'Help', exact: true });
   await help.click();
   await page.getByRole('menuitem', { name: 'Contact us', exact: true }).waitFor();
-  assert.equal(await yourMessages(page).count(), 0, 'nothing sent yet');
+  assert.equal(await yourMessages(page).count(), 1, 'nothing sent yet');
   await page.keyboard.press('Escape');
   await page.getByRole('menu').waitFor({ state: 'hidden' });
   const dialog = await open();
@@ -445,12 +445,12 @@ async function sendFirst({ page, request, answer, open }) {
   return key;
 }
 
-const yourMessages = page => page.getByRole('menuitem', { name: 'Your messages', exact: true });
+const yourMessages = page => page.getByRole('menuitem', { name: 'Conversations', exact: true });
 
 async function openMessages(page) {
   await page.getByRole('button', { name: 'Help', exact: true }).click();
   await yourMessages(page).click();
-  const dialog = page.getByRole('dialog', { name: 'Your messages', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Conversations', exact: true });
   await dialog.waitFor();
   return dialog;
 }
@@ -499,7 +499,7 @@ test('an answer shows a dot until it is opened, and only this device\'s key asks
     server.list = [{ id: 'm1', title: 'The timer stops', status: 'answered', unread: true, updatedAt: '2026-12-29T09:30:00Z' }];
     server.conversations.m1 = answered();
     await page.reload();
-    await page.locator('[aria-label="Help"][aria-description="New answer in Your messages"]').waitFor();
+    await page.locator('[aria-label="Help"][aria-description="New answer in Conversations"]').waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForTimeout(100);
     assert.equal(server.calls.length, 1, 'not again within a few minutes');
@@ -509,12 +509,12 @@ test('an answer shows a dot until it is opened, and only this device\'s key asks
     assert.doesNotMatch(await page.getByRole('menuitem', { name: 'Contact us', exact: true }).getAttribute('aria-description'), /answer\./i);
     await yourMessages(page).click();
     // One conversation still opens as a list, which leads nowhere else.
-    const messages = page.getByRole('dialog', { name: 'Your messages', exact: true });
+    const messages = page.getByRole('dialog', { name: 'Conversations', exact: true });
     const row = messages.getByRole('button', { name: /The timer stops.*Answered/ });
     await row.waitFor();
     assert.equal(await messages.getByRole('button', { name: 'Back' }).count(), 0);
     await row.click();
-    const conversation = page.getByRole('dialog', { name: 'Your message', exact: true });
+    const conversation = page.getByRole('dialog', { name: 'Conversation', exact: true });
     await conversation.getByText('<b>Fixed</b> in the next build.').waitFor();
     await page.waitForFunction(() => document.querySelector('[role="dialog"] img[alt="where.png"]')?.naturalWidth === 1);
     await until(() => server.calls.some(call => call.path === '/m1/read'));
@@ -550,11 +550,11 @@ test('a failed reply and an unsent message both outlast their windows, from the 
     await page.getByText('Messages are unavailable. Try again later.').waitFor();
     server.down = false;
     await page.getByRole('button', { name: 'Try again' }).click();
-    await page.getByText('No messages yet.').waitFor();
+    await page.getByText('No conversations yet.').waitFor();
     await escape(page);
 
     let dialog = await open();
-    assert.equal(await dialog.getByRole('button', { name: 'Your messages' }).count(), 0, 'it is for writing only');
+    assert.equal(await dialog.getByRole('button', { name: 'Conversations' }).count(), 0, 'it is for writing only');
     await dialog.getByRole('textbox', { name: 'Message' }).fill('A second thought');
     await escape(page);
 

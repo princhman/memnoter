@@ -49,12 +49,10 @@ export function useReleaseNotice(version: string | undefined) {
   return { hasUpdate: !!version && unseenVersion === version && !menuOpened, acknowledge: () => setMenuOpened(true) };
 }
 
-export function SidebarHelp({ triggerRef, version, hasUpdate, hasMessages, hasAnswer, onMenuOpen, onShowShortcuts, onContact, onMessages }: {
+export function SidebarHelp({ triggerRef, version, hasUpdate, hasAnswer, onMenuOpen, onShowShortcuts, onContact, onMessages }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   version: string | undefined;
   hasUpdate: boolean;
-  /** A message was sent from here. */
-  hasMessages: boolean;
   /** One has an answer that was not opened. */
   hasAnswer: boolean;
   onMenuOpen: () => void;
@@ -67,7 +65,7 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, hasMessages, hasAn
       <IconTooltip label="Help" side="top">
         <DropdownMenuTrigger render={<Button ref={triggerRef} variant="ghost" size="icon-sm"
           className="relative text-muted-foreground" aria-label="Help"
-          aria-description={hasAnswer ? "New answer in Your messages" : hasUpdate ? "New release available in What's new" : undefined} />}>
+          aria-description={hasAnswer ? "New answer in Conversations" : hasUpdate ? "New release available in What's new" : undefined} />}>
           <CircleQuestionMark aria-hidden="true" />
           {(hasUpdate || hasAnswer) && <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-sidebar-primary" />}
         </DropdownMenuTrigger>
@@ -92,10 +90,10 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, hasMessages, hasAn
             <Mail /> Contact us
           </DropdownMenuItem>
         </IconTooltip>
-        {hasMessages && <DropdownMenuItem onClick={onMessages} aria-description={hasAnswer ? "New answer" : undefined}>
-          <Inbox /> Your messages
+        <DropdownMenuItem onClick={onMessages} aria-description={hasAnswer ? "New answer" : undefined}>
+          <Inbox /> Conversations
           {hasAnswer && <span aria-hidden="true" className="ml-auto size-1.5 rounded-full bg-primary" />}
-        </DropdownMenuItem>}
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openExternalLink("https://feedback.memnoter.com")}>
           <Lightbulb /> Feature requests
         </DropdownMenuItem>

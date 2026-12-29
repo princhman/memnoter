@@ -290,7 +290,6 @@ const AppSidebar = () => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [contactOpen, setContactOpen] = useState(false);
   const [messagesOpen, setMessagesOpen] = useState(false);
-  const hasMessages = useSelector(feedbackMessages, state => state.sent);
   const hasAnswer = useSelector(feedbackMessages, state => state.unread);
   useEffect(() => isTauri() && !isOnboardingSandbox() ? watchForAnswers() : undefined, []);
   const helpTrigger = useRef<HTMLButtonElement>(null);
@@ -339,7 +338,7 @@ const AppSidebar = () => {
 
       <SidebarFooter className="flex-row items-center">
         {isTauri() && <SidebarHelp triggerRef={helpTrigger} version={version} hasUpdate={hasUpdate}
-          hasMessages={hasMessages} hasAnswer={hasAnswer}
+          hasAnswer={hasAnswer}
           onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)}
           onContact={() => setContactOpen(true)} onMessages={() => setMessagesOpen(true)} />}
         <div className="ml-auto">

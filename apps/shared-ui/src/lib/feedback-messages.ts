@@ -1,4 +1,4 @@
-// "Your messages": what this device sent and the answers to it. The feedback
+// "Conversations": what this device sent and the answers to it. The feedback
 // server knows the device by a random key that is kept here and nowhere else:
 // not in synced data, logs or anything shown.
 import { Store } from "@tanstack/react-store";

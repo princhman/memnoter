@@ -177,7 +177,7 @@ export function FeedbackDialog({ open, onClose, version, helpTrigger }: {
                 readOnly={locked} placeholder="Email (optional)" className={`sm:flex-[3] ${fieldClass}`}
                 onChange={event => editFeedbackDraft({ email: event.target.value })} />
             </div>
-            <p className="text-xs text-muted-foreground">Answers appear in Your messages, and by email if you leave one.</p>
+            <p className="text-xs text-muted-foreground">Answers appear in Conversations, and by email if you leave one.</p>
           </div>
           <div className="flex flex-col">
             {/* One row of one height, so attaching and removing move nothing. */}

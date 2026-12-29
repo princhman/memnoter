@@ -1,9 +1,9 @@
-// "Your messages": the list of messages sent from this device and the
+// "Conversations": the list of messages sent from this device and the
 // conversation behind each. It reads like mail, not chat: no bubbles, typing
 // marks or presence. Also what it shares with Contact us.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useSelector } from "@tanstack/react-store";
-import { ArrowLeft, Paperclip } from "lucide-react";
+import { ArrowLeft, Download, Paperclip, Play } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -60,11 +60,13 @@ function Nothing({ children, retry }: { children: ReactNode; retry?: () => void 
 
 function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
   const { data, loading, error } = useSelector(feedbackMessages, state => state.list);
-  useEffect(() => { void loadMessages(); }, []);
+  const sent = useSelector(feedbackMessages, state => state.sent);
+  useEffect(() => { if (sent) void loadMessages(); }, [sent]);
+  if (!sent) return <Nothing>No conversations yet.</Nothing>;
   if (!data) {
     return error && !loading ? <Nothing retry={() => void loadMessages()}>{error}</Nothing> : <Nothing>Loading…</Nothing>;
   }
-  if (!data.length) return <Nothing>No messages yet.</Nothing>;
+  if (!data.length) return <Nothing>No conversations yet.</Nothing>;
   return <>
     <ul className="-mx-2.5 min-h-0 flex-1 overflow-y-auto">
       {data.map(message => <li key={message.id}>
@@ -120,13 +122,15 @@ function FileDownload({ file }: { file: Attachment }) {
   </div>;
 }
 
-/** Shown small, and saved full size by clicking it. */
-function InlineImage({ file }: { file: Attachment }) {
+function MediaPreview({ file }: { file: Attachment }) {
+  const video = file.type.startsWith("video/");
+  const [open, setOpen] = useState(false);
   const [url, setUrl] = useState<string>();
   const [failed, setFailed] = useState(false);
   const { download, note } = useDownload(file);
   const { name, type, url: path } = file;
   useEffect(() => {
+    if (video && !open) return;
     let made: string | undefined;
     let gone = false;
     setFailed(false);
@@ -139,15 +143,25 @@ function InlineImage({ file }: { file: Attachment }) {
       gone = true;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [name, type, path]);
+  }, [name, type, path, video, open]);
   if (failed) return <FileDownload file={file} />;
-  // The frame is there before the picture, so nothing moves when it arrives.
-  return <div className="flex h-20 shrink-0 items-end gap-2">
-    {url && <IconTooltip label="Download">
-      <button type="button" aria-label={`Download ${name}`} onClick={download} className={`h-full min-w-0 rounded-md ${focusClass}`}>
-        <img src={url} alt={name} onError={() => setFailed(true)} className="h-full w-auto max-w-full rounded-md bg-muted object-contain p-1" />
+  return <div className="flex min-w-0 shrink-0 items-center gap-2">
+    <Dialog open={open} onOpenChange={setOpen}>
+      <button type="button" aria-label={`${video ? "Play" : "Preview"} ${name}`} onClick={() => setOpen(true)}
+        className={`flex min-w-0 items-center gap-2 rounded-md bg-muted p-1 hover:bg-accent ${video ? "px-3 py-2" : "h-20"} ${focusClass}`}>
+        {video ? <><Play className="size-4 shrink-0" /><span className="truncate">{name}</span></>
+          : url && <img src={url} alt={name} onError={() => setFailed(true)} className="h-full w-auto rounded object-contain" />}
       </button>
-    </IconTooltip>}
+      <DialogContent data-holds-shortcuts className="sm:max-w-[min(90vw,64rem)]">
+        <DialogHeader><DialogTitle className="truncate">{name}</DialogTitle></DialogHeader>
+        {!url ? <p role="status">Loading…</p> : video
+          ? <video controls autoPlay playsInline src={url} onError={() => setFailed(true)} className="max-h-[75dvh] w-full" />
+          : <img src={url} alt={name} className="max-h-[75dvh] w-full object-contain" />}
+      </DialogContent>
+    </Dialog>
+    <IconTooltip label="Download">
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Download ${name}`} onClick={download}><Download /></Button>
+    </IconTooltip>
     {note}
   </div>;
 }
@@ -160,9 +174,8 @@ function Message({ entry }: { entry: Entry }) {
     </p>
     {/* Plain text, whatever it looks like. */}
     <p className="break-words whitespace-pre-wrap select-text">{entry.text}</p>
-    {/* Files first: a picture that runs past the edge shows there is more, a hidden line would not. */}
-    {entry.files?.filter(file => !inlineImages.includes(file.type)).map(file => <FileDownload key={file.url} file={file} />)}
-    {entry.files?.filter(file => inlineImages.includes(file.type)).map(file => <InlineImage key={file.url} file={file} />)}
+    {entry.files?.map(file => inlineImages.includes(file.type) || ["video/mp4", "video/webm", "video/quicktime"].includes(file.type)
+      ? <MediaPreview key={file.url} file={file} /> : <FileDownload key={file.url} file={file} />)}
   </article>;
 }
 
@@ -260,7 +273,7 @@ export function MessagesDialog({ open, onClose, helpTrigger }: {
           {id && <Button type="button" variant="ghost" size="icon-sm" className="-ml-1.5" aria-label="Back" onClick={() => setId(undefined)}>
             <ArrowLeft aria-hidden="true" />
           </Button>}
-          <DialogTitle>{id ? "Your message" : "Your messages"}</DialogTitle>
+          <DialogTitle>{id ? "Conversation" : "Conversations"}</DialogTitle>
           {status && <span className="ml-auto text-xs text-muted-foreground">{status}</span>}
         </DialogHeader>
         {/* Arrows move along the list: on a Mac, Tab can skip buttons. */}
