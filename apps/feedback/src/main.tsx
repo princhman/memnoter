@@ -1,23 +1,82 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Inbox, Plus, User, Search, X } from "lucide-react";
 import { Button, Input, Failure } from "./ui";
 import { SignIn } from "./auth";
 import { Board } from "./board";
 import { Conversations } from "./conversations";
-import { api } from "./lib/utils/api";
+import { apiPath, ask, forget, isConversations, keep, read } from "./lib/utils/pages";
 import { onReturn, type Summary } from "./lib/utils/conversations";
 import type { load } from "./routes/page";
 import "./routes/layout.css";
 
 export type Session = Awaited<ReturnType<typeof load>>;
-const thread = location.pathname.startsWith("/conversations");
+
+// Both at once: the page's own data does not wait for the session.
+ask("/api/session");
+ask(apiPath(location.pathname));
+
+/** The page being shown. Links between the portal's own pages change it without a reload. */
+function usePage() {
+  const [page, setPage] = useState(location.pathname);
+  useEffect(() => {
+    const show = () => setPage(location.pathname);
+    function follow(e: MouseEvent) {
+      const link = (e.target as Element).closest?.("a");
+      if (!link || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (link.origin !== location.origin || link.target || link.hasAttribute("download")) return;
+      if (link.pathname !== "/" && !isConversations(link.pathname)) return;
+      e.preventDefault();
+      if (link.pathname !== location.pathname) history.pushState(null, "", link.pathname);
+      show();
+      scrollTo(0, 0);
+    }
+    document.addEventListener("click", follow);
+    window.addEventListener("popstate", show);
+    return () => {
+      document.removeEventListener("click", follow);
+      window.removeEventListener("popstate", show);
+    };
+  }, []);
+  return page;
+}
+
+function Brand({ name, children }: { name: string; children?: ReactNode }) {
+  return (
+    <h1 className="flex min-w-0 items-center gap-2 text-sm font-medium whitespace-nowrap sm:text-[15px]">
+      <a href="/" className="flex items-center gap-2">
+        {name === "Memnoter" && <img src="/memnoter.png" alt="" width={20} height={20} className="rounded-[5px]" />}
+        {name}
+        <span className="-ml-1 max-[383px]:sr-only">feedback</span>
+      </a>
+      {children}
+    </h1>
+  );
+}
+
+const AccountMenu = lazy(() => import("./account"));
+function Account({ name }: { name: string }) {
+  const button = (
+    <Button variant="ghost" size="icon" aria-label="Account">
+      <User />
+    </Button>
+  );
+  return (
+    <Suspense fallback={button}>
+      <AccountMenu name={name} button={button} />
+    </Suspense>
+  );
+}
+
 function InboxLink() {
   const [unread, setUnread] = useState(false);
   useEffect(() => {
     const check = () =>
-      api<{ conversations: Summary[] }>("/api/conversations")
-        .then((data) => setUnread(data.conversations.some((c) => c.unread)))
+      read<{ conversations: Summary[] }>("/api/conversations")
+        .then(({ conversations }) => {
+          keep("/api/conversations", conversations);
+          setUnread(conversations.some((c) => c.unread));
+        })
         .catch(() => {});
     void check();
     return onReturn(check);
@@ -36,18 +95,21 @@ function InboxLink() {
 }
 
 function App() {
+  const page = usePage();
+  const thread = isConversations(page);
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
   const [login, setLogin] = useState(false);
   const [pending, setPending] = useState("");
   const [search, setSearch] = useState<string | null>(null);
-  const [searchable, setSearchable] = useState(false);
+  const [long, setLong] = useState(false);
+  const searchable = long && !thread;
   async function refresh() {
     try {
-      const data = await api<Session>("/api/session");
+      const data = await read<Session>("/api/session");
       setSession(data);
       setError("");
-      setLogin(thread && !data.user);
+      setLogin(isConversations(location.pathname) && !data.user);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -55,6 +117,7 @@ function App() {
   useEffect(() => {
     void refresh();
   }, []);
+  useEffect(() => setSearch(null), [thread]);
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if (!searchable || document.querySelector("dialog[open]")) return;
@@ -68,6 +131,7 @@ function App() {
     return () => window.removeEventListener("keydown", shortcut);
   }, [searchable, search]);
   function expired() {
+    forget();
     setSession(current => current && { ...current, user: null, conversations: false });
     setLogin(true);
   }
@@ -85,7 +149,15 @@ function App() {
         <Button onClick={refresh}>Try again</Button>
       </>
     );
-  if (!session) return <p role="status">Loading…</p>;
+  if (!session)
+    return (
+      <>
+        <header className="flex min-h-11 items-center">
+          {document.documentElement.dataset.brand === "memnoter" && <Brand name="Memnoter" />}
+        </header>
+        <p role="status">Loading…</p>
+      </>
+    );
   if (!session.connected)
     return session.canConnect && session.hasSetupSecret ? (
       <form method="post" action="/?/connect" className="mx-auto flex max-w-xs flex-col gap-3">
@@ -113,15 +185,18 @@ function App() {
             </Button>
           </>
         ) : (
-          <h1 className="text-sm font-medium whitespace-nowrap sm:text-[15px]">
-            <a href="/" className="flex items-center gap-2">
-              {session.brand === "Memnoter" && (
-                <img src="/memnoter.png" alt="" width={20} className="rounded-[5px]" />
-              )}
-              {session.brand}
-              <span className="-ml-1 max-[383px]:sr-only">feedback</span>
-            </a>
-          </h1>
+          <Brand name={session.brand}>
+            {thread && (
+              <>
+                <span aria-hidden="true" className="font-normal text-muted-foreground">
+                  /
+                </span>
+                <a href="/conversations" className="font-normal text-muted-foreground hover:text-foreground">
+                  Conversations
+                </a>
+              </>
+            )}
+          </Brand>
         )}
         <div
           className={"-mr-2 flex items-center text-muted-foreground " + (search !== null ? "max-sm:hidden" : "")}
@@ -150,21 +225,7 @@ function App() {
           )}
           {!thread && session.conversations && <InboxLink />}
           {session.user ? (
-            <>
-              <Button variant="ghost" size="icon" aria-label="Account" popoverTarget="account">
-                <User />
-              </Button>
-              <div
-                id="account"
-                popover="auto"
-                className="fixed inset-auto top-20 left-1/2 max-w-[90vw] -translate-x-1/2 rounded-xl bg-popover p-4 text-sm text-popover-foreground shadow-lg"
-              >
-                <p className="break-all text-muted-foreground">{session.user.name || session.user.email}</p>
-                <a className="mt-2 block" href="/logout">
-                  Sign out
-                </a>
-              </div>
-            </>
+            <Account name={session.user.name || session.user.email} />
           ) : (
             !thread && (
               <Button variant="ghost" onClick={() => action()}>
@@ -177,7 +238,8 @@ function App() {
       {thread ? (
         session.user ? (
           <Conversations
-            key={session.user.email}
+            key={session.user.email + page}
+            page={page}
             maxVideoMb={session.maxVideoMb}
             expired={expired}
           />
@@ -193,7 +255,7 @@ function App() {
         <Board
           session={session}
           query={search ?? ""}
-          searchable={setSearchable}
+          searchable={setLong}
           pending={pending}
           action={action}
           clear={() => setPending("")}
@@ -209,6 +271,7 @@ function App() {
           }}
           finish={() => {
             setLogin(false);
+            forget();
             void refresh();
           }}
         />

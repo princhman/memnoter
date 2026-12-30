@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, Download, Paperclip, X } from "lucide-react";
+import { Download, Paperclip, X } from "lucide-react";
 import { api, ApiError } from "./lib/utils/api";
 import {
   date,
@@ -9,6 +9,7 @@ import {
   type Summary,
   type SharedFile,
 } from "./lib/utils/conversations";
+import { apiPath, ask, keep, last, read } from "./lib/utils/pages";
 import { Button, Failure } from "./ui";
 
 function FileView({ file }: { file: SharedFile }) {
@@ -196,21 +197,28 @@ function Reply({ path, sent, expired, maxVideoMb }: Props & { path: string; sent
   );
 }
 
-export function Conversations(props: Props) {
-  const path = "/api" + location.pathname.replace(/\/$/, "");
-  const detail = path !== "/api/conversations";
-  const [list, setList] = useState<Summary[]>();
-  const [thread, setThread] = useState<Conversation>();
+const LIST = "/api/conversations";
+export function Conversations({ page, ...props }: Props & { page: string }) {
+  const path = apiPath(page);
+  const detail = path !== LIST;
+  const [list, setList] = useState(() => (detail ? undefined : last<Summary[]>(LIST)));
+  const [thread, setThread] = useState(() => (detail ? last<Conversation>(path) : undefined));
   const [error, setError] = useState("");
   const newest = useRef<HTMLDivElement>(null);
   async function load(show = false) {
     setError("");
     try {
-      if (!detail) return setList((await api<{ conversations: Summary[] }>(path)).conversations);
-      const data = await api<Conversation>(path);
+      if (!detail) {
+        const { conversations } = await read<{ conversations: Summary[] }>(path);
+        keep(path, conversations);
+        return setList(conversations);
+      }
+      const data = await read<Conversation>(path);
+      keep(path, data);
+      keep(LIST, last<Summary[]>(LIST)?.map((c) => (c.id === data.id ? { ...c, unread: false } : c)));
       setThread(data);
-      const last = data.entries.at(-1);
-      if (data.unread && last) void api(path + "/read", "POST", { at: last.at }).catch(() => {});
+      const latest = data.entries.at(-1);
+      if (data.unread && latest) void api(path + "/read", "POST", { at: latest.at }).catch(() => {});
       if (show) requestAnimationFrame(() => newest.current?.scrollIntoView({ block: "nearest" }));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) props.expired();
@@ -223,17 +231,6 @@ export function Conversations(props: Props) {
   }, []);
   return (
     <section className="flex flex-col gap-4">
-      <header className="flex h-9 items-center justify-between text-[13px] text-muted-foreground">
-        {detail ? (
-          <a href="/conversations" className="flex items-center gap-1">
-            <ChevronLeft size={16} />
-            Conversations
-          </a>
-        ) : (
-          <h2>Conversations</h2>
-        )}
-        {thread && statusLabels[thread.status]}
-      </header>
       {error ? (
         <>
           <Failure message={error} />
@@ -252,6 +249,7 @@ export function Conversations(props: Props) {
             <a
               key={c.id}
               href={"/conversations/" + c.id}
+              onPointerEnter={() => ask(LIST + "/" + c.id)}
               className="-mx-2 flex items-center gap-2 rounded-md p-2 text-sm hover:bg-muted"
             >
               {c.unread && <span aria-label="New answer" className="size-2 shrink-0 rounded-full bg-vote" />}
@@ -265,11 +263,12 @@ export function Conversations(props: Props) {
       {thread && (
         <>
           <h2 className="sr-only">{thread.title}</h2>
-          {thread.entries.map((entry) => (
+          {thread.entries.map((entry, index) => (
             <article key={entry.id} className="flex flex-col gap-1.5">
               <p className="flex items-center gap-2 text-xs">
                 <strong>{entry.from === "you" ? "You" : entry.author || "Memnoter"}</strong>
                 <time className="text-muted-foreground">{date(entry.at, true)}</time>
+                {index === 0 && <span className="ml-auto text-muted-foreground">{statusLabels[thread.status]}</span>}
               </p>
               <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">
                 {entry.text || (!entry.files.length ? "No description" : "")}

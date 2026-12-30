@@ -513,6 +513,14 @@ describe("conversations in the app", () => {
       assert.equal((await second.get("/api/messages", { "X-Memnoter-Account": bad })).status, 401, bad);
     }
   });
+
+  test("a comment by someone else that reads like a thread is nobody's conversation", async () => {
+    await install().write({ message: "A real one", email: "mia@example.com" });
+    const root = portal.mock.comments.find((comment) => !comment.parentId && comment.body.includes("mia@example.com"))!;
+    portal.mock.addComment({ issueId: root.issueId, body: root.body });
+    const { data } = await install().get("/api/messages", { "X-Memnoter-Account": assertion("mia@example.com") });
+    assert.deepEqual(data.messages.map((message: any) => message.title), ["A real one"]);
+  });
 });
 
 test("without a verification key an account assertion is ignored", async () => {

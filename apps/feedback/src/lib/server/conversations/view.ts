@@ -2,6 +2,7 @@
 // passed between them and the team: what they sent, what was sent to them and what
 // they answered. Nothing else about the issue leaves.
 import { graphql } from "../../../gql";
+import type { ConversationRootsQuery } from "../../../gql/graphql";
 import type { Config } from "../config";
 import { derivedUuid, hmac } from "../identity";
 import { messageRequestId } from "../linear/needs";
@@ -47,6 +48,10 @@ const Roots = graphql(`
     }
   }
 `);
+
+type Root = ConversationRootsQuery["comments"]["nodes"][number];
+/** A thread that was just looked up carries its first comment, so it is not asked for again. */
+export type Found = Linked & { root?: Root };
 
 const Replies = graphql(`
   query ConversationReplies($filter: CommentFilter, $after: String) {
@@ -214,19 +219,28 @@ function sent(markdown: string) {
 const open = (head: ThreadHead | null): head is ThreadHead => !!head && !head.state.startsWith("removed");
 
 /** The conversations among these that still exist, newest first. */
-export async function readConversations(linear: Linear, config: Config, linked: Linked[]): Promise<Conversation[]> {
+export async function readConversations(linear: Linear, config: Config, linked: Found[]): Promise<Conversation[]> {
   if (!linked.length) return [];
-  let viewer = "";
-  const roots = await allNodes((after) =>
-    linear(Roots, { filter: { id: { in: linked.map((entry) => entry.threadId) } }, after }).then((data) => {
-      viewer = data.viewer.id;
-      return data.comments;
-    }),
-  );
+  const roots = linked.flatMap(({ root }) => root ?? []);
+  // Only threads the app itself started are found that way.
+  let viewer = roots[0]?.user?.id ?? "";
+  const unread = linked.filter((entry) => !entry.root).map((entry) => entry.threadId);
+  if (unread.length) {
+    roots.push(
+      ...(await allNodes((after) =>
+        linear(Roots, { filter: { id: { in: unread } }, after }).then((data) => {
+          viewer = data.viewer.id;
+          return data.comments;
+        }),
+      )),
+    );
+  }
   const threads = roots.flatMap((root) => {
     const head = root.parent || root.user?.id !== viewer ? null : readThread(root.body);
     const entry = linked.find((candidate) => candidate.threadId === root.id);
-    return open(head) && entry && root.issue?.team.key === config.teamKey ? [{ root, head, entry, issue: root.issue }] : [];
+    if (!open(head) || !entry || root.issue?.team.key !== config.teamKey) return [];
+    const { id, threadId, issueId } = entry;
+    return [{ root, head, entry: { id, threadId, issueId }, issue: root.issue }];
   });
   if (!threads.length) return [];
 
@@ -302,18 +316,23 @@ export async function readConversations(linear: Linear, config: Config, linked: 
 }
 
 /** Every thread for an address that has been proven to be the reader's. */
-export async function accountThreads(linear: Linear, config: Config, email: string): Promise<Linked[]> {
-  const { viewer } = await linear(Roots, { filter: { id: { in: [] } }, after: null });
+export async function accountThreads(linear: Linear, config: Config, email: string): Promise<Found[]> {
   const filter = {
     parent: { null: true },
-    user: { id: { eq: viewer.id } },
     or: [`Reply in this thread to email \`${email}\``, `\`${email}\` `].map((start) => ({ body: { startsWithIgnoreCase: start } })),
   };
-  const roots = await allNodes((after) => linear(Roots, { filter, after }).then((data) => data.comments));
+  let viewer = "";
+  const roots = await allNodes((after) =>
+    linear(Roots, { filter, after }).then((data) => {
+      viewer = data.viewer.id;
+      return data.comments;
+    }),
+  );
   return roots.flatMap((root) => {
-    const head = readThread(root.body);
+    // Anyone in the workspace can write a comment that begins the same way.
+    const head = root.user?.id === viewer ? readThread(root.body) : null;
     return open(head) && head.email.toLowerCase() === email && root.issue
-      ? [{ id: conversationId(config, root.id), threadId: root.id, issueId: root.issue.id }]
+      ? [{ id: conversationId(config, root.id), threadId: root.id, issueId: root.issue.id, root }]
       : [];
   });
 }
