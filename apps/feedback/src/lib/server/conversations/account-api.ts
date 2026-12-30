@@ -2,7 +2,7 @@
 // one for that address. The sealed session cookie is all that says who it is, so
 // these paths send no CORS headers and are apart from the app's, which have them
 // open and take a key.
-import type { RequestEvent } from "@sveltejs/kit";
+import type { RequestEvent } from "$lib/server/request";
 import { getConfig } from "$lib/server/app-config";
 import type { Config } from "$lib/server/config";
 import { errorResponse, notConnected, RequestError, requireSameOrigin } from "$lib/server/http";

@@ -1,8 +1,8 @@
 // Runs the built Worker in workerd, with a mock Linear behind it and a second
-// Worker standing in for Cloudflare's email binding. Build first: bun run test.
+// Worker standing in for Cloudflare's email binding. Build first: pnpm run test.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { Miniflare, convertV4MiniflareOptions, Response as WorkerResponse } from "miniflare";
 import { MockLinear, type MockComment } from "../../scripts/mock-linear.ts";
 
@@ -57,8 +57,11 @@ export async function startPortal(vars: Record<string, string> = memnoterVars())
       workers: [
         {
           name: "portal",
-          modules: true,
-          script: readFileSync(".wrangler/test-worker/_worker.js", "utf8"),
+          modules: [
+            { type: "ESModule", path: ".wrangler/test-worker/_worker.js" },
+            ...readdirSync(".wrangler/test-worker").filter(name => name.endsWith(".html"))
+              .map(name => ({ type: "Text" as const, path: ".wrangler/test-worker/" + name })),
+          ],
           compatibilityDate: "2026-09-13",
           compatibilityFlags: ["nodejs_compat"],
           durableObjects: {

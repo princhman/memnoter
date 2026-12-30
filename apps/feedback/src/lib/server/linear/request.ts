@@ -1,4 +1,4 @@
-// Calls Linear's API. Free of SvelteKit imports, so Durable Objects can use it.
+// Calls Linear's API.
 import { ClientError, GraphQLClient } from "graphql-request";
 import type { TypedDocumentNode } from "@graphql-typed-document-node/core";
 

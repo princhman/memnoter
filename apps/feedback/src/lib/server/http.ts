@@ -1,4 +1,4 @@
-import { json, type RequestEvent } from "@sveltejs/kit";
+import { json, type RequestEvent } from "$lib/server/request";
 import { MAX_NAME } from "./replies/name";
 import { LinearError } from "./linear/client";
 import { TeamUnavailableError } from "./linear/workspace";
@@ -69,8 +69,7 @@ export async function readJson(request: Request, limit = 32 * 1024): Promise<Rec
 }
 
 /**
- * Cookie-authenticated changes must come from the portal's own pages. SvelteKit
- * only checks the origin of form posts, and sibling subdomains share "same site".
+ * Cookie-authenticated changes must come from the portal's own pages. Sibling subdomains share "same site".
  */
 export function requireSameOrigin(event: RequestEvent) {
   const origin = event.request.headers.get("Origin");

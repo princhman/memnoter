@@ -1,5 +1,4 @@
-// Looking up the team new issues go to. Free of SvelteKit imports, so the mail
-// handler can use it.
+// Looking up the team new issues go to.
 import { graphql } from "../../../gql";
 import type { Linear } from "./request";
 

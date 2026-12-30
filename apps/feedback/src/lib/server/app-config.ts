@@ -1,14 +1,10 @@
-import { getRequestEvent } from "$app/server";
-import { env } from "$env/dynamic/private";
-import { env as publicEnv } from "$env/dynamic/public";
-import { readConfig, type Config } from "./config";
+import { getRequestEvent } from "./request";
+import { readConfig } from "./config";
 
-let cached: Config | undefined;
-
-export function getConfig(): Config {
-  if (!cached) {
-    const { platform } = getRequestEvent();
-    cached = readConfig({ ...env, ...publicEnv }, { hosted: !!platform && "env" in platform });
-  }
-  return cached;
+export function getConfig() {
+  const event = getRequestEvent();
+  return (event.config ??= readConfig(
+    event.platform ? (event.platform.env as unknown as Record<string, string>) : process.env,
+    { hosted: !!event.platform },
+  ));
 }

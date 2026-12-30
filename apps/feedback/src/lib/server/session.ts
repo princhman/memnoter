@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import type { Cookies } from "@sveltejs/kit";
+import type { Cookies } from "$lib/server/request";
 import * as v from "valibot";
-import { dev } from "$app/environment";
+
 import { user as bridgeUser } from "$lib/utils/types";
 import type { Config } from "./config";
 
@@ -63,9 +63,9 @@ export function startSession(config: Config, cookies: Cookies, session: Session)
     path: "/",
     httpOnly: true,
     sameSite: "lax",
-    secure: !dev,
+    secure: cookies.secure,
     maxAge: Math.ceil((exp - Date.now()) / 1000),
   });
 }
 
-export const endSession = (cookies: Cookies) => cookies.delete(NAME, { path: "/", secure: !dev });
+export const endSession = (cookies: Cookies) => cookies.delete(NAME, { path: "/", secure: cookies.secure });

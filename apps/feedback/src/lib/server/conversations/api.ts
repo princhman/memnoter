@@ -1,6 +1,6 @@
 // What the message routes share. The app has no account here: an install proves it
 // is itself with a key it made, and only ever sees what was sent with that key.
-import type { RequestEvent } from "@sveltejs/kit";
+import type { RequestEvent } from "$lib/server/request";
 import { getConfig } from "$lib/server/app-config";
 import { APP_CORS } from "$lib/server/cors";
 import { errorResponse, notConnected, RequestError } from "$lib/server/http";

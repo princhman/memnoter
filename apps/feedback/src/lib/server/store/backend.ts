@@ -1,9 +1,9 @@
-import { getRequestEvent } from "$app/server";
-import { env } from "$env/dynamic/private";
+import { getRequestEvent } from "$lib/server/request";
+
 
 export function cloudflareStore() {
   const { platform } = getRequestEvent();
-  // adapter-node also supplies a platform object ({ req }), but no env bindings.
+  // Local development uses encrypted files instead of Worker bindings.
   if (!platform || !("env" in platform)) return null;
   if (!platform.env.INSTALLATION) throw new Error("Missing Cloudflare INSTALLATION binding");
   return platform.env.INSTALLATION.getByName("portal");
@@ -13,7 +13,7 @@ type RecordKey = "token" | "settings" | `profile-${string}`;
 
 async function recordPath(key: RecordKey) {
   const { join } = await import("node:path");
-  return join(env.DATA_DIR || "./data", `${key}.txt`);
+  return join(process.env.DATA_DIR || "./data", `${key}.txt`);
 }
 
 export async function readRecord(key: RecordKey): Promise<string | null> {

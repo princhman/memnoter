@@ -1,4 +1,4 @@
-import type { RequestEvent } from "@sveltejs/kit";
+import type { RequestEvent } from "$lib/server/request";
 import { RequestError } from "./http";
 
 const LIMITS = {

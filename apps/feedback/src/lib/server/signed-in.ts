@@ -1,4 +1,4 @@
-import type { RequestEvent } from "@sveltejs/kit";
+import type { RequestEvent } from "$lib/server/request";
 import { getConfig } from "./app-config";
 import { saveProfile } from "./auth/profile";
 import { rememberName } from "./board/service";

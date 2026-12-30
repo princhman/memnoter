@@ -1,4 +1,4 @@
-// What the Worker's own handlers share, outside SvelteKit: configuration, the
+// What the Worker's own handlers share, outside HTTP: configuration, the
 // Linear connection and the incoming email handler.
 import type { DurableObjectNamespace } from "@cloudflare/workers-types";
 import * as v from "valibot";

@@ -1,5 +1,5 @@
 // Runs the Memnoter portal locally against a mock Linear. Nothing leaves this machine.
-//   bun run dev:mock
+//   pnpm run dev:mock
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";

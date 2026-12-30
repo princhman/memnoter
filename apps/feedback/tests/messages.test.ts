@@ -315,7 +315,7 @@ describe("conversations in the app", () => {
   test("files are uploaded, then sent with a reply", async () => {
     const app = install();
     const { id, root } = await app.open({ message: "Import loses pictures" });
-    // Text as text/plain from another origin is what SvelteKit would refuse as a form post.
+    // Text as text/plain from another origin is handled as an upload, not a form post.
     const sent = [
       await app.put(id, "shot.png", PNG, { type: "image/png" }),
       await app.put(id, "report", PDF, { type: "application/pdf" }),

@@ -4,11 +4,23 @@ on:
   pull_request:
     paths:
       - 'apps/feedback/**'
+      - 'apps/shared-ui/src/components/ui/**'
+      - 'apps/shared-ui/src/lib/utils.ts'
+      - 'apps/shared-ui/src/tokens.css'
+      - 'apps/shared-ui/package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - '.github/workflows/feedback.yml'
   push:
     branches: [main]
     paths:
       - 'apps/feedback/**'
+      - 'apps/shared-ui/src/components/ui/**'
+      - 'apps/shared-ui/src/lib/utils.ts'
+      - 'apps/shared-ui/src/tokens.css'
+      - 'apps/shared-ui/package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - '.github/workflows/feedback.yml'
 
 permissions:
@@ -23,12 +35,11 @@ jobs:
         working-directory: apps/feedback
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bun run check
-      - run: bun run test
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter memnoter-feedback --filter memnoter-shared-ui
+      - run: pnpm run check
+      - run: pnpm run test

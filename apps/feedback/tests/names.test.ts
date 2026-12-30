@@ -36,9 +36,9 @@ describe("names on the board", () => {
 
   /** What the page tells the browser about whoever is looking. */
   async function pageData(person: ReturnType<Portal["visitor"]>) {
-    const raw = await (await person.request("/__data.json")).text();
-    const { data } = JSON.parse(raw).nodes.at(-1);
-    return { raw, askName: data[data[0].askName] as boolean };
+    const raw = await (await person.request("/api/session")).text();
+    const data = JSON.parse(raw);
+    return { raw, askName: data.askName as boolean };
   }
 
   const open = (cookie: string) => {

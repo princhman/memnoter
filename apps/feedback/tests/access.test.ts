@@ -23,7 +23,7 @@ describe("connecting Linear", () => {
     const wrong = await stranger.request("/?/connect", form("secret=guess"));
     assert.equal(wrong.status, 403);
     assert.equal(wrong.headers.get("Set-Cookie"), null);
-    // SvelteKit's origin check still guards form posts.
+    // The origin check still guards form posts.
     assert.equal((await stranger.request("/?/connect", form(secret, "https://evil.example"))).status, 403);
     assert.equal((await stranger.request("/callback?code=abc&state=anything")).status, 400);
 

@@ -1,7 +1,7 @@
 // Which conversations an install of the app may see, how far each was read, and
 // the files waiting for a reply. It holds keyed hashes, conversation ids, times
 // and, for a day, a waiting file's name and Linear address: no messages and no
-// email addresses. Free of SvelteKit imports, for the Worker.
+// email addresses.
 import type { DurableObjectNamespace, DurableObjectState } from "@cloudflare/workers-types";
 
 export interface Linked {
