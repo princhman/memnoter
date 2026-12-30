@@ -12,7 +12,7 @@ export default function AccountMenu({ name, button }: { name: string; button: Re
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={button} />
-      <DropdownMenuContent align="end" className="ring-1 ring-foreground/8">
+      <DropdownMenuContent align="end" className="shadow-[0_0_2px_rgb(0_0_0/0.18),0_6px_16px_rgb(0_0_0/0.12)]">
         <p className="max-w-64 truncate px-1.5 py-1 text-xs text-muted-foreground">{name}</p>
         <DropdownMenuItem className="pointer-coarse:min-h-11" render={<a href="/logout" />}>
           <LogOut />
