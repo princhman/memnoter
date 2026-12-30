@@ -204,3 +204,8 @@ jobs:
       # Runs the Worker and Durable Objects locally, including two-device sync
       # through the app's sync engine.
       - run: pnpm test
+      # The full run above uses the latest release. Keep the first v2 client working too.
+      - name: Check sync against the oldest supported client
+        env:
+          MEMNOTER_RELEASED_TAG: v0.1.6
+        run: pnpm exec vitest run test/protocol.test.ts

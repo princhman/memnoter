@@ -35,7 +35,7 @@ declare const __MEMNOTER_RELEASED_PROTOCOL__: {
   paths: { sync: string; authStart: string; authVerify: string };
 };
 
-it("accepts hello and push frames from the latest released client", async () => {
+it("accepts hello and push frames from the selected released client", async () => {
   const released = __MEMNOTER_RELEASED_PROTOCOL__;
   const email = "released-protocol@example.com";
   const start = await SELF.fetch(BASE + released.paths.authStart, {

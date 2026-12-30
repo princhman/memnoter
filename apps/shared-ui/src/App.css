@@ -1,6 +1,7 @@
 @source "../node_modules/@stll/folio-react/dist";
 @source not inline("group-has-data-[sidebar=menu-action]/menu-item:pr-8");
 @import "tailwindcss";
+@import "./tokens.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "./components/cards/card-actions.css";
@@ -15,96 +16,6 @@
     [data-sidebar="menu-item"]:has([data-sidebar="menu-action"]) :where([data-sidebar="menu-button"]) {
         padding-right: calc(var(--spacing) * 8);
     }
-}
-
-:root {
-    /* The width every page shares, a note's included: 48rem, the text column plus room for fold toggles. */
-    --page-width: 48rem;
-    --background: oklch(1 0 0);
-    --ghost-hover: var(--muted);
-    --cloze: color-mix(in oklch, var(--primary) 70%, transparent);
-    --cloze-bg: color-mix(in oklch, var(--primary) 10%, transparent);
-    --cloze-text: var(--link);
-    --z-behind: -1;
-    --z-image: 5;
-    --z-toolbar: 10;
-    --z-rail: 20;
-    --z-sticky: 30;
-    --z-menu: 40;
-    --z-popup: 50;
-    --z-drag: 60;
-    --z-modal: 100;
-    --link: oklch(0.40 0.20 277);
-    --selection: #dce1ff;
-    --control-accent: var(--primary);
-    --switch-track: oklch(0.60 0 0);
-    --rail-related: oklch(0.60 0.14 277);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: var(--foreground);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.457 0.24 277.023);
-    --primary-foreground: oklch(0.962 0.018 272.314);
-    --secondary: oklch(0.967 0.001 286.375);
-    --secondary-foreground: oklch(0.21 0.006 285.885);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.46 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.46 0.19 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.55 0 0);
-
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.511 0.262 276.966);
-    --sidebar-primary-foreground: oklch(0.962 0.018 272.314);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: var(--ring);
-}
-
-.dark {
-    --background: #111111;
-    --ghost-hover: color-mix(in oklch, var(--muted) 50%, transparent);
-    --cloze: oklch(0.785 0.115 274.713);
-    --cloze-bg: color-mix(in oklch, var(--cloze) 14%, transparent);
-    --cloze-text: var(--cloze);
-    --link: oklch(0.73 0.08 277);
-    --selection: #34395e;
-    --control-accent: var(--link);
-    --rail-related: oklch(0.68 0.12 277);
-    --foreground: oklch(0.90 0 0);
-    --card: oklch(0.18 0 0);
-    --card-foreground: var(--foreground);
-    --popover: oklch(0.23 0 0);
-    --floating-shadow: 0 8px 24px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.4);
-    --popover-foreground: oklch(0.90 0 0);
-    --primary: oklch(0.398 0.195 277.366);
-    --primary-foreground: oklch(0.962 0.018 272.314);
-    --secondary: oklch(0.25 0.006 286.033);
-    --secondary-foreground: oklch(0.90 0 0);
-    --muted: oklch(0.25 0 0);
-    --muted-foreground: oklch(0.72 0 0);
-    --accent: oklch(0.28 0 0);
-    --accent-foreground: oklch(0.90 0 0);
-    --destructive: oklch(0.77 0.10 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.72 0 0);
-
-    --sidebar: #171717;
-    --sidebar-foreground: oklch(0.90 0 0);
-    --sidebar-primary: oklch(0.69 0.10 277.117);
-    --sidebar-primary-foreground: oklch(0.962 0.018 272.314);
-    --sidebar-accent: oklch(0.25 0 0);
-    --sidebar-accent-foreground: oklch(0.90 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: var(--ring);
 }
 
 @theme inline {

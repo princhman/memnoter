@@ -30,9 +30,10 @@ def compatibility(current, released):
     released_max = released.get('ownershipMovesVersion', released['version'])
     if type(current_max) is not int or current_max < current['version']:
         return ['Protocol ownershipMovesVersion must be an integer at or above version']
-    if (not released['oldestVersion'] <= current['oldestVersion'] <= released['version'] <= current['version']
+    if (current['oldestVersion'] != released['oldestVersion']
+            or not current['oldestVersion'] <= released['version'] <= current['version']
             or current_max < released_max):
-        problems.append('Protocol range must still include the latest released client, without lowering versions')
+        problems.append('Keep the released protocol floor and support the latest released client')
     # These values are independently read from the released tag, not a second
     # copy of the proposed fixture. Existing clients send their old wire values.
     for field in ('protocol', 'authPrefix', 'PING', 'PONG', 'closePolicy', 'closeSignedOut', 'fileAadPrefix'):
