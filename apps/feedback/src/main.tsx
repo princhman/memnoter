@@ -1,20 +1,22 @@
 import { createRoot } from "react-dom/client";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Inbox, Plus, User, Search, X } from "lucide-react";
-import { Button, Input, Failure } from "./ui";
+import { Button, Input, Failure, Waiting } from "./ui";
+import { MAIN } from "./skeleton";
 import { SignIn } from "./auth";
 import { Board } from "./board";
 import { Conversations } from "./conversations";
-import { apiPath, ask, forget, isConversations, keep, read } from "./lib/utils/pages";
-import { onReturn, type Summary } from "./lib/utils/conversations";
+import { apiPath, ask, forget, isConversations, last, LIST, read, receive, SESSION, type List } from "./lib/utils/pages";
+import { onReturn } from "./lib/utils/conversations";
 import type { load } from "./routes/page";
 import "./routes/layout.css";
 
 export type Session = Awaited<ReturnType<typeof load>>;
 
-// Both at once: the page's own data does not wait for the session.
-ask("/api/session");
-ask(apiPath(location.pathname));
+receive(JSON.parse(document.getElementById("answers")?.textContent || "{}"));
+// Whatever did not come with the page, all at once.
+ask(SESSION);
+if (!isConversations(location.pathname) || last<Session>(SESSION)?.user !== null) ask(apiPath(location.pathname));
 
 /** The page being shown. Links between the portal's own pages change it without a reload. */
 function usePage() {
@@ -69,14 +71,11 @@ function Account({ name }: { name: string }) {
 }
 
 function InboxLink() {
-  const [unread, setUnread] = useState(false);
+  const [unread, setUnread] = useState(() => !!last<List>(LIST)?.conversations.some((c) => c.unread));
   useEffect(() => {
     const check = () =>
-      read<{ conversations: Summary[] }>("/api/conversations")
-        .then(({ conversations }) => {
-          keep("/api/conversations", conversations);
-          setUnread(conversations.some((c) => c.unread));
-        })
+      read<List>(LIST)
+        .then(({ conversations }) => setUnread(conversations.some((c) => c.unread)))
         .catch(() => {});
     void check();
     return onReturn(check);
@@ -97,7 +96,7 @@ function InboxLink() {
 function App() {
   const page = usePage();
   const thread = isConversations(page);
-  const [session, setSession] = useState<Session>();
+  const [session, setSession] = useState(() => last<Session>(SESSION));
   const [error, setError] = useState("");
   const [login, setLogin] = useState(false);
   const [pending, setPending] = useState("");
@@ -106,7 +105,7 @@ function App() {
   const searchable = long && !thread;
   async function refresh() {
     try {
-      const data = await read<Session>("/api/session");
+      const data = await read<Session>(SESSION);
       setSession(data);
       setError("");
       setLogin(isConversations(location.pathname) && !data.user);
@@ -155,7 +154,7 @@ function App() {
         <header className="flex min-h-11 items-center">
           {document.documentElement.dataset.brand === "memnoter" && <Brand name="Memnoter" />}
         </header>
-        <p role="status">Loading…</p>
+        <Waiting page={page} />
       </>
     );
   if (!session.connected)
@@ -280,7 +279,7 @@ function App() {
   );
 }
 createRoot(document.getElementById("root")!).render(
-  <main className="mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 py-6 sm:px-6 sm:py-12">
+  <main className={MAIN}>
     <App />
   </main>,
 );

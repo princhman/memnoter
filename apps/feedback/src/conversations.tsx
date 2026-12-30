@@ -9,8 +9,8 @@ import {
   type Summary,
   type SharedFile,
 } from "./lib/utils/conversations";
-import { apiPath, ask, keep, last, read } from "./lib/utils/pages";
-import { Button, Failure } from "./ui";
+import { apiPath, BOARD, keep, last, LIST, read, type List } from "./lib/utils/pages";
+import { Button, Failure, Waiting } from "./ui";
 
 function FileView({ file }: { file: SharedFile }) {
   const [broken, setBroken] = useState(false);
@@ -197,25 +197,25 @@ function Reply({ path, sent, expired, maxVideoMb }: Props & { path: string; sent
   );
 }
 
-const LIST = "/api/conversations";
 export function Conversations({ page, ...props }: Props & { page: string }) {
   const path = apiPath(page);
   const detail = path !== LIST;
-  const [list, setList] = useState(() => (detail ? undefined : last<Summary[]>(LIST)));
+  const [list, setList] = useState(() => (detail ? undefined : last<List>(LIST)?.conversations));
   const [thread, setThread] = useState(() => (detail ? last<Conversation>(path) : undefined));
   const [error, setError] = useState("");
   const newest = useRef<HTMLDivElement>(null);
-  async function load(show = false) {
+  async function load(show = false, first = false) {
     setError("");
     try {
-      if (!detail) {
-        const { conversations } = await read<{ conversations: Summary[] }>(path);
-        keep(path, conversations);
-        return setList(conversations);
-      }
+      if (!detail) return setList((await read<List>(path)).conversations);
       const data = await read<Conversation>(path);
-      keep(path, data);
-      keep(LIST, last<Summary[]>(LIST)?.map((c) => (c.id === data.id ? { ...c, unread: false } : c)));
+      const kept = last<List>(LIST);
+      if (kept)
+        keep(LIST, {
+          conversations: kept.conversations.map((c) => (c.id === data.id ? { ...c, status: data.status, unread: false } : c)),
+          threads: kept.threads.map((t) => (t.id === data.id ? data : t)),
+        });
+      else if (first) void read(LIST).catch(() => {});
       setThread(data);
       const latest = data.entries.at(-1);
       if (data.unread && latest) void api(path + "/read", "POST", { at: latest.at }).catch(() => {});
@@ -226,7 +226,9 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
     }
   }
   useEffect(() => {
-    void load(true);
+    void load(true, true);
+    // The board is one click away.
+    if (!last(BOARD)) void read(BOARD).catch(() => {});
     return onReturn(() => void load());
   }, []);
   return (
@@ -239,7 +241,7 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
           </Button>
         </>
       ) : (
-        !thread && !list && <p role="status">Loading…</p>
+        !thread && !list && <Waiting page={page} />
       )}
       {list &&
         (!list.length ? (
@@ -249,7 +251,6 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
             <a
               key={c.id}
               href={"/conversations/" + c.id}
-              onPointerEnter={() => ask(LIST + "/" + c.id)}
               className="-mx-2 flex items-center gap-2 rounded-md p-2 text-sm hover:bg-muted"
             >
               {c.unread && <span aria-label="New answer" className="size-2 shrink-0 rounded-full bg-vote" />}

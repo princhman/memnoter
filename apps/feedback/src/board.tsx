@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, ChevronUp, MessageSquare } from "lucide-react";
-import { Button, Failure, Input, Modal } from "./ui";
+import { Button, Failure, Input, Modal, Waiting } from "./ui";
 import { groupItems } from "./lib/utils/groupItems";
 import type { Item } from "./lib/utils/types";
 import { api, ApiError } from "./lib/utils/api";
-import { keep, last, read } from "./lib/utils/pages";
+import { BOARD, keep, last, read } from "./lib/utils/pages";
 import type { Session } from "./main";
 
 type Props = {
@@ -23,7 +23,10 @@ export function Board({ session, pending, query, searchable, action, clear, expi
   const viewer = session.user?.email;
   const latest = useRef(viewer);
   latest.current = viewer;
-  const [loaded, setLoaded] = useState(() => last<{ viewer?: string; items: Item[] }>("/api/board"));
+  const [loaded, setLoaded] = useState<{ viewer?: string; items: Item[] } | undefined>(() => {
+    const kept = last<{ items: Item[] }>(BOARD);
+    return kept && { viewer, items: kept.items };
+  });
   const items = loaded && loaded.viewer === viewer ? loaded.items : undefined;
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -38,7 +41,7 @@ export function Board({ session, pending, query, searchable, action, clear, expi
   async function load() {
     setError("");
     try {
-      const data = await read<{ items: Item[] }>("/api/board");
+      const data = await read<{ items: Item[] }>(BOARD);
       if (latest.current !== viewer) return;
       setLoaded({ viewer, items: data.items });
     } catch (e) {
@@ -50,7 +53,7 @@ export function Board({ session, pending, query, searchable, action, clear, expi
   }, [viewer]);
   useEffect(() => {
     if (!loaded) return;
-    keep("/api/board", loaded);
+    keep(BOARD, { items: loaded.items });
     searchable(loaded.items.length > 10);
   }, [loaded]);
   useEffect(() => {
@@ -123,7 +126,7 @@ export function Board({ session, pending, query, searchable, action, clear, expi
         error ? (
           <Button onClick={load}>Try again</Button>
         ) : (
-          <p role="status">Loading requests…</p>
+          <Waiting page="/" />
         )
       ) : !groups.length ? (
         <p className="py-12 text-center text-sm text-muted-foreground">

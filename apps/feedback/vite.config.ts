@@ -21,6 +21,7 @@ export default defineConfig({
         return (await ctx.server!.ssrLoadModule("/src/server.ts")).page(
           html,
           process.env.BRAND_NAME ?? "Memnoter",
+          new URL(ctx.originalUrl ?? "/", "http://localhost").pathname,
         );
       },
       configureServer(server) {
