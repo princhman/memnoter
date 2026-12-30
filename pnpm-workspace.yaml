@@ -1,2 +1,3 @@
 packages:
   - apps/*
+  - "!apps/feedback" # Separate Bun lockfile for Cloudflare Workers Builds.
