@@ -116,8 +116,11 @@ function Reply({ path, sent, expired, maxVideoMb }: Props & { path: string; sent
       setText("");
       sent();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) expired();
-      else setError((e as Error).message);
+      if (e instanceof ApiError && e.status === 401) return expired();
+      setError((e as Error).message);
+      // A file the server no longer has, say after a day, goes up afresh next time.
+      if (e instanceof ApiError && e.status === 400)
+        setPicked(picked.map((item) => ({ ...item, id: crypto.randomUUID(), uploaded: false })));
     } finally {
       setProgress("");
     }

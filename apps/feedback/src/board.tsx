@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight, ChevronUp, MessageSquare } from "lucide-react";
 import { Button, Failure, Input, Modal } from "./ui";
 import { groupItems } from "./lib/utils/groupItems";
@@ -18,7 +18,12 @@ type Props = {
 };
 
 export function Board({ session, pending, query, searchable, action, clear, expired, refresh }: Props) {
-  const [items, setItems] = useState<Item[]>();
+  // Which visitor the list was loaded for: votes differ, so it is loaded again after signing in or out.
+  const viewer = session.user?.email;
+  const latest = useRef(viewer);
+  latest.current = viewer;
+  const [loaded, setLoaded] = useState<{ viewer?: string; items: Item[] }>();
+  const items = loaded && loaded.viewer === viewer ? loaded.items : undefined;
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState<Item | "request" | "sent">();
@@ -33,7 +38,8 @@ export function Board({ session, pending, query, searchable, action, clear, expi
     setError("");
     try {
       const data = await api<{ items: Item[] }>("/api/board");
-      setItems(data.items);
+      if (latest.current !== viewer) return;
+      setLoaded({ viewer, items: data.items });
       searchable(data.items.length > 10);
     } catch (e) {
       setError((e as Error).message);
@@ -41,7 +47,7 @@ export function Board({ session, pending, query, searchable, action, clear, expi
   }
   useEffect(() => {
     void load();
-  }, []);
+  }, [viewer]);
   useEffect(() => {
     if (!session.user || !pending || !items) return;
     clear();
@@ -64,12 +70,17 @@ export function Board({ session, pending, query, searchable, action, clear, expi
         body || !item.vote ? "PUT" : "DELETE",
         body ?? (item.vote ? undefined : {}),
       );
-      setItems((list) => list?.map((i) => (i.id === item.id ? { ...i, ...update } : i)));
+      setLoaded(
+        (list) => list && { ...list, items: list.items.map((i) => (i.id === item.id ? { ...i, ...update } : i)) },
+      );
       setDialog(undefined);
       if (body && session.askName) refresh();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) expired();
-      else if (e instanceof ApiError && e.status === 404) {
+      if (e instanceof ApiError && e.status === 401) {
+        // A vote from the list is cast after signing in again. A form stays open with its text.
+        if (!body) action(item.id);
+        expired();
+      } else if (e instanceof ApiError && e.status === 404) {
         setDialog(undefined);
         void load();
       } else setError((e as Error).message);
@@ -231,10 +242,12 @@ export function Board({ session, pending, query, searchable, action, clear, expi
               {session.repliesByEmail && (!current || current.type === "issue") && (
                 <p className="text-xs text-muted-foreground">We may reply by email.</p>
               )}
-              <label className="flex items-center gap-2">
-                <input type="checkbox" name="urgent" defaultChecked={current?.vote?.urgent} />
-                Urgent
-              </label>
+              {session.authMode === "bridge" && (
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" name="urgent" defaultChecked={current?.vote?.urgent} />
+                  Urgent
+                </label>
+              )}
               <Failure message={error} />
               <Button type="submit" className="h-10" disabled={!!busy}>
                 {current ? "Save" : "Send"}

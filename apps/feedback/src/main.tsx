@@ -191,7 +191,6 @@ function App() {
         )
       ) : (
         <Board
-          key={session.user?.email}
           session={session}
           query={search ?? ""}
           searchable={setSearchable}
