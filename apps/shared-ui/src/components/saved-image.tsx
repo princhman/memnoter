@@ -246,7 +246,7 @@ export function SavedImageView(props: NodeViewProps) {
       answer: members.length > 1 ? `Card ${index + 1} (${members.length} masks)` : `Card ${index + 1}`,
       schedule: schedules.byId.get(occlusionCardId(imageId, owner.id)),
     }));
-    element.replaceChildren(cardInfo(entries, hasDueCard(entries, schedules.now), schedules.now,
+    element.replaceChildren(cardInfo(entries, hasDueCard(entries, schedules.now), () => schedules.now,
       canEditMasks ? { label: "Edit masks", run: () => setOcclusionOpen(true) } : null, schedules.edit));
   }, [schedules, node.attrs.imageId, node.attrs.fileId, node.attrs.masks, isInline, canEditMasks, flashcards]);
 

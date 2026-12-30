@@ -1,5 +1,5 @@
 import { Hand, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, MousePointer2, SkipForward, Volume2, VolumeX } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type PointerEvent as ReactPointerEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { ToolButton } from "@/components/ui/tool-button";
 import { surfaceClass } from "@/components/ui/surface";
@@ -21,6 +21,11 @@ export function TourPanel({ step, paused, speed, voiceSpeed, muted, container, o
   onSkip: () => void;
 }) {
   const list = useRef<HTMLElement>(null);
+  // Before paint, so the app makes room for the panel as it appears.
+  useLayoutEffect(() => {
+    document.body.toggleAttribute("data-tour", true);
+    return () => { document.body.removeAttribute("data-tour"); };
+  }, []);
   const current = steps[step];
   const here = sections.find(section => section.steps.includes(current))?.id;
   // Sections open and close without moving the tour. Reaching a section opens

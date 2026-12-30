@@ -9,10 +9,12 @@
 
 /* During the tour the panel and subtitles float over the app, which stays usable. */
 .tour-overlay[data-phase="tour"] { pointer-events: none; }
-body:has(.tour-panel) [aria-label="Add module"] { opacity: 1; }
+/* TourPanel sets data-tour on body. `body:has(.tour-panel)` here restyled the
+   whole page on every DOM change, tour or not, and slowed opening a note. */
+body[data-tour] [aria-label="Add module"] { opacity: 1; }
 /* The PDF quote bars sit at the bottom of the viewer: keep them clear of the
    tour panel in the bottom-right corner. */
-body:has(.tour-panel) :is([data-pdf-quote-controls], :has(> .pdf-hint)) { padding-right: 212px; }
+body[data-tour] :is([data-pdf-quote-controls], :has(> .pdf-hint)) { padding-right: 212px; }
 
 .tour-welcome {
   position: absolute;

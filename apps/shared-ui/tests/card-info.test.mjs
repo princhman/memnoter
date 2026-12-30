@@ -22,13 +22,58 @@ test("card popup omits empty headings and new badges while retaining answers and
       await page.evaluate(async ({ answer, state }) => {
         const { cardInfo } = await import("/src/lib/flashcards.ts");
         const schedule = state === null ? undefined : { id: "card", state, dueAt: 10, createdAt: 0, lastReviewAt: null };
-        document.body.replaceChildren(cardInfo([{ answer, schedule }], true, 20, null));
+        document.body.replaceChildren(cardInfo([{ answer, schedule }], true, () => 20, null));
       }, { answer, state });
       const details = page.getByRole("group", { name: "Card details" });
       await details.focus();
       assert.ok((await details.getByRole("tooltip").textContent()).startsWith(expected));
       assert.equal(await details.getByText("New", { exact: true }).count(), 0);
     }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
+test("fetching unchanged schedules keeps the card dots, whose popups still tell the current time", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const server = await createServer({ root, configFile: `${root}/vite.config.ts`, server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage();
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/editor.html`);
+    const HOUR = 3_600_000;
+    // The dot survives when its card and due state do; replacing every dot
+    // restyles the whole note on each fetch.
+    const fetchAt = (now, patch = {}) => page.evaluate(async ({ now, patch }) => {
+      const { cardSnapshot } = await import("/src/lib/cards.ts");
+      const [{ id }] = cardSnapshot(window.editor.state.doc);
+      const before = document.querySelector(".card-info");
+      window.editor.commands.setCardSchedules([{ id, state: 2, dueAt: 10 * 3_600_000, createdAt: 0, lastReviewAt: 0, ...patch }], now);
+      return document.querySelector(".card-info") === before;
+    }, { now, patch });
+    await page.evaluate(() => window.editor.commands.setContent("<p>Capital of France :: Paris</p>"));
+    await fetchAt(HOUR);
+    const dot = page.locator(".card-info");
+    const due = dot.locator(".card-info-due");
+    await dot.hover();
+    assert.equal(await due.textContent(), "Due in 9h");
+    await page.mouse.move(900, 600);
+
+    assert.equal(await fetchAt(4 * HOUR), true, "an unchanged card keeps its dot");
+    await dot.hover();
+    assert.equal(await due.textContent(), "Due in 6h");
+    assert.equal(await dot.locator(".card-info-reviewed").textContent(), "Last reviewed 4h ago");
+    await page.mouse.move(900, 600);
+
+    assert.equal(await fetchAt(4 * HOUR, { flag: 1 }), false, "an edited card redraws its dot");
+    assert.equal(await dot.getAttribute("data-due"), null);
+    assert.equal(await fetchAt(11 * HOUR, { flag: 1 }), false, "a card falling due redraws its dot");
+    assert.equal(await dot.getAttribute("data-due"), "");
+    await dot.hover();
+    assert.equal(await due.textContent(), "Due now");
   } finally {
     await browser?.close();
     await server.close();
