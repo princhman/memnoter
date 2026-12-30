@@ -513,6 +513,44 @@ describe("conversations in the app", () => {
       assert.equal((await second.get("/api/messages", { "X-Memnoter-Account": bad })).status, 401, bad);
     }
   });
+
+  test("a comment by someone else that reads like a thread is nobody's conversation", async () => {
+    await install().write({ message: "A real one", email: "mia@example.com" });
+    const root = portal.mock.comments.find((comment) => !comment.parentId && comment.body.includes("mia@example.com"))!;
+    portal.mock.addComment({ issueId: root.issueId, body: root.body });
+    const { data } = await install().get("/api/messages", { "X-Memnoter-Account": assertion("mia@example.com") });
+    assert.deepEqual(data.messages.map((message: any) => message.title), ["A real one"]);
+  });
+});
+
+test("a page comes with its own data, for its reader only and safe to embed", async () => {
+  const portal = await startPortal();
+  try {
+    await portal.connect();
+    const message = "Broken </script><script>alert(1)</script> $& twice";
+    const visitor = portal.visitor();
+    await visitor.call("/api/feedback", "POST", portal.feedback({ email: "kim@example.com", message }), { Origin: "null" });
+    const answers = async (who: typeof visitor, path: string) => {
+      const html = await (await who.request(path)).text();
+      assert.ok(!html.includes("<script>alert"));
+      return JSON.parse(/id="answers">(.*?)<\/script>/s.exec(html)![1]);
+    };
+    const stranger = await answers(portal.visitor(), "/conversations");
+    assert.deepEqual([Object.keys(stranger), stranger["/api/session"].user], [["/api/session"], null]);
+
+    await visitor.signIn("kim@example.com");
+    const { conversations, threads } = (await answers(visitor, "/conversations"))["/api/conversations"];
+    assert.equal(threads[0].entries[0].text, message);
+    const path = `/conversations/${conversations[0].id}`;
+    assert.deepEqual((await answers(visitor, path))[`/api${path}`], threads[0]);
+    assert.deepEqual((await answers(visitor, "/"))["/api/board"], { items: [] });
+
+    // Linear being away leaves the page to ask for itself.
+    portal.mock.fail("ConversationRoots");
+    assert.deepEqual(Object.keys(await answers(visitor, "/conversations")), ["/api/session"]);
+  } finally {
+    await portal.stop();
+  }
 });
 
 test("without a verification key an account assertion is ignored", async () => {

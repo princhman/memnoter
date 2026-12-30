@@ -13,8 +13,8 @@ import { workerWorkspace } from "$lib/server/replies/worker";
 import type { Config } from "$lib/server/config";
 import { verifiedEmail } from "./account";
 import { drain } from "./upload";
-import { memoryDevices, storedDevices, type DeviceStore, type Linked } from "./store";
-import { accountThreads, readConversations } from "./view";
+import { memoryDevices, storedDevices, type DeviceStore } from "./store";
+import { accountThreads, readConversations, type Found } from "./view";
 
 const KEY = /^Bearer ([A-Za-z0-9_-]{43})$/;
 const local = memoryDevices();
@@ -68,7 +68,7 @@ async function reader(event: RequestEvent) {
   const linear = await getLinear();
   if (!linear) throw notConnected();
   const { conversations, read } = await store.list(device);
-  const linked = new Map<string, Linked>(conversations.map((entry) => [entry.id, entry]));
+  const linked = new Map<string, Found>(conversations.map((entry) => [entry.id, entry]));
   if (email) for (const entry of await accountThreads(linear, config, email)) linked.set(entry.id, entry);
   return { config, linear, store, device, read, linked };
 }

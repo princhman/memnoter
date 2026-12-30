@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { skeleton } from "./skeleton";
 export { Button };
 export { Input } from "@/components/ui/input";
 
@@ -39,6 +40,10 @@ export function Modal({ title, close, children }: { title: string; close: () => 
     </dialog>
   );
 }
+
+export const Waiting = ({ page }: { page: string }) => (
+  <div dangerouslySetInnerHTML={{ __html: skeleton(page) }} />
+);
 
 export function Failure({ message }: { message: string }) {
   return message ? (

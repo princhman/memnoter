@@ -52,18 +52,15 @@ const publicFields = ({ id, type, title, status, votes }: BoardItem, vote: Vote 
   vote,
 });
 
+async function votesOf(linear: Linear, config: Config, session: Session | null) {
+  const customerId = session && (await findCustomer(linear, config, session));
+  const own = customerId ? await ownRequests(linear, config, customerId) : [];
+  return new Map<string, Vote>(own.map(({ itemId, reason, urgent }) => [itemId, { reason, urgent }]));
+}
+
 export async function viewBoard(config: Config, session: Session | null): Promise<ViewerItem[]> {
   const linear = await connected();
-  const items = await publicItems(linear, config);
-  const votes = new Map<string, Vote>();
-  if (session) {
-    const customerId = await findCustomer(linear, config, session);
-    if (customerId) {
-      for (const own of await ownRequests(linear, config, customerId)) {
-        votes.set(own.itemId, { reason: own.reason, urgent: own.urgent });
-      }
-    }
-  }
+  const [items, votes] = await Promise.all([publicItems(linear, config), votesOf(linear, config, session)]);
   return items.map((item) => publicFields(item, votes.get(item.id) ?? null));
 }
 
