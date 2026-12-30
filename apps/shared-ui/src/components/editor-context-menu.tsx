@@ -128,7 +128,7 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close, convert,
     else editor.view.dom.ownerDocument.execCommand(command);
   };
   return (
-    <EditorContextSurface x={x} y={y} query={query} setQuery={setQuery} input={input} hasSelection={!editor.state.selection.empty} clipboard={clipboard} before={misspelling && <SpellingSection editor={editor} misspelling={misspelling} dismiss={dismiss} />}
+    <EditorContextSurface linkedList x={x} y={y} query={query} setQuery={setQuery} input={input} hasSelection={!editor.state.selection.empty} clipboard={clipboard} before={misspelling && <SpellingSection editor={editor} misspelling={misspelling} dismiss={dismiss} />}
       onKeyDown={event => {
         if (event.key === "Escape") {
           event.preventDefault();
