@@ -192,16 +192,14 @@ Other agents often have uncommitted work in the same checkout.
   there stops the installed app from starting. Use `pnpm dev:copy`.
 - Older builds delete Yjs nodes, marks and attributes they don't know, and the
   deletion syncs. If you add one, say so in your report.
-- Cloudflare manages deployments through its Git integration. Use `production`
-  for `apps/sync` and `apps/feedback`, and `main` for `apps/marketing`.
-  Advance `production` only through `scripts/tag-release.sh`. Never deploy
-  by hand or add a deploy workflow.
-- `apps/sync` can go live before the app builds finish. It must
-  keep working with the latest released app: only add endpoints and optional
-  fields. A protocol change raises `version` in
-  `apps/sync/test/fixtures/protocol.json` but leaves `oldestVersion`, so the
-  server still accepts the released app; raise `oldestVersion` only after a
-  release with the new version has shipped.
+- Use Cloudflare Git integration on `main` for `apps/sync`, `apps/feedback`
+  and `apps/marketing`. Never deploy them by hand or add a deploy workflow;
+  `pnpm lint` rejects both.
+- Sync and feedback can go live before any app update reaches users.
+  Keep supported clients working. Add endpoints or optional fields and
+  negotiate new capabilities. Preserve `oldestVersion` in
+  `apps/sync/test/fixtures/protocol.json`. Retiring a protocol requires an
+  explicit decision and updated compatibility checks.
 
 ## Tests
 

@@ -30,7 +30,7 @@ in Cloudflare Workers Builds under Settings > Build. Use these settings:
 
 | Setting | Value |
 | --- | --- |
-| Production branch | `production` |
+| Production branch | `main` |
 | Root directory | `apps/feedback` |
 | Build watch paths, include | `apps/feedback/*` |
 | Build command | `bun install --frozen-lockfile && bun run build:cloudflare` |
@@ -40,11 +40,8 @@ in Cloudflare Workers Builds under Settings > Build. Use these settings:
 
 The [watch path](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/)
 is relative to the repository root. Confirm the first build uses the expected
-release commit and the existing custom domain. The release script pushes
-the annotated tag and advances `production` together. Cloudflare starts the
-build on that push, independently of the desktop and iOS builds.
-Connect the repository once in the dashboard. Merging this directory alone
-does not enable deployment.
+main commit and the existing custom domain. Connecting the repository is a
+one-time dashboard change, separate from merging this directory.
 
 Keep the existing Worker secrets, email routing, OAuth callback at
 `/callback` and Linear comment webhook at `/api/linear/webhook`. The Worker

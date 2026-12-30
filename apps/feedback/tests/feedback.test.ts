@@ -24,6 +24,16 @@ describe("app feedback", () => {
   const issuesFor = (title: string) => portal.mock.issues.filter((issue) => issue.title === title);
   const needsFor = (issueId: string) => portal.mock.needs.filter((need) => need.issueId === issueId);
 
+  test("accepts minimal desktop and mobile reports without a device key or optional fields", async () => {
+    for (const platform of ["macOS", "Windows", "Linux", "iOS", "iPadOS"]) {
+      const id = randomUUID();
+      const response = await send({ id, message: "Minimal report", app: { version: "0.2.4", platform } });
+      assert.equal(response.status, 201, platform);
+      assert.equal(response.data.ok, true);
+      assert.ok(portal.mock.issues.at(-1)?.description?.includes("on " + platform));
+    }
+  });
+
   test("answers the preflight and allows any origin, without credentials", async () => {
     const preflight = await portal.visitor().request("/api/feedback", {
       method: "OPTIONS",

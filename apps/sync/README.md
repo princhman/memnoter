@@ -9,14 +9,6 @@ pnpm test     # Worker, Durable Objects and R2, run locally
 pnpm dev      # local server on :8787 (needs .dev.vars, see wrangler.jsonc)
 ```
 
-## Releases
-
-In Cloudflare Workers Builds, keep the existing `memnoter-sync` project,
-build commands and secrets. Set its production branch to `production` and
-disable non-production builds. The release script advances this branch in
-the same push as the app version tag. A successful push starts independent
-builds. Confirm the Worker deployment separately from the app release.
-
 ## App Review sign-in
 
 Set both optional Worker secrets from `apps/sync` to enable sign-in with a

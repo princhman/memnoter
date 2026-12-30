@@ -37,9 +37,7 @@ After a requested merge, clean up merged work. For a requested release, follow t
 
 1. Draft release notes from the issues shipped since the last tag, show them
    to the user, and ask before tagging. Tag with
-   `scripts/tag-release.sh v<x.y.z> <notes.md>`: the script pushes the tag and
-   advances `production` atomically from the current remote main commit.
-   Check the sync and feedback Workers in Cloudflare. The tag message becomes the
+   `scripts/tag-release.sh v<x.y.z> <notes.md>`: the tag message becomes the
    GitHub release notes, and `release.yml` refuses a tag without them. The
    tag runs desktop installers and TestFlight. `release-ios` then gives the
    build to the `testers` TestFlight group (with beta review if it is external)

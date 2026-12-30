@@ -62,6 +62,16 @@ class RepositoryPolicy(unittest.TestCase):
         self.write(current)
         self.assertIn('latest released client', self.check(ok=False))
 
+    def test_new_release_cannot_silently_drop_an_older_client(self):
+        released = copy.deepcopy(self.released)
+        released['version'] += 1
+        self.write(released)
+        self.git('commit', '-am', 'Add a protocol version')
+        self.git('tag', 'v1.1.0')
+        released['oldestVersion'] = released['version']
+        self.write(released)
+        self.assertIn('protocol floor', self.check(ok=False))
+
     def test_removed_endpoint_frame_and_reduced_limit_fail(self):
         changes = [('paths', lambda value: value.pop('sync')),
                    ('clientFrames', lambda value: value.remove('hello'))]
