@@ -193,6 +193,12 @@ export function acceptsPanelShortcut(event: KeyboardEvent, scopes: readonly (Ele
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';
 const FIELDS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .ProseMirror, [role="textbox"], [role="searchbox"]';
 
+// A window the user writes in (`data-holds-shortcuts`) keeps app shortcuts to
+// itself, including from listeners that run before it and from the native menu.
+export function shortcutsHeld() {
+  return !!document.querySelector("[data-holds-shortcuts]");
+}
+
 // WebKit may clear isComposing before the keydown that confirms an IME candidate.
 export function isComposingKey(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229;

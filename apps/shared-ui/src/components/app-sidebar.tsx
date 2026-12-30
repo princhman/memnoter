@@ -30,7 +30,7 @@ import { reorderSidebarSection } from "@/lib/section-reorder";
 import { SidebarSectionRow } from "./sidebar-section-row";
 import { addFilesLabel, pickPdfs } from "./add-pdf";
 import { openDesktopWindow } from "@/lib/desktop-windows";
-import { isSecondaryWindow, isTauri } from "@/lib/backend";
+import { isOnboardingSandbox, isSecondaryWindow, isTauri } from "@/lib/backend";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -53,6 +53,9 @@ import UpdateStatus from "./update-status";
 import { SyncNowButton } from "./sync-now-button";
 import { BetaBadge } from "./beta-notice";
 import { SidebarHelp, ShortcutsDialog, useReleaseNotice } from "./sidebar-help";
+import { FeedbackDialog } from "./feedback-dialog";
+import { MessagesDialog } from "./feedback-messages";
+import { feedbackMessages, watchForAnswers } from "@/lib/feedback-messages";
 import { useAppVersion } from "@/lib/app-version";
 import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -285,6 +288,10 @@ const AppSidebar = () => {
   const version = useAppVersion();
   const { hasUpdate, acknowledge } = useReleaseNotice(version);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [messagesOpen, setMessagesOpen] = useState(false);
+  const hasAnswer = useSelector(feedbackMessages, state => state.unread);
+  useEffect(() => isTauri() && !isOnboardingSandbox() ? watchForAnswers() : undefined, []);
   const helpTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
@@ -331,7 +338,9 @@ const AppSidebar = () => {
 
       <SidebarFooter className="flex-row items-center">
         {isTauri() && <SidebarHelp triggerRef={helpTrigger} version={version} hasUpdate={hasUpdate}
-          onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)} />}
+          hasAnswer={hasAnswer}
+          onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)}
+          onContact={() => setContactOpen(true)} onMessages={() => setMessagesOpen(true)} />}
         <div className="ml-auto">
           <UpdateStatus>
             <BetaBadge />
@@ -345,6 +354,8 @@ const AppSidebar = () => {
       </SidebarFooter>
     </Sidebar>
     {isTauri() && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} helpTrigger={helpTrigger} />}
+    {isTauri() && <FeedbackDialog open={contactOpen} onClose={() => setContactOpen(false)} version={version} helpTrigger={helpTrigger} />}
+    {isTauri() && <MessagesDialog open={messagesOpen} onClose={() => setMessagesOpen(false)} helpTrigger={helpTrigger} />}
     </>
   );
 };

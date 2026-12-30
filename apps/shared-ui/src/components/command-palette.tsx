@@ -1,6 +1,6 @@
 import { Kbd } from "@/components/ui/kbd";
 import { menuItemClass } from "@/components/ui/surface";
-import { action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { action, formatKeys, matchesShortcut, shortcutsHeld } from "@/lib/shortcuts";
 import { useModules } from "@/lib/modules";
 import {
   Fragment,
@@ -312,7 +312,7 @@ export function CommandPalette({ cardScope }: { cardScope?: string }) {
   // Captured on window, so the editor's own key handling never sees it.
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!matchesShortcut(event, action("palette.open").keys)) return;
+      if (!matchesShortcut(event, action("palette.open").keys) || shortcutsHeld()) return;
       if (event.target instanceof Element && event.target.closest(".presentation-editor")) return;
       event.preventDefault();
       event.stopPropagation();

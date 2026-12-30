@@ -70,7 +70,7 @@ export const settingsCopy = {
   backupNow: setting("backup-now", "Back up now"),
   importCards: setting("import-cards", "Import cards", undefined, "Anki APKG COLPKG RemNote Quizlet CSV TSV"),
   exportCards: setting("export-cards", "Export cards", undefined, "Anki APKG CSV"),
-  about: setting("about", "About", "Memnoter version and build", "Beta Send feedback Report GitHub issue Support Privacy Policy"),
+  about: setting("about", "About", "Memnoter version and build", "Beta Contact us feedback Report GitHub issue Support Privacy Policy"),
 };
 
 export const studyCopy = {

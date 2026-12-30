@@ -153,6 +153,27 @@ pub(crate) async fn save_document_as(
     .map_err(|e| CoreError::Storage(e.to_string()))?
 }
 
+/// Saves a file the app holds, such as one from a feedback answer, where the user chooses.
+#[tauri::command]
+pub(crate) async fn save_download(name: String, bytes: Vec<u8>) -> Result<(), CoreError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // The name can come from a server, so only its last part is offered.
+        let name = std::path::Path::new(&name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("download");
+        let dialog = rfd::FileDialog::new()
+            .set_title("Download file")
+            .set_file_name(name);
+        let Some(destination) = dialog.save_file() else {
+            return Ok(());
+        };
+        std::fs::write(destination, bytes).map_err(|e| CoreError::Storage(e.to_string()))
+    })
+    .await
+    .map_err(|e| CoreError::Storage(e.to_string()))?
+}
+
 #[tauri::command]
 pub(crate) fn print_document(window: tauri::WebviewWindow) -> Result<(), String> {
     window.print().map_err(|error| error.to_string())

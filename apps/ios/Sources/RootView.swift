@@ -327,7 +327,7 @@ struct RootView: View {
             adaptExistingImages: {
                 guard let session, session.ready else { throw URLError(.cannotConnectToHost) }
                 _ = try await session.callEditor(.adaptExistingImages)
-            }, flushEditor: { try await librarySession?.flushForBackup(); try await session?.flushForBackup() }, restored: { discardLibraryPreview(); session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }) } }
+            }, flushEditor: { try await librarySession?.flushForBackup(); try await session?.flushForBackup() }, restored: { discardLibraryPreview(); session?.dispose(); session = WebSession(client: client, directory: store.directory, preferences: store.preferences); selected = "home"; await store.refresh(); await store.sync?.start() }, feedback: store.feedback) } }
         .fileImporter(isPresented: $showingPdfImporter, allowedContentTypes: DocumentImport.contentTypes, allowsMultipleSelection: true) { importPdfs($0) }
         .onOpenURL { url in if url.isFileURL { sharedFiles.append(url) } }
         .sheet(isPresented: Binding(get: { store.client != nil && !sharedFiles.isEmpty },

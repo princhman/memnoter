@@ -313,6 +313,7 @@ pub fn run() {
             pdf_picker::pick_pdfs,
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,
+            pdf_picker::save_download,
             pdf_picker::print_document,
             latex::latex_fetch_archive,
             latex::latex_abort_archive,

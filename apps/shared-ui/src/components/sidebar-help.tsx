@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Bug, CircleQuestionMark, Compass, Download, Keyboard, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
-import { feedbackEmail } from "@/components/beta-notice";
+import { CircleQuestionMark, Compass, Download, Inbox, Keyboard, Lightbulb, Mail, MessageCircleQuestionMark, Sparkles } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { ShortcutList } from "@/components/shortcut-list";
 import { Kbd } from "@/components/ui/kbd";
@@ -10,19 +9,11 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { capabilities, openExternalLink } from "@/lib/backend";
-import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { acceptsAppShortcut } from "@/lib/shortcuts";
 import { canTakeOnboardingTour, onboardingTourLabel, takeOnboardingTour } from "@/lib/onboarding";
 
 const changelog = "https://memnoter.com/changelog";
-const system = IS_MAC ? "macOS" : IS_WINDOWS ? "Windows" : IS_LINUX ? "Linux" : "Unknown";
-
-function bugReport(version: string | undefined) {
-  const subject = "Bug report";
-  const body = `What happened:\n\n\nWhat I expected:\n\n\nSteps to reproduce:\n1. \n\n---\nMemnoter ${version ?? "unknown version"} on ${system}`;
-  return `mailto:${feedbackEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-}
-
+const contactHint = "Whether it's a bug, a feature request or a question, we would love to know.";
 const firstVersionKey = "memnoter:first-launched-version";
 
 export function useReleaseNotice(version: string | undefined) {
@@ -58,21 +49,25 @@ export function useReleaseNotice(version: string | undefined) {
   return { hasUpdate: !!version && unseenVersion === version && !menuOpened, acknowledge: () => setMenuOpened(true) };
 }
 
-export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShowShortcuts }: {
+export function SidebarHelp({ triggerRef, version, hasUpdate, hasAnswer, onMenuOpen, onShowShortcuts, onContact, onMessages }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   version: string | undefined;
   hasUpdate: boolean;
+  /** One has an answer that was not opened. */
+  hasAnswer: boolean;
   onMenuOpen: () => void;
   onShowShortcuts: () => void;
+  onContact: () => void;
+  onMessages: () => void;
 }) {
   return (
     <DropdownMenu onOpenChange={open => { if (open) onMenuOpen(); }}>
       <IconTooltip label="Help" side="top">
         <DropdownMenuTrigger render={<Button ref={triggerRef} variant="ghost" size="icon-sm"
           className="relative text-muted-foreground" aria-label="Help"
-          aria-description={hasUpdate ? "New release available in What's new" : undefined} />}>
+          aria-description={hasAnswer ? "New answer in Conversations" : hasUpdate ? "New release available in What's new" : undefined} />}>
           <CircleQuestionMark aria-hidden="true" />
-          {hasUpdate && <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-sidebar-primary" />}
+          {(hasUpdate || hasAnswer) && <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-sidebar-primary" />}
         </DropdownMenuTrigger>
       </IconTooltip>
       <DropdownMenuContent side="top">
@@ -89,11 +84,18 @@ export function SidebarHelp({ triggerRef, version, hasUpdate, onMenuOpen, onShow
           <Sparkles /> What's new
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => openExternalLink(bugReport(version))}>
-          <Bug /> Report a bug
+        {/* Beside the menu, so it covers none of the other items. */}
+        <IconTooltip label={contactHint} side="right">
+          <DropdownMenuItem onClick={onContact} aria-description={contactHint}>
+            <Mail /> Contact us
+          </DropdownMenuItem>
+        </IconTooltip>
+        <DropdownMenuItem onClick={onMessages} aria-description={hasAnswer ? "New answer" : undefined}>
+          <Inbox /> Conversations
+          {hasAnswer && <span aria-hidden="true" className="ml-auto size-1.5 rounded-full bg-primary" />}
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => openExternalLink(`mailto:${feedbackEmail}`)}>
-          <Mail /> Send feedback
+        <DropdownMenuItem onClick={() => openExternalLink("https://feedback.memnoter.com")}>
+          <Lightbulb /> Feature requests
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openExternalLink("https://memnoter.com/#download")}>
