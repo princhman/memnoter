@@ -279,7 +279,7 @@ export function MessagesDialog({ open, onClose, helpTrigger }: {
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
       {/* One height, so loading and opening a conversation move nothing. */}
-      <DialogContent data-holds-shortcuts className="flex h-96 flex-col sm:max-w-md" initialFocus={body}
+      <DialogContent data-holds-shortcuts className="flex h-[30rem] max-h-[calc(100dvh-2rem)] flex-col sm:max-w-xl" initialFocus={body}
         finalFocus={() => helpTrigger.current?.getClientRects().length ? helpTrigger.current : true}
         onKeyDown={event => {
           if (event.key === "Escape" || event.key === "Tab") return;

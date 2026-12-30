@@ -24,7 +24,7 @@ import { Button } from "../ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "../ui/context-menu";
 import { ToolButton } from "../ui/tool-button";
 import {
-  CardActionMenuItems, CardActionsMenu, CardFlagPicker, CardForgetDialog, CardSetDueDialog, CardTagEditor,
+  CardActionMenuItems, CardActionsMenu, CardFlagPicker, RemoveFlashcardDialog, CardForgetDialog, CardSetDueDialog, CardTagEditor,
   type CardAction,
 } from "./card-actions";
 import {
@@ -95,6 +95,7 @@ export function CardBrowserView({ moduleId, scope, cardIds, showAll, actions: go
   const [top, setTop] = useState(initial.top);
   const [height, setHeight] = useState(INITIAL_GRID_HEIGHT);
   const [columns, setColumns] = useState(readCardColumns);
+  const [removing, setRemoving] = useState<{ id: string; moduleId: string }>();
   const [editing, setEditing] = useState<{ action: EditingAction; ids: string[] }>();
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
@@ -404,6 +405,7 @@ export function CardBrowserView({ moduleId, scope, cardIds, showAll, actions: go
   const single = selected.size === 1 ? focusedCard : undefined;
   const menuProps = {
     keys: REVIEW_CARD_KEYS,
+    onRemove: single && !actionsPending ? () => setRemoving(single) : undefined,
     onAction: runAction,
     onFlag,
     onExport: isTauri() && selected.size ? () => requestCardExport({ moduleId, selected: [...selected], onClose: restoreGridFocus }) : undefined,
@@ -469,6 +471,8 @@ export function CardBrowserView({ moduleId, scope, cardIds, showAll, actions: go
         {failedWindow && <Button size="xs" variant="secondary" onClick={() => void queryClient.refetchQueries({ queryKey: ["card-browser-rows"], type: "active" })}>Retry rows</Button>}
       </div>
     </div>}
+    {removing && <RemoveFlashcardDialog card={removing} onClose={() => { setRemoving(undefined); restoreGridFocus(); }}
+      onRemoved={() => snapshot.refetch()} />}
     {editing?.action === "tags" && <CardTagEditor tags={tags} count={editingCount} onClose={closeEditor}
       onApply={changes => {
         apply(count => `Updated tags on ${count}`, [{ field: "tags", value: changes }], editing.ids, true);

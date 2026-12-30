@@ -4,9 +4,11 @@ import { Plugin, Selection, type EditorState, type PluginKey } from "@tiptap/pm/
 import type { EditorView } from "@tiptap/pm/view";
 import { exitSuggestion } from "@tiptap/suggestion";
 import { useRef, useState } from "react";
-import { BookPlus, Layers } from "lucide-react";
+import { BookPlus, Layers, Text } from "lucide-react";
 import { toast } from "sonner";
 import { call, capabilities } from "../lib/backend.ts";
+import { convertCardToText } from "@/lib/convert-card";
+import { separateCardHistory } from "@/lib/group-card-commands";
 import { extractCards } from "@/lib/cards";
 import { outline } from "@/lib/outline";
 import { menuRowClass } from "./ui/surface";
@@ -22,6 +24,7 @@ type ContextMenuProps = {
   x: number;
   y: number;
   close: () => void;
+  convert?: () => void;
   reviewSection?: () => void;
 };
 
@@ -101,7 +104,7 @@ function SpellingSection({ editor, misspelling, dismiss }: { editor: Editor; mis
   );
 }
 
-function EditorContextMenu({ editor, options, misspelling, x, y, close, reviewSection }: ContextMenuProps) {
+function EditorContextMenu({ editor, options, misspelling, x, y, close, convert, reviewSection }: ContextMenuProps) {
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<InsertMenuHandle>(null);
@@ -109,6 +112,10 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close, reviewSe
   if (reviewSection && "review section".includes(query.trim().toLowerCase())) items.unshift({
     group: "Card actions", icon: Layers, title: "Review section", hint: "", keywords: [],
     retainSelection: true, run: reviewSection,
+  });
+  if (convert && "remove flashcard".includes(query.trim().toLowerCase())) items.unshift({
+    group: "Card actions", icon: Text, title: "Remove flashcard", hint: "", keywords: [],
+    retainSelection: true, run: convert,
   });
   const dismiss = () => {
     close();
@@ -216,8 +223,14 @@ export function editorContextMenu(editor: Editor, options: InsertCommandOptions,
     const reviewSection = review && path && extractCards(doc).some(card => path.every((title, i) => card.section[i] === title))
       ? () => review(path, heading?.id ?? undefined) : undefined;
 
+    const conversion = options.flashcards !== false && convertCardToText(view.state, pos);
+    const convert = conversion ? () => {
+      separateCardHistory(view.state, conversion);
+      view.dispatch(conversion);
+      view.focus();
+    } : undefined;
     renderer = new ReactRenderer(EditorContextMenu, {
-      editor, props: { editor, options, misspelling, x: event.clientX, y: event.clientY, close, reviewSection },
+      editor, props: { editor, options, misspelling, x: event.clientX, y: event.clientY, close, convert, reviewSection },
     });
     const element = renderer.element;
     const document = view.dom.ownerDocument;

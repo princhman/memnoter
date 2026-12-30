@@ -31,7 +31,7 @@ import { TypedAnswer, UNTOUCHED_ANSWER } from "@/components/typed-answer";
 import { expectedAnswer } from "@/lib/typed-answer";
 import { useSelector } from "@tanstack/react-store";
 import {
-  CardActionMenuItems, CardActionsMenu, CardFlagIcon, CARD_FLAGS, CardForgetDialog, CardSetDueDialog, CardTagEditor,
+  CardActionMenuItems, CardActionsMenu, CardFlagIcon, CARD_FLAGS, RemoveFlashcardDialog, CardForgetDialog, CardSetDueDialog, CardTagEditor,
   type CardAction,
 } from "@/components/cards/card-actions";
 import { useBrowserTags } from "@/components/cards/use-browse-cards";
@@ -131,6 +131,7 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
   }, [session, scope]);
   const { reveal, showNow } = session;
   const tags = useBrowserTags(moduleId);
+  const [removing, setRemoving] = useState<{ id: string; moduleId: string }>();
   const [editing, setEditing] = useState<{ action: "tags" | "due" | "forget"; cardId: string }>();
   const [info, setInfo] = useState(false);
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
@@ -292,6 +293,7 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
   const flagLabel = `${CARD_FLAGS[flag].name} flag`;
 
   const menu = card && {
+    onRemove: () => setRemoving(card),
     onAction: cardAction,
     onFlag: flagCard,
     flag,
@@ -392,6 +394,7 @@ function Review({ search, prepared }: { search: ReviewSearch; prepared: Prepared
         <ReviewControls ref={reserveToastBottomBar} gradingDisabled={busy || loading} revealKey={expected === null ? undefined : "Enter"} revealLabel={card.kind === "list" ? "Show next item" : undefined} revealed={revealed} preview={preview} now={now} onReveal={reveal} onRate={rating => void rate(rating)} />
       )}
       {info && card && <CardInfoSheet card={card} now={now} onClose={() => setInfo(false)} />}
+      {removing && <RemoveFlashcardDialog card={removing} onClose={() => setRemoving(undefined)} onRemoved={session.refresh} />}
       {editing?.action === "tags" && card && <CardTagEditor count={1} tags={tags} current={card.metadata?.tags ?? []}
         onClose={() => setEditing(undefined)}
         onApply={changes => answerDialog("Tags updated", [{ field: "tags", value: changes }])} />}

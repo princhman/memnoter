@@ -407,7 +407,7 @@ export const TOOLS: Tool[] = [
       if (["pdf", "pptx"].includes(file.kind) && !(page >= 1)) throw new Error("Give a page or slide number.");
       if (file.kind === "latex" && !args.path) throw new Error("Give the LaTeX source path.");
       if (file.kind === "recording" || file.kind === "handwriting") throw new Error("This file has no searchable text.");
-      const label = file.name + (page ? (file.kind === "pdf" ? " · p. " : " · slide ") + page : "");
+      const label = file.name + (page ? (file.kind === "pdf" ? ", p. " : ", slide ") + page : "");
       return { ...read(label, async () => check(file.kind === "pdf"
         ? await withPdf(file.id, pdf => pageText(pdf, page - 1))
         : await officeText(file, page, args.path))), citation,
