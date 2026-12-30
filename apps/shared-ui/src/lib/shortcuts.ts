@@ -190,7 +190,7 @@ export function acceptsPanelShortcut(event: KeyboardEvent, scopes: readonly (Ele
   return acceptsPdfShortcut(event, scopes, allowScopedEditor);
 }
 
-const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"]';
+const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="search"], [role="combobox"], [data-editor-context-menu]';
 const FIELDS = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .ProseMirror, [role="textbox"], [role="searchbox"]';
 
 // A window the user writes in (`data-holds-shortcuts`) keeps app shortcuts to
