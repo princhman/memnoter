@@ -1,6 +1,6 @@
 // What a page looks like before its content is there. The server sends it ahead of
 // the data, so it is plain HTML, and the page draws the same while it waits.
-import { isConversations } from "./lib/utils/pages";
+import { isConversationDetail, isConversations } from "./lib/utils/pages";
 
 const bar = (size: string) => `<span class="block rounded bg-muted ${size}"></span>`;
 const row = (width: string, end: string) =>
@@ -15,7 +15,7 @@ const thread = `<div class="flex flex-col gap-4"><div class="flex flex-col gap-1
 /** Faded in a moment late, so a quick answer never flashes it. */
 export const skeleton = (path: string) =>
   `<div role="status" aria-label="Loading" class="flex flex-col gap-8 animate-in fade-in duration-200 delay-100 fill-mode-both">${
-    !isConversations(path) ? board : /^\/conversations\/?$/.test(path) ? list : thread
+    isConversationDetail(path) ? thread : isConversations(path) ? list : board
   }</div>`;
 
 const heading = (path: string) =>
@@ -25,6 +25,8 @@ const heading = (path: string) =>
       : ""
   }</h1>`;
 
-export const MAIN = "mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 py-6 sm:px-6 sm:py-12";
+export const mainClass = (path: string) =>
+  "mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 py-6 sm:px-6 sm:py-12" +
+  (isConversationDetail(path) ? " h-dvh [@media(max-height:500px)]:gap-3 [@media(max-height:500px)]:py-3" : "");
 export const shell = (path: string, brand: string) =>
-  `<main class="${MAIN}"><header class="flex min-h-11 items-center">${brand === "Memnoter" ? heading(path) : ""}</header>${skeleton(path)}</main>`;
+  `<main class="${mainClass(path)}"><header class="flex min-h-11 items-center">${brand === "Memnoter" ? heading(path) : ""}</header>${skeleton(path)}</main>`;
