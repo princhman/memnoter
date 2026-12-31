@@ -51,11 +51,13 @@ editor.on("create", () => {
     run: () => planned.run().then(() => "", (error: Error) => error.message),
     show: (value: boolean) => { showing = value; },
     // The same note for both: the open editor and what is stored.
-    reset: (markdown: string) => {
+    reset: (markdown: string, numbered = false) => {
       showing = true;
       // New items, so an earlier case's edit cannot apply to this note.
       editor.commands.clearContent();
       editor.commands.setContent(parseMarkdown(markdown, editor.schema).map(node => node.toJSON()));
+      // Numbering switched on for the second block, which Markdown cannot say.
+      if (numbered) editor.commands.command(({ tr }) => !!tr.setNodeAttribute(tr.doc.child(0).nodeSize, "numberSection", true));
       const stored = window as unknown as { stored: { state: number[]; updates: unknown[] } };
       stored.stored = { state: Array.from(Y.encodeStateAsUpdate(openDoc)), updates: [] };
     },

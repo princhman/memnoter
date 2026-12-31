@@ -2,6 +2,7 @@ import { browserHarness } from "./support/browser.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as Y from "yjs";
 
 const { createServer, webkit } = browserHarness(import.meta.url);
 
@@ -123,5 +124,83 @@ test("numbered sections restart, follow their heading and are saved only while o
     assert.deepEqual(await numbers(), plain);
     assert.equal(await attributes(), 0);
     assert.deepEqual(await page.evaluate(() => window.figures()), ["1"]);
+  } finally { await browser?.close(); await server.close(); }
+});
+
+test("dragging a section keeps each section's numbering, through Undo and reopening", async () => {
+  const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen(); browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    const doc = new Y.Doc();
+    for (const [level, text, id, numberSection] of [[1, "Series A", "a", true], [2, "Threads", "a1"], [2, "Locks", "a2"],
+      [1, "Series B", "b", true], [2, "Pipelines", "b1"], [1, "Other", "c"], [2, "Reading", "c1"]]) {
+      const node = new Y.XmlElement("heading");
+      node.setAttribute("level", level); node.setAttribute("data-toc-id", id);
+      if (numberSection) node.setAttribute("numberSection", true);
+      node.insert(0, [new Y.XmlText(text)]);
+      doc.getXmlFragment("default").push([node]);
+    }
+    await page.addInitScript(source => {
+      for (const [key, value] of [["sidebarSections", "true"], ["openNotesAsOutline", "true"], ["sidebarHeadingDepth", "all"]]) localStorage.setItem(`app-preference:${key}`, value);
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        const updates = JSON.parse(localStorage.getItem("updates") ?? "[]");
+        if (command.startsWith("plugin:")) return 1;
+        if (command === "modules") return [{ id: "m1", name: "Systems", heading_numbering: false }];
+        if (command === "get_content") return { state: source, updates, files: [] };
+        if (command === "add_update") {
+          const update = { id: updates.length + 1, bytes: Array.from(args.bytes) };
+          localStorage.setItem("updates", JSON.stringify([...updates, update]));
+          return update;
+        }
+        return command === "check_spelling" ? null : [];
+      } } });
+    }, Array.from(Y.encodeStateAsUpdate(doc)));
+    doc.destroy();
+    await page.goto(`http://localhost:${server.httpServer.address().port}/m1`);
+    const contents = page.getByRole("navigation", { name: "Contents" });
+    const unfold = async () => {
+      await contents.waitFor();
+      const expand = page.getByRole("button", { name: "Expand sections of Systems" });
+      if (await expand.count()) await expand.click();
+      for (const button of [page.getByRole("button", { name: /^Expand (Series|Other)/ }), contents.getByRole("button", { name: /^Show sections/ })]) {
+        while (await button.count()) await button.first().click();
+      }
+    };
+    // Both lists, once they show `expected`.
+    const shows = async expected => {
+      for (const selector of ["[data-contents-section]", "[data-sidebar-section] button[title]"]) {
+        await page.waitForFunction(([selector, expected]) =>
+          [...document.querySelectorAll(selector)].map(element => element.title).join() === expected,
+          [selector, expected.join()], { timeout: 5000 }).catch(async () => {
+            assert.deepEqual(await page.locator(selector).evaluateAll(all => all.map(element => element.title)), expected);
+          });
+      }
+    };
+    const drag = async (source, target) => {
+      const from = await source.boundingBox(), to = await target.boundingBox();
+      await page.mouse.move(from.x + 40, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 40, to.y + 3, { steps: 20 });
+      await page.mouse.up();
+    };
+    const start = ["Series A", "1 Threads", "2 Locks", "Series B", "1 Pipelines", "Other", "Reading"];
+    const moved = ["Series B", "1 Pipelines", "Series A", "1 Threads", "2 Locks", "Other", "Reading"];
+    await unfold(); await shows(start);
+
+    const row = id => contents.locator(`[data-contents-section="${id}"]`);
+    await drag(row("b"), row("a")); await shows(moved);
+    await page.getByRole("button", { name: "Undo", exact: true }).click(); await shows(start);
+    const side = id => page.locator(`[data-sidebar-section="${id}"] button[title]`);
+    await drag(side("b"), side("a")); await shows(moved);
+
+    // The switch still saves on a note whose sections have been reordered.
+    await contents.locator('[data-contents-row="c"]').click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Number headings in this section" }).click();
+    const all = [...moved.slice(0, -1), "1 Reading"];
+    await shows(all);
+    await page.waitForTimeout(1000);
+    await page.reload(); await unfold(); await shows(all);
   } finally { await browser?.close(); await server.close(); }
 });
