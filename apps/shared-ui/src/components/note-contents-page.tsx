@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { undo as yUndo } from "@tiptap/y-tiptap";
-import { ChevronDown, ChevronRight, Ellipsis, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, ListOrdered, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { MiddleTruncate } from "./middle-truncate";
@@ -12,6 +12,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, Con
 import { editorFragment, liveSidebarSections, resolveSidebarSection, type SidebarSection } from "@/lib/sidebar-section-data";
 import { getFoldedIds, getFoldedRanges } from "@/lib/heading-fold";
 import { outline } from "@/lib/outline";
+import { sectionNumberingSwitch, shownNumber } from "@/lib/heading-numbering";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { editorHost } from "@/lib/editor-host";
 
@@ -34,7 +35,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     editor,
     selector: ({ editor }) => editor ? liveSidebarSections(editor.state.doc, editorFragment(editor.state), "all") : [],
     equalityFn: (a, b) => !!b && a.length === b.length && a.every((item, index) =>
-      item.key === b[index].key && item.title === b[index].title && item.level === b[index].level && item.number === b[index].number),
+      item.key === b[index].key && item.title === b[index].title && item.level === b[index].level && item.number === b[index].number && item.sectionNumber === b[index].sectionNumber),
   }) ?? [];
   const list = useRef<HTMLOListElement>(null);
   const [open, setOpen] = useState(() => new Set(openSections.get(moduleId)));
@@ -96,6 +97,18 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     scrollToTop();
   };
 
+  const numberingSwitch = (section: SidebarSection) => {
+    const heading = headingOf(section);
+    return heading ? sectionNumberingSwitch(editor.state, heading.pos) : null;
+  };
+
+  const numberingItem = (Item: typeof DropdownMenuItem | typeof ContextMenuItem, section: SidebarSection) => {
+    const action = numberingSwitch(section);
+    return action && <Item onClick={() => { if (editor.isEditable) editor.view.dispatch(numberingSwitch(section)!.transaction()); }}>
+      <ListOrdered />{action.title}
+    </Item>;
+  };
+
   const addBelow = (section: SidebarSection) => {
     const heading = headingOf(section);
     if (heading) insertSection(heading.end, heading.level);
@@ -133,7 +146,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
   const startDrag = (event: ReactPointerEvent<HTMLButtonElement>, section: SidebarSection) => {
     if (!canMove || moving || section.level !== 1 || event.button !== 0 || event.pointerType === "touch") return;
     const width = event.currentTarget.getBoundingClientRect().width;
-    setDrag({ key: section.key, title: section.title, number: numbered ? section.number : undefined,
+    setDrag({ key: section.key, title: section.title, number: shownNumber(section, numbered),
       startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, width, moved: false });
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -163,7 +176,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
   };
 
   const label = (section: SidebarSection) => <>
-    {numbered && section.number && <span className="shrink-0 text-xs tabular-nums">{section.number}</span>}
+    {shownNumber(section, numbered) && <span className="shrink-0 text-xs tabular-nums">{shownNumber(section, numbered)}</span>}
     <span className="min-w-0 flex-1"><MiddleTruncate text={section.title} /></span>
   </>;
 
@@ -189,7 +202,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
                     </button>}
                     <button type="button" data-contents-section={section.key}
                       className={cn(rowClass, foldable && "rounded-l-none pl-1", editable && "pr-9")}
-                      title={numbered && section.number ? `${section.number} ${section.title}` : section.title}
+                      title={[shownNumber(section, numbered), section.title].filter(Boolean).join(" ")}
                       onPointerDown={event => startDrag(event, section)}
                       onPointerMove={moveDrag}
                       onPointerUp={event => endDrag(event, section)}
@@ -204,6 +217,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuGroup>
+                        {numberingItem(DropdownMenuItem, section)}
                         <DropdownMenuItem onClick={() => addBelow(section)}><Plus />Add section below</DropdownMenuItem>
                         <DropdownMenuItem variant="destructive" onClick={() => remove(section)}><Trash2 />Remove section</DropdownMenuItem>
                       </DropdownMenuGroup>
@@ -218,6 +232,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
       {editable && <ContextMenuContent>
         <ContextMenuGroup>
           {menuRow ? <>
+            {numberingItem(ContextMenuItem, menuRow)}
             <ContextMenuItem onClick={() => addBelow(menuRow)}><Plus />Add section below</ContextMenuItem>
             <ContextMenuItem variant="destructive" onClick={() => remove(menuRow)}><Trash2 />Remove section</ContextMenuItem>
           </> : <ContextMenuItem onClick={() => insertSection(editor.state.doc.content.size, 1)}><Plus />Add section</ContextMenuItem>}
@@ -228,7 +243,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
           style={{ left: drop.left + 4, width: drop.width - 8, top: drop.top - 1 }} />}
         <div aria-hidden inert style={{ left: drag.x + 8, top: drag.y - 14, width: Math.min(drag.width, 320) }}
           className="floating-surface pointer-events-none fixed z-[999] flex min-h-8 cursor-grabbing items-center gap-2.5 rounded-md px-2 text-sm">
-          {numbered && drag.number && <span className="shrink-0 text-xs tabular-nums">{drag.number}</span>}
+          {drag.number && <span className="shrink-0 text-xs tabular-nums">{drag.number}</span>}
           <MiddleTruncate text={drag.title} />
         </div>
       </>, document.body)}

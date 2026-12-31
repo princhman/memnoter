@@ -14,6 +14,7 @@ export type OutlineHeading = {
   end: number;
   id: string | null;
   title: string;
+  numbersSection: boolean;
   ancestors: readonly OutlineHeading[];
 };
 
@@ -34,6 +35,7 @@ export function outline(doc: Node): readonly OutlineHeading[] {
     const heading: OutlineHeading = {
       pos, level, end: doc.content.size, id: headingId(node),
       title: node.textContent.trim() || UNTITLED_SECTION,
+      numbersSection: node.attrs.numberSection === true,
       ancestors: [...stack],
     };
     headings.push(heading);

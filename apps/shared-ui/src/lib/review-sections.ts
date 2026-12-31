@@ -10,7 +10,7 @@ import { orderedNoteJSON } from "./section-order";
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 
 // `titleHtml` is the title with its inline math drawn, for headings that have some.
-export type ReviewHeading = { id: string | null; path: string[]; number?: string; titleHtml?: string };
+export type ReviewHeading = { id: string | null; path: string[]; number?: string; sectionNumber?: string; titleHtml?: string };
 
 async function reviewHeadings(moduleId: string): Promise<ReviewHeading[]> {
   const doc = new Y.Doc();
@@ -18,7 +18,8 @@ async function reviewHeadings(moduleId: string): Promise<ReviewHeading[]> {
     applySavedContent(doc, await readNoteContent(moduleId));
     if (isNoteFromNewerVersion(doc) || doc.store.pendingStructs || doc.store.pendingDs) return [];
     const note = noteSchema().nodeFromJSON(orderedNoteJSON(doc));
-    const numbers = headingNumbers(note);
+    const numbers = headingNumbers(note, true);
+    const sectionNumbers = headingNumbers(note, false);
     return outline(note).map(heading => {
       const node = note.nodeAt(heading.pos);
       let math = false;
@@ -27,6 +28,7 @@ async function reviewHeadings(moduleId: string): Promise<ReviewHeading[]> {
         id: heading.id,
         path: [...heading.ancestors.map(item => item.title), heading.title],
         number: numbers.get(heading.pos),
+        sectionNumber: sectionNumbers.get(heading.pos),
         titleHtml: node && math ? headingTitleHtml(node) : undefined,
       };
     });
@@ -65,7 +67,7 @@ export function reviewSectionsQuery(moduleId: string, cutoff: number | null) {
         ordered.push({ ...row, ...heading });
       }
       // An imported or temporarily unavailable note can still have saved cards.
-      return [...ordered, ...[...remaining.values()].map(row => ({ ...row, id: null, number: undefined, titleHtml: undefined }))]
+      return [...ordered, ...[...remaining.values()].map(row => ({ ...row, id: null, number: undefined, sectionNumber: undefined, titleHtml: undefined }))]
         .map(({ laterNew, laterLearning, laterReview, ...row }) => ({
           ...row,
           laterToday: { new: laterNew, learning: laterLearning, review: laterReview },

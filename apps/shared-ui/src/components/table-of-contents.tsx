@@ -166,10 +166,11 @@ function DesktopTableOfContents({
   const showBlocks = useSelector(appStore, (state) => moduleNavigationPreference(state, moduleId, "foldableBlocksInOutline"));
   const doc = useEditorState({
     editor,
-    selector: ({ editor }) => numbered || showBlocks || anchorId !== null ? editor?.state.doc : null,
+    selector: ({ editor }) => numbered || showBlocks || anchorId !== null ||
+      (editor && outline(editor.state.doc).some(heading => heading.numbersSection)) ? editor?.state.doc : null,
     equalityFn: Object.is,
   });
-  const numberMap = useMemo(() => numbered && doc ? headingNumbers(doc) : new Map<number, string>(), [doc, numbered]);
+  const numberMap = useMemo(() => doc ? headingNumbers(doc, numbered) : new Map<number, string>(), [doc, numbered]);
   const numberAt = (pos: number) => numberMap.has(pos) ? `${numberMap.get(pos)}\u00a0` : "";
   const sectionLabel = (item: TableOfContentDataItem) => numberAt(item.pos) + (outlineText(item.textContent) || UNTITLED_SECTION);
   // Editing the body can leave the heading nodes and their positions unchanged.

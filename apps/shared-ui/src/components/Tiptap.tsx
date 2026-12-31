@@ -87,6 +87,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
     recordAudio: canRecordLectures() ? () => { void startClip(moduleId); } : undefined,
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
     notesShortcuts: true,
+    sectionNumbering: true,
     reviewSection: host.isNative ? undefined : (section, heading) => requestSectionReview(moduleId, section, heading),
   }), [insertImages, launchDrawing, host.isNative, moduleId]);
 

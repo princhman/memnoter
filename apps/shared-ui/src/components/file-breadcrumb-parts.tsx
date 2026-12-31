@@ -22,7 +22,7 @@ export function FileBreadcrumbList({ children }: { children: ReactNode }) {
   return <BreadcrumbList className="flex-nowrap gap-x-2.5 @max-[20rem]/path:gap-x-[7px] whitespace-nowrap [&>[data-slot=breadcrumb-item]]:min-w-0 [&>[data-slot=breadcrumb-item]]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:block [&>[data-slot=breadcrumb-item]>*]:overflow-hidden [&>[data-slot=breadcrumb-item]>*]:min-w-0 [&>[data-slot=breadcrumb-item]>*]:max-w-full [&>[data-slot=breadcrumb-separator]]:shrink-0">{children}</BreadcrumbList>;
 }
 
-const sectionNumbers = new WeakMap<PMNode, Map<number, string>>();
+const sectionNumbers = [new WeakMap<PMNode, Map<number, string>>(), new WeakMap<PMNode, Map<number, string>>()];
 
 function SectionTitle({ title, node, number }: { title: string; node: PMNode | null; number?: string }) {
   const prefix = number ? `${number}\u00a0` : "";
@@ -43,11 +43,13 @@ export function useNoteBreadcrumb(editor: Editor | null) {
         const path = getFocusedSectionPath(editor);
         const { state } = editor;
         let numbers: Map<number, string> | undefined;
-        if (path.length && headingNumberingKey.getState(state)) {
-          numbers = sectionNumbers.get(state.doc);
+        if (path.length) {
+          const wholeNote = !!headingNumberingKey.getState(state);
+          const cache = sectionNumbers[Number(wholeNote)];
+          numbers = cache.get(state.doc);
           if (!numbers) {
-            numbers = headingNumbers(state.doc);
-            sectionNumbers.set(state.doc, numbers);
+            numbers = headingNumbers(state.doc, wholeNote);
+            cache.set(state.doc, numbers);
           }
         }
         return path.map(crumb => ({

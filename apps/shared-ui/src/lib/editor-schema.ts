@@ -5,7 +5,7 @@ import { MarkdownPaste } from "./markdown-paste-plugin";
 import { getSchema, textblockTypeInputRule, type Editor, type AnyExtension, type Node } from "@tiptap/core";
 import { CodeSpacing } from "@/lib/code-spacing";
 import { TabSpacing } from "@/lib/tab-spacing";
-import { HeadingNumbering } from "@/lib/heading-numbering";
+import { HeadingNumbering, NumberedSections } from "@/lib/heading-numbering";
 import { ImageMoveHistory } from "@/lib/image-move-history";
 import { NoteHighlight } from "@/lib/highlight";
 import { NoteTables } from "@/lib/note-tables";
@@ -156,6 +156,7 @@ export function noteExtensions({
       HeadingFold,
       HeadingNumbering,
     ]),
+    NumberedSections,
     ...(ui.menus ?? []),
     (reduced ? TableOfContents.extend({
       // Keep the persisted heading attributes without note navigation effects.
