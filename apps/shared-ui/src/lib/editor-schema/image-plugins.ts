@@ -6,25 +6,26 @@ import { splitListItem } from "@tiptap/pm/schema-list";
 import type { EditorView } from "@tiptap/pm/view";
 import { changesOutsideSection, getFocusedSectionRange } from "../section-focus";
 
-export function addLineAfterPastedImage(tr: Transaction, sectionEnd?: number) {
-  const image = tr.doc.type.schema.nodes.image;
-  const paragraph = tr.doc.type.schema.nodes.paragraph;
-  let imageEnd = -1;
+// Leaves the caret on a line under an inserted image or PDF quote, adding one
+// when nothing but the next heading (or the end of the note) follows.
+export function addLineAfterInsertedBlock(tr: Transaction) {
+  const { image, paragraph, pdfTextQuote } = tr.doc.type.schema.nodes;
+  let end = -1;
   for (const { from, to } of changedRanges(tr.mapping.maps)) {
     tr.doc.nodesBetween(from, to, (node, pos) => {
-      if (node.type === image && pos >= from && pos + node.nodeSize <= to) {
-        imageEnd = Math.max(imageEnd, pos + node.nodeSize);
+      if ((node.type === image || node.type === pdfTextQuote) && pos >= from && pos + node.nodeSize <= to) {
+        end = Math.max(end, pos + node.nodeSize);
       }
     });
   }
-  if (imageEnd < 0) return false;
-  const after = tr.doc.resolve(imageEnd);
-  const atSectionEnd = after.depth === 0 && sectionEnd !== undefined &&
-    imageEnd === tr.mapping.map(sectionEnd, 1);
-  if (after.nodeAfter && !atSectionEnd) return false;
-  if (!after.parent.canReplaceWith(after.index(), after.index(), paragraph)) return false;
-  tr.insert(imageEnd, paragraph.create());
-  tr.setSelection(TextSelection.create(tr.doc, imageEnd + 1)).scrollIntoView();
+  if (end < 0) return false;
+  const after = tr.doc.resolve(end);
+  const next = after.nodeAfter;
+  if (!next || next.type.name === "heading") {
+    if (!after.parent.canReplaceWith(after.index(), after.index(), paragraph)) return false;
+    tr.insert(end, paragraph.create());
+  } else if (next.type !== paragraph || next.content.size) return false;
+  tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView();
   return true;
 }
 
@@ -103,7 +104,7 @@ export function imageTextPlugin(type: NodeType) {
             !slice.content.content.every(node => node.type === type)) return false;
         const range = getFocusedSectionRange(view.state);
         const tr = view.state.tr.replaceSelection(slice);
-        if (!addLineAfterPastedImage(tr, range?.to)) return false;
+        if (!addLineAfterInsertedBlock(tr)) return false;
         if (range && changesOutsideSection(tr, range)) return false;
         view.dispatch(tr.setMeta("paste", true).setMeta("uiEvent", "paste").scrollIntoView());
         return true;

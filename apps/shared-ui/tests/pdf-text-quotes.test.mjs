@@ -190,3 +190,53 @@ test('End of note reveals a text quote from section focus and keeps a rejected d
     await server.close();
   }
 });
+
+test('inserted quotes and images leave the caret on one line below them', async () => {
+  const { createServer } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await chromium.launch();
+    const page = await browser.newPage();
+    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()};
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
+        if (command === 'save_file') return { id: crypto.randomUUID(), file_type: 'image/png' };
+        throw new Error('Unexpected command: ' + command);
+      } } });`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-quotes.html`);
+    await page.waitForFunction(() => window.textQuoteTest);
+    const results = await page.evaluate(async () => {
+      const { editor, owner } = window.textQuoteTest;
+      const source = { documentId: 'pdf-one', page: 1, name: 'Lecture.pdf', region: { x: .1, y: .2, width: .5, height: .4 } };
+      const file = new File([new Uint8Array([1])], 'quote.png', { type: 'image/png' });
+      const inserts = {
+        text: position => owner.insertTextQuote(editor, [{ text: 'Quoted', source }], { position }),
+        image: position => owner.insertQuote(editor, { id: 'image', moduleId: 'quote-module', kind: 'image', status: 'draft', file, source }, { position }, () => {}, () => {}),
+        menu: position => owner.insertImages(editor, [file], position),
+      };
+      const results = {};
+      for (const [name, insert] of Object.entries(inserts)) {
+        for (const [where, html] of Object.entries({ end: '<p>Intro</p>', section: '<h1>A</h1><p>Intro</p><h1>B</h1><p>Body</p>', followed: '<p>Intro</p><p>Following</p>' })) {
+          editor.commands.setContent(html);
+          let position; editor.state.doc.descendants((node, pos) => { if (node.type.name === 'paragraph' && node.textContent === 'Intro') position = pos + node.nodeSize - 1; });
+          editor.commands.setTextSelection(position);
+          await insert(position);
+          if (where !== 'followed') editor.commands.insertContent('typed');
+          results[`${name} ${where}`] = editor.state.doc.content.content.map(node => node.type.name === 'paragraph' ? node.textContent : node.type.name).join(',');
+        }
+      }
+      return results;
+    });
+    for (const [name, block] of [['text', 'pdfTextQuote'], ['image', 'image'], ['menu', 'image']]) {
+      assert.equal(results[`${name} end`], `Intro,${block},typed`);
+      assert.equal(results[`${name} section`], `heading,Intro,${block},typed,heading,Body`);
+      assert.equal(results[`${name} followed`], `Intro,${block},Following`);
+    }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});

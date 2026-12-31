@@ -7,7 +7,7 @@ import type { ImageTransfer } from "./editor-schema";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { TextSelection } from "@tiptap/pm/state";
 import { CommandManager, type Editor } from "@tiptap/core";
-import { addLineAfterPastedImage } from "./editor-schema/image-plugins";
+import { addLineAfterInsertedBlock } from "./editor-schema/image-plugins";
 import { changesOutsideSection, getFocusedSectionRange, sectionContainsRange } from "./section-focus";
 import * as Y from "yjs";
 import { absolutePositionToRelativePosition, ProsemirrorBinding, relativePositionToAbsolutePosition, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
@@ -198,7 +198,7 @@ export function useNoteDocument(moduleId: string) {
         .insertContentAt({ from: position, to }, content).run();
       if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded attachment.");
       const nextPosition = tr.mapping.map(to);
-      if (!audio && transfer === "paste" && insertedCount === files.length - 1) addLineAfterPastedImage(tr, range?.to);
+      if (!audio && insertedCount === files.length - 1) addLineAfterInsertedBlock(tr);
       if (range && changesOutsideSection(tr, range)) {
         throw new Error("The attachment destination is outside the focused section.");
       }
@@ -277,9 +277,9 @@ export function useNoteDocument(moduleId: string) {
       insert: saved => attempt(() => {
         if (inserted) return;
         const before = currentEditor.state.doc;
-        const accepted = currentEditor.commands.insertContentAt(destination.resolve(), {
+        const accepted = currentEditor.chain().insertContentAt(destination.resolve(), {
           type: "image", attrs: { fileId: saved.id, imageId: crypto.randomUUID(), alt: file.name, pdfSource: parsedSource },
-        });
+        }).command(({ tr }) => { addLineAfterInsertedBlock(tr); return true; }).run();
         if (!accepted || before.eq(currentEditor.state.doc)) throw new Error("Could not insert the quote.");
         inserted = true;
       }),
@@ -324,7 +324,9 @@ export function useNoteDocument(moduleId: string) {
       const undoManager = yUndoPluginKey.getState(currentEditor.state)?.undoManager;
       undoManager?.stopCapturing();
       const before = currentEditor.state.doc;
-      if (!currentEditor.commands.insertContentAt(position, content) || before.eq(currentEditor.state.doc)) {
+      const accepted = currentEditor.chain().insertContentAt(position, content)
+        .command(({ tr }) => { addLineAfterInsertedBlock(tr); return true; }).run();
+      if (!accepted || before.eq(currentEditor.state.doc)) {
         throw new Error("Could not insert the quote. Try again.");
       }
       undoManager?.stopCapturing();
