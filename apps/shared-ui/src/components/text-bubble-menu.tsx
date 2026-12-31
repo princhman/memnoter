@@ -22,11 +22,14 @@ import {
   Code,
   Italic,
   Link,
+  List,
   Radical,
   Sigma,
   Strikethrough,
   Underline,
 } from "lucide-react";
+import { BulletMarker } from "./bullet-marker";
+import { BULLET_STYLES, bulletStyle, canSetBulletStyle, setBulletStyle, type BulletStyle } from "@/lib/bullet-style";
 import { HIGHLIGHT_COLORS, highlightColor } from "@/lib/highlight";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
@@ -81,6 +84,7 @@ const IDLE_STATE = {
   groupActions: [] as string[], cells: false, inTable: false, inlineMath: false, highlight: false,
   highlightColor: undefined as ReturnType<typeof highlightColor> | undefined,
   bold: false, italic: false, underline: false, strike: false, code: false, link: false,
+  bulletList: false, canToggleBullets: false, canSetBulletStyle: false, bulletStyle: "" as BulletStyle | "",
   canMathBlock: false, canMakeCard: false, canJoinClozes: false, canMakeClozeNote: false, inCloze: false, inMathBlock: false,
 };
 
@@ -180,6 +184,10 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
         strike: editor.isActive("strike"),
         code: editor.isActive("code"),
         link: editor.isActive("link"),
+        bulletList: editor.isActive("bulletList"),
+        canToggleBullets: !compact && editor.can().toggleBulletList(),
+        canSetBulletStyle: !compact && canSetBulletStyle(editor),
+        bulletStyle: compact ? "" as const : bulletStyle(editor),
         // Only a selection within one textblock converts to a math block.
         canMathBlock: editor.can().toggleMathBlock(),
         canMakeCard: flashcards && editor.can().makeCloze(),
@@ -406,6 +414,35 @@ export function TextBubbleMenu({ editor, flashcards = true, compact = false, not
         >
           <Sigma />
         </MarkButton>
+      </div>
+      <span aria-hidden="true" className="h-4 w-px bg-border" />
+      <div role="group" aria-label="Bullets" className="flex items-center">
+        <MarkButton
+          label="Bullet list"
+          hint={formatKeys(action("list.bullet").keys)}
+          pressed={active.bulletList}
+          disabled={!active.canToggleBullets}
+          onToggle={() => editor.chain().focus().toggleBulletList().run()}
+        >
+          <List />
+        </MarkButton>
+        {/* A Markdown file has nowhere to keep a list's style. */}
+        {!editor.schema.nodes.markdownSource && <DropdownMenu onOpenChange={open => { pickerOpen.current = open; }}>
+          <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Bullet styles" />}
+            disabled={!active.canSetBulletStyle}>
+            <ChevronDown />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="min-w-40" onMouseDown={event => event.preventDefault()}
+            finalFocus={() => { editor.commands.focus(); return false; }}>
+            <DropdownMenuRadioGroup value={active.bulletStyle}>
+              {BULLET_STYLES.map(style => <DropdownMenuRadioItem key={style} value={style} closeOnClick
+                onClick={() => setBulletStyle(editor, style)}>
+                <BulletMarker style={style} />
+                {style[0].toUpperCase() + style.slice(1)}
+              </DropdownMenuRadioItem>)}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>}
       </div>
       <span aria-hidden="true" className="h-4 w-px bg-border" />
       </>}
