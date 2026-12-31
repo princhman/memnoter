@@ -694,7 +694,15 @@ fn cloze<'a>(cards: &'a [Card], media: &mut face::MediaRef<'_>) -> CommandResult
     let mut holes = Vec::new();
     face::holes(&front, &mut holes);
     let mut positions = vec![None; holes.len()];
+    let mut shared = Vec::new();
+    face::content(&back, &mut shared);
     for (card, number) in cards.iter().zip(assigned.iter().copied()) {
+        // One note has one text: siblings that show different context cannot share it.
+        let mut content = Vec::new();
+        face::content(&face::read(&card.back)?, &mut content);
+        if content != shared {
+            return Ok(None);
+        }
         holes.clear();
         if card.id != first.id {
             face::holes(&face::read(&card.front)?, &mut holes);

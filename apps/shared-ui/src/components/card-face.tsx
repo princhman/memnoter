@@ -69,7 +69,7 @@ function audioOrder(segments: Segment[]) {
   return new Map(clips.length > 1 ? clips.map((clip, index) => [clip, index + 1]) : []);
 }
 
-function Segments({ segments, order = audioOrder(segments) }: {
+export function Segments({ segments, order = audioOrder(segments) }: {
   segments: Segment[]; order?: ReadonlyMap<AudioSegment, number>;
 }) {
   return segments.map((segment, index) => {
