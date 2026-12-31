@@ -2,7 +2,7 @@ import { createRoot } from "react-dom/client";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Inbox, Plus, User, Search, X } from "lucide-react";
 import { Button, Input, Failure, Waiting } from "./ui";
-import { MAIN } from "./skeleton";
+import { mainClass } from "./skeleton";
 import { SignIn } from "./auth";
 import { Board } from "./board";
 import { Conversations } from "./conversations";
@@ -93,8 +93,7 @@ function InboxLink() {
   );
 }
 
-function App() {
-  const page = usePage();
+function App({ page }: { page: string }) {
   const thread = isConversations(page);
   const [session, setSession] = useState(() => last<Session>(SESSION));
   const [error, setError] = useState("");
@@ -278,8 +277,14 @@ function App() {
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(
-  <main className={MAIN}>
-    <App />
-  </main>,
-);
+
+function Portal() {
+  const page = usePage();
+  return (
+    <main className={mainClass(page)}>
+      <App page={page} />
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<Portal />);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Paperclip, X } from "lucide-react";
 import { api, ApiError } from "./lib/utils/api";
 import {
@@ -6,7 +6,6 @@ import {
   onReturn,
   statusLabels,
   type Conversation,
-  type Summary,
   type SharedFile,
 } from "./lib/utils/conversations";
 import { apiPath, BOARD, keep, last, LIST, read, type List } from "./lib/utils/pages";
@@ -128,7 +127,7 @@ function Reply({ path, sent, expired, maxVideoMb }: Props & { path: string; sent
   }
   return (
     <form
-      className="flex flex-col gap-2"
+      className="flex shrink-0 flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault();
         void send();
@@ -143,7 +142,7 @@ function Reply({ path, sent, expired, maxVideoMb }: Props & { path: string; sent
       <textarea
         aria-label="Reply"
         placeholder="Reply"
-        className="min-h-20 rounded-lg bg-muted p-3 text-sm"
+        className="max-h-[25dvh] min-h-20 rounded-lg bg-muted p-3 text-sm"
         value={text}
         disabled={!!progress}
         onChange={(e) => setText(e.target.value)}
@@ -201,9 +200,14 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
   const path = apiPath(page);
   const detail = path !== LIST;
   const [list, setList] = useState(() => (detail ? undefined : last<List>(LIST)?.conversations));
-  const [thread, setThread] = useState(() => (detail ? last<Conversation>(path) : undefined));
+  const [view, setView] = useState(() => ({ thread: detail ? last<Conversation>(path) : undefined, showNewest: true }));
+  const { thread } = view;
   const [error, setError] = useState("");
-  const newest = useRef<HTMLDivElement>(null);
+  const messages = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const pane = messages.current;
+    if (pane && view.showNewest) pane.scrollTop = pane.scrollHeight;
+  }, [view]);
   async function load(show = false, first = false) {
     setError("");
     try {
@@ -216,10 +220,9 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
           threads: kept.threads.map((t) => (t.id === data.id ? data : t)),
         });
       else if (first) void read(LIST).catch(() => {});
-      setThread(data);
+      setView({ thread: data, showNewest: show });
       const latest = data.entries.at(-1);
       if (data.unread && latest) void api(path + "/read", "POST", { at: latest.at }).catch(() => {});
-      if (show) requestAnimationFrame(() => newest.current?.scrollIntoView({ block: "nearest" }));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) props.expired();
       else setError((e as Error).message);
@@ -232,7 +235,7 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
     return onReturn(() => void load());
   }, []);
   return (
-    <section className="flex flex-col gap-4">
+    <section className={"flex flex-col gap-4" + (detail ? " min-h-0 flex-1" : "")}>
       {error ? (
         <>
           <Failure message={error} />
@@ -263,23 +266,32 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
         ))}
       {thread && (
         <>
-          <h2 className="sr-only">{thread.title}</h2>
-          {thread.entries.map((entry, index) => (
-            <article key={entry.id} className="flex flex-col gap-1.5">
-              <p className="flex items-center gap-2 text-xs">
-                <strong>{entry.from === "you" ? "You" : entry.author || "Memnoter"}</strong>
-                <time className="text-muted-foreground">{date(entry.at, true)}</time>
-                {index === 0 && <span className="ml-auto text-muted-foreground">{statusLabels[thread.status]}</span>}
-              </p>
-              <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">
-                {entry.text || (!entry.files.length ? "No description" : "")}
-              </p>
-              {entry.files.map((file) => (
-                <FileView key={file.url} file={file} />
+          <h2 id="conversation-title" className="sr-only">{thread.title}</h2>
+          <div
+            ref={messages}
+            role="region"
+            aria-labelledby="conversation-title"
+            tabIndex={0}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          >
+            <div className="flex flex-col gap-4">
+              {thread.entries.map((entry, index) => (
+                <article key={entry.id} className="flex flex-col gap-1.5">
+                  <p className="flex items-center gap-2 text-xs">
+                    <strong>{entry.from === "you" ? "You" : entry.author || "Memnoter"}</strong>
+                    <time className="text-muted-foreground">{date(entry.at, true)}</time>
+                    {index === 0 && <span className="ml-auto text-muted-foreground">{statusLabels[thread.status]}</span>}
+                  </p>
+                  <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">
+                    {entry.text || (!entry.files.length ? "No description" : "")}
+                  </p>
+                  {entry.files.map((file) => (
+                    <FileView key={file.url} file={file} />
+                  ))}
+                </article>
               ))}
-            </article>
-          ))}
-          <div ref={newest} />
+            </div>
+          </div>
           <Reply {...props} path={path} sent={() => void load(true)} />
         </>
       )}
