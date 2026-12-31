@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Editor } from "@tiptap/core";
 import { joinBackward } from "@tiptap/pm/commands";
+import { Schema } from "@tiptap/pm/model";
+import * as Y from "yjs";
 import StarterKit from "@tiptap/starter-kit";
 import { Flashcards } from "../src/lib/flashcards.ts";
 import { clozeContextChoices, extractCards } from "../src/lib/cards.ts";
 import { setClozeContext } from "../src/lib/cloze-context.ts";
+import { clozeCutKey } from "../src/lib/cloze-clipboard.ts";
+import { hasUnknownContent } from "../src/lib/schema-compatibility.ts";
 
 function editorFor(content) {
   const editor = new Editor({ element: null, extensions: [StarterKit, Flashcards], content: { type: "doc", content } });
@@ -209,6 +213,102 @@ test("Each cloze card is found at the caret, and joined clozes are one card", ()
     editor.commands.setTextSelection(20);
     editor.commands.editClozeContext();
     assert.deepEqual(opened, ["card:c1", "card:c2", "card:c1"]);
+  } finally {
+    editor.destroy();
+  }
+});
+
+test("A renewed block id keeps the clozes that show it pointing at it", () => {
+  const editor = editorFor([paragraph("Capital is {{Paris}}.", { cardId: "card" }), paragraph("Q :: A", { cardId: "basic" })]);
+  try {
+    choose(editor, "card:c1", "Q ::");
+    editor.commands.renewCardIds(["basic"]);
+    assert.notEqual(editor.state.doc.lastChild.attrs.cardId, "basic");
+    assert.deepEqual(front(editor), ["Capital is […].", "Q :: A"]);
+  } finally {
+    editor.destroy();
+  }
+});
+
+for (const cut of [false, true]) {
+  test(`A surviving cloze keeps its context when a ${cut ? "cut" : "deletion"} crosses blocks`, () => {
+    const editor = editorFor([paragraph("Intro text"), paragraph("{{Paris}} is in {{France}}.", { cardId: "card" }), paragraph("Fact")]);
+    try {
+      choose(editor, "card:c2", "Fact");
+      const tr = editor.state.tr.delete(6, posOf(editor, "{{Paris") + 1 + "{{Paris}} is".length);
+      if (cut) tr.setMeta(clozeCutKey, new Map([["card", new Set(["c1"])]]));
+      editor.view.dispatch(tr);
+      assert.deepEqual(front(editor), ["Intro in […].", "Fact"]);
+    } finally {
+      editor.destroy();
+    }
+  });
+}
+
+test("A new cloze on the line left above does not inherit the moved cloze's context", () => {
+  const editor = editorFor([paragraph("{{Paris}} is the capital.", { cardId: "card" }), paragraph("Fact")]);
+  try {
+    choose(editor, "card:c1", "Fact");
+    editor.commands.setTextSelection(1);
+    editor.commands.splitBlock();
+    [..."{{Lyons}}"].forEach((char, index) => editor.view.dispatch(editor.state.tr.insertText(char, 1 + index)));
+    const cards = extractCards(editor.state.doc);
+    assert.equal(cards.length, 2);
+    assert.equal(visible(cards.find(({ id }) => !id.startsWith("card:")).front), "[…]");
+    assert.equal(cards.find(({ id }) => id === "card:c1").front.length, 2);
+  } finally {
+    editor.destroy();
+  }
+});
+
+test("A chosen block turned into a heading can still be unchosen", () => {
+  const editor = editorFor([paragraph("Capital is {{Paris}}.", { cardId: "card" }), paragraph("Fact")]);
+  try {
+    choose(editor, "card:c1", "Fact");
+    editor.commands.setTextSelection(posOf(editor, "Fact") + 1);
+    editor.commands.setNode("heading", { level: 2 });
+    assert.deepEqual(front(editor), ["Capital is […].", "Fact"]);
+    assert.deepEqual(clozeContextChoices(editor.state.doc, "card:c1").map(({ chosen }) => chosen), [false, true]);
+  } finally {
+    editor.destroy();
+  }
+});
+
+// A build without the attribute would drop it on editing, so it must see the
+// note as unknown: that keeps it read-only and leaves its cards unindexed.
+test("A build that does not know cloze context treats the note as newer", () => {
+  const editor = editorFor([paragraph("Capital is {{Paris}}.", { cardId: "card" })]);
+  try {
+    const doc = new Y.Doc();
+    const element = new Y.XmlElement("paragraph");
+    element.setAttribute("clozeContext", { c1: ["fact"] });
+    doc.getXmlFragment("default").insert(0, [element]);
+    assert.equal(hasUnknownContent(doc.getXmlFragment("default"), editor.schema), false);
+    const spec = editor.schema.spec;
+    const paragraphSpec = spec.nodes.get("paragraph");
+    const { clozeContext, ...attrs } = paragraphSpec.attrs;
+    const older = new Schema({ nodes: spec.nodes.update("paragraph", { ...paragraphSpec, attrs }), marks: spec.marks });
+    assert.ok(clozeContext);
+    assert.equal(hasUnknownContent(doc.getXmlFragment("default"), older), true);
+  } finally {
+    editor.destroy();
+  }
+});
+
+// Typing "## " replaces the block with one that has none of its attributes.
+test("Typing a heading marker keeps a chosen block and a cloze's own context", () => {
+  const editor = editorFor([paragraph("Capital is {{Paris}}.", { cardId: "card" }), paragraph("## Fact")]);
+  const toHeading = (start) => {
+    const pos = posOf(editor, start);
+    const tr = start === "## " ? editor.state.tr.delete(pos + 1, pos + 4) : editor.state.tr;
+    editor.view.dispatch(tr.setBlockType(pos + 1, pos + 1, editor.schema.nodes.heading, { level: 2 }));
+  };
+  try {
+    choose(editor, "card:c1", "## Fact");
+    toHeading("## ");
+    assert.deepEqual(front(editor), ["Capital is […].", "Fact"]);
+    toHeading("Capital");
+    assert.deepEqual(front(editor), ["Capital is […].", "Fact"]);
   } finally {
     editor.destroy();
   }

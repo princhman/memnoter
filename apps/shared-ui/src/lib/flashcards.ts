@@ -13,7 +13,7 @@ import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { renderKatex } from "./inline-math.ts";
 import { cardGroupsOf, groupOpener, isCardBlock, cardIdsOf, changedRanges, clozeIdsOf, clozeNotesOf, localClozeIds, parseBlock, planCardIds, validatedClozeIds, validatedClozeGroups, validatedClozeNote, validatedClozeContext, type ClozeId, type ClozeNote, type Range, type Segment } from "./cards.ts";
-import { carryClozeContext, carryContextBlocks } from "./cloze-context.ts";
+import { carryClozeContext, carryContextBlocks, renameContextBlock } from "./cloze-context.ts";
 import { assignPastedClozes, clozeClipboard, clozeCutKey, clozePasteKey, renewClipboardClozeBlock, type WithCardTransfers } from "./cloze-clipboard.ts";
 import { CardState, formatInterval } from "./fsrs.ts";
 import { CARD_FLAGS } from "./card-flags.ts";
@@ -1067,7 +1067,12 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
             for (const pos of targets) {
               const node = tr.doc.nodeAt(pos)!;
               if (isImageNode(node)) tr.setNodeMarkup(pos, undefined, renewImageIdentity(node.attrs, () => crypto.randomUUID()));
-              else tr.setNodeAttribute(pos, "cardId", crypto.randomUUID());
+              else {
+                const id = crypto.randomUUID();
+                tr.setNodeAttribute(pos, "cardId", id);
+                // Clozes that show this block follow it to its new id.
+                renameContextBlock(tr, node.attrs.cardId, id);
+              }
             }
             tr.setMeta(sectionFocusBackground, true);
           }
@@ -1152,8 +1157,8 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
           for (const { pos, cardId } of plan) tr.setNodeAttribute(pos, "cardId", cardId);
           const cut: ReturnType<typeof clozeCutKey.getState> = transactions.find(transaction => transaction.getMeta(clozeCutKey))?.getMeta(clozeCutKey);
           repairClozeIds(tr, mapping, oldBlocks, ranges, cut);
-          // A cut drops context with its cloze; paste restores it.
-          if (!cut) carryClozeContext(tr, mapping, oldBlocks);
+          // Cut clozes take their context to the paste; the others keep theirs.
+          carryClozeContext(tr, mapping, oldBlocks, cut);
           const paste: ReturnType<typeof clozePasteKey.getState> = transactions.find(transaction => transaction.getMeta(clozePasteKey))?.getMeta(clozePasteKey);
           if (paste) assignPastedClozes(tr, paste);
           if (!tr.docChanged) return null;

@@ -18,7 +18,15 @@ export function setClozeContext(tr: Transaction, cardId: string, positions: numb
     return id;
   });
   const context: ClozeContext = { ...validatedClozeContext(card.node.attrs.clozeContext) };
-  for (const local of card.localIds) context[local] = ids;
+  const inNote = new Set<unknown>();
+  tr.doc.descendants((node) => {
+    if (node.isTextblock) inNote.add(node.attrs.cardId);
+    return !node.isTextblock;
+  });
+  for (const local of card.localIds) {
+    // A deleted block is not on offer; keep its link for when undo restores it.
+    context[local] = [...ids, ...(context[local] ?? []).filter((id) => !inNote.has(id))];
+  }
   tr.setNodeAttribute(card.pos, "clozeContext", validatedClozeContext(context));
   return true;
 }
@@ -61,9 +69,11 @@ export function carryContextBlocks(tr: Transaction, oldDoc: Node, mapping: Mappi
       release();
       continue;
     }
-    const mapped = mapping.mapResult(pos + 2);
+    // The end of its text survives a join, a split at the start and a change
+    // of block type, which may delete a typed marker at the start.
+    const mapped = mapping.mapResult(pos + node.nodeSize - 1, -1);
     if (mapped.deletedAcross) continue;
-    const $pos = tr.doc.resolve(tr.mapping.map(mapped.pos));
+    const $pos = tr.doc.resolve(tr.mapping.map(mapped.pos, -1));
     if (!$pos.depth || !$pos.parent.isTextblock || !("cardId" in $pos.parent.attrs)) continue;
     const destination = $pos.parent.attrs.cardId;
     if (destination === id) continue;
@@ -75,26 +85,32 @@ export function carryContextBlocks(tr: Transaction, oldDoc: Node, mapping: Mappi
   }
 }
 
-// A split or join can move a cloze to another block; its context goes along.
-export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: Block[]) {
+// A split or join can move a cloze to another block; its context goes along,
+// and leaves the old block so a cloze typed there later starts without it.
+export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: Block[], cut?: ReadonlyMap<string, ReadonlySet<string>>) {
   for (const { node, pos } of oldBlocks) {
     const context = validatedClozeContext(node.attrs.clozeContext);
     if (!context || !isCardBlock(node) || node.type.spec.code) continue;
     const ids = clozeIdsOf(node, parseBlock(node));
     for (const [local, blocks] of Object.entries(context)) {
+      if (cut?.get(node.attrs.cardId)?.has(local)) continue;
       const entry = ids.find(({ id }) => id === local);
       if (!entry || entry.from < 0) continue;
       const mapped = mapping.mapResult(pos + 1 + entry.from, 1);
       if (mapped.deletedAcross) continue;
-      const at = tr.mapping.map(mapped.pos, 1);
-      const $pos = tr.doc.resolve(at);
+      const $pos = tr.doc.resolve(tr.mapping.map(mapped.pos, 1));
       if (!$pos.depth || !isCardBlock($pos.parent)) continue;
       const moved = clozeIdsOf($pos.parent).find(({ from }) => from === $pos.parentOffset);
       if (!moved) continue;
-      const target = tr.doc.nodeAt($pos.before())!;
-      const current = validatedClozeContext(target.attrs.clozeContext);
-      if (current?.[moved.id]) continue;
-      tr.setNodeAttribute($pos.before(), "clozeContext", { ...current, [moved.id]: blocks });
+      const target = $pos.before();
+      const current = validatedClozeContext(tr.doc.nodeAt(target)!.attrs.clozeContext);
+      if (!current?.[moved.id]) tr.setNodeAttribute(target, "clozeContext", { ...current, [moved.id]: blocks });
+      const source = tr.mapping.map(mapping.map(pos, -1), -1);
+      const left = source === target ? null : tr.doc.nodeAt(source);
+      if (!left?.isTextblock || clozeIdsOf(left).some(({ id, from }) => id === local && from >= 0)) continue;
+      const rest = { ...validatedClozeContext(left.attrs.clozeContext) };
+      delete rest[local];
+      tr.setNodeAttribute(source, "clozeContext", validatedClozeContext(rest));
     }
   }
 }

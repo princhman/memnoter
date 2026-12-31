@@ -232,7 +232,8 @@ export function useNoteEditor({
         markdown,
         sidebarSectionsEnabled,
         withCardTransfers,
-        onEditContext: requestClozeContext,
+        // The picker is only mounted in the desktop editor.
+        onEditContext: host.isNative ? undefined : requestClozeContext,
         scrollContainer: () => element.current ? host.scrollContainer(element.current) : null,
         ui: {
           ...(mentionModuleId ? { mention: MentionView } : {}),

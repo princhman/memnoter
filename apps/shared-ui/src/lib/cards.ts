@@ -463,12 +463,14 @@ export function clozeContextChoices(doc: Node, cardId: string) {
     while (headings[next]?.pos <= pos) next++;
     if (!node.isTextblock) return true;
     const fixed = card.shown.includes(pos);
-    if (fixed || isContextBlock(node)) {
+    const chosen = !fixed && card.chosen.includes(node.attrs.cardId);
+    // A chosen block stays listed even if it became a heading or lost its text.
+    if (fixed || chosen || isContextBlock(node)) {
       const heading = headings[next - 1];
       choices.push({
         pos, node, fixed,
         section: heading ? [...heading.ancestors, heading].map(({ title }) => title).join(" / ") : "",
-        chosen: !fixed && card.chosen.includes(node.attrs.cardId),
+        chosen,
         segments: blocksSide(doc, [pos], -1, [], true),
       });
     }
