@@ -72,7 +72,7 @@ let draining: Promise<unknown> = Promise.resolve();
 
 export async function feedbackAccountAssertion(signal: AbortSignal) {
   const account = activeAccount;
-  if (!account || syncStatusStore.state.signOutFailed) return undefined;
+  if (!account || syncStatusStore.state.signOutFailed) return {};
   const assertion = await getFeedbackAssertion(account, signal);
   if (activeAccount !== account || syncStatusStore.state.signOutFailed) throw new Error("The sync account changed.");
   return assertion;

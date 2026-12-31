@@ -66,6 +66,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (!(await vault.authorize(claims.sub, claims.iat))) return json({ error: "Sign in again" }, 401);
 
   if (pathname === FEEDBACK_ASSERTION_PATH && method === "GET" && env.FEEDBACK_SIGNING_KEY) {
+    if (claims.emailVerified !== true) return json({ error: "Verify your email to see account conversations" }, 403);
     const audience = (env.FEEDBACK_BASE_URL || "https://feedback.memnoter.com").replace(/\/$/, "");
     const assertion = await signFeedbackAssertion(claims, env.FEEDBACK_SIGNING_KEY, audience);
     return Response.json({ assertion }, { headers: { "Cache-Control": "no-store" } });
@@ -137,7 +138,9 @@ async function startSignIn(request: Request, env: Env) {
   const email = normalizeEmail(body?.email);
   if (!email) return json({ error: "Enter a valid email address" }, 400);
 
-  const result = await env.ACCOUNT.getByName(email).startSignIn(reviewCodeFor(email, env) !== undefined);
+  const review = reviewCodeFor(email, env) !== undefined;
+  const emailOnly = !review && env.DEV_RETURN_CODE !== "1" && !!env.EMAIL;
+  const result = await env.ACCOUNT.getByName(email).startSignIn(review, emailOnly);
   if ("retryAfterMs" in result) {
     return json({ error: "A code was just sent. Wait a moment and try again.", retryAfterMs: result.retryAfterMs }, 429);
   }
@@ -163,11 +166,12 @@ async function verifySignIn(request: Request, env: Env) {
     return json({ error: "Enter the 6-digit code" }, 400);
   }
 
-  const userId = await env.ACCOUNT.getByName(email).verify(code, reviewCode);
-  if (!userId) return json({ error: "That code is wrong or has expired" }, 401);
+  const verified = await env.ACCOUNT.getByName(email).verify(code, reviewCode);
+  if (!verified) return json({ error: "That code is wrong or has expired" }, 401);
 
+  const { userId, emailVerified } = verified;
   const now = Date.now();
-  const claims: Claims = { sub: userId, email, iat: now, exp: now + TOKEN_TTL_MS };
+  const claims: Claims = { sub: userId, email, iat: now, exp: now + TOKEN_TTL_MS, ...(emailVerified ? { emailVerified: true } : {}) };
   return json({ token: await signToken(claims, env.AUTH_SECRET), userId, email });
 }
 

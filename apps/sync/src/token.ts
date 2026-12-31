@@ -1,6 +1,6 @@
 // Stateless session tokens: base64url(JSON claims) "." base64url(HMAC-SHA256).
 
-export type Claims = { sub: string; email: string; iat: number; exp: number };
+export type Claims = { sub: string; email: string; iat: number; exp: number; emailVerified?: true };
 
 export const TOKEN_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 

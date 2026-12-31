@@ -32,7 +32,7 @@ export class SyncApiError extends Error {
   }
 }
 
-async function api<T>(server: string, path: string, init: { method?: string; body?: unknown; token?: string; signal?: AbortSignal; fence?: string; version?: number } = {}) {
+async function api<T>(server: string, path: string, init: { method?: string; body?: unknown; token?: string; signal?: AbortSignal; fence?: string; version?: number; timeoutMs?: number } = {}) {
   return syncRequest(`${server.replace(/\/+$/, "")}${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers: {
@@ -45,7 +45,7 @@ async function api<T>(server: string, path: string, init: { method?: string; bod
     const data = (await response.json().catch(() => ({}))) as T & { error?: string };
     if (!response.ok) throw new SyncApiError(data.error ?? `Sync server error (${response.status})`, response.status);
     return data;
-  }, init.signal);
+  }, init.signal, init.timeoutMs);
 }
 
 // In development the server returns the code instead of emailing it.
@@ -72,12 +72,14 @@ export function deleteSyncAccount(server: string, token: string) {
   return api(server, SYNC_CONTRACT.paths.account, { method: "DELETE", token });
 }
 
-export async function getFeedbackAssertion(account: SyncAccount, signal: AbortSignal) {
+export async function getFeedbackAssertion(account: SyncAccount, signal: AbortSignal): Promise<{ assertion?: string; needsEmailVerification?: boolean }> {
   try {
-    return (await api<{ assertion: string }>(account.server, FEEDBACK_ASSERTION_PATH, { token: account.token, signal })).assertion;
+    return await api<{ assertion: string }>(account.server, FEEDBACK_ASSERTION_PATH, { token: account.token, signal, timeoutMs: 3_000 });
   } catch (error) {
-    if (error instanceof SyncApiError && (error.status === 404 || error.status === 401)) return undefined;
-    throw error;
+    signal.throwIfAborted();
+    if (error instanceof SyncApiError && error.status === 403) return { needsEmailVerification: true };
+    // The install can still read its own conversations when sync is unavailable.
+    return {};
   }
 }
 

@@ -61,12 +61,14 @@ function Nothing({ children, retry }: { children: ReactNode; retry?: () => void 
 function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
   const { data, loading, error } = useSelector(feedbackMessages, state => state.list);
   const canLoad = useSelector(feedbackMessages, state => state.sent || !!state.account);
+  const needsEmailVerification = useSelector(feedbackMessages, state => state.needsEmailVerification);
+  const signInHint = "Sign out of Sync, then sign back in with an emailed code to see your account’s conversations.";
   useEffect(() => { if (canLoad) void loadMessages(); }, [canLoad]);
   if (!canLoad) return <Nothing>No conversations yet.</Nothing>;
   if (!data) {
     return error && !loading ? <Nothing retry={() => void loadMessages()}>{error}</Nothing> : <Nothing>Loading…</Nothing>;
   }
-  if (!data.length) return <Nothing>No conversations yet.</Nothing>;
+  if (!data.length) return <Nothing>{needsEmailVerification ? signInHint : "No conversations yet."}</Nothing>;
   return <>
     <ul className="-mx-2.5 min-h-0 flex-1 overflow-y-auto">
       {data.map(message => <li key={message.id}>
@@ -83,6 +85,7 @@ function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
         </button>
       </li>)}
     </ul>
+    {needsEmailVerification && <p role="status" className="text-xs text-muted-foreground">{signInHint}</p>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
   </>;
 }

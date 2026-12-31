@@ -36,6 +36,10 @@ The assertion audience defaults to `https://feedback.memnoter.com`. For a
 self-hosted portal, set `FEEDBACK_BASE_URL` on the sync Worker to the portal's
 `PUBLIC_BASE_URL`.
 
+The inbox can use sessions established with an emailed sign-in code. A session
+created before this support was added can keep syncing. Signing out and back in
+with an emailed code enables account conversations.
+
 ## License
 
 Copyright (c) 2026 Vladyslav Nalyvaiko

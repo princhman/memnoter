@@ -38,6 +38,7 @@ function store(key: string, value: string) {
 
 export const feedbackMessages = new Store({
   account: null as string | null,
+  needsEmailVerification: false,
   /** A message has left this device, so there is something to show. */
   sent: stored(sentKey) === "1",
   /** An answer has not been opened. */
@@ -75,10 +76,14 @@ let inbox = new AbortController();
 async function request(url: string, body?: unknown, timeout = 20_000, scope = inbox.signal) {
   let response: Response;
   try {
+    const { assertion, needsEmailVerification } = feedbackMessages.state.account ? await feedbackAccountAssertion(scope) : {};
+    scope.throwIfAborted();
+    if (assertion || needsEmailVerification) {
+      const needsVerification = !!needsEmailVerification;
+      feedbackMessages.setState(state => state.needsEmailVerification === needsVerification ? state : { ...state, needsEmailVerification: needsVerification });
+    }
     const deadline = AbortSignal.timeout(timeout);
     const signal = AbortSignal.any?.([scope, deadline]) ?? deadline;
-    const assertion = feedbackMessages.state.account ? await feedbackAccountAssertion(scope) : undefined;
-    scope.throwIfAborted();
     const upload = body instanceof File;
     response = await fetch(url, {
       method: upload ? "PUT" : body === undefined ? "GET" : "POST",
@@ -145,7 +150,7 @@ function followAccount() {
   checked = -Infinity;
   requested.clear();
   feedbackMessages.setState(state => ({
-    ...state, account: identity, unread: !identity && stored(unreadKey) === "1", list: {}, conversations: {}, replies: {},
+    ...state, account: identity, needsEmailVerification: false, unread: !identity && stored(unreadKey) === "1", list: {}, conversations: {}, replies: {},
   }));
   checkForAnswers();
 }
