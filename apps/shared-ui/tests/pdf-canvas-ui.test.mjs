@@ -269,6 +269,15 @@ test('iPhone marks do not enlarge the PDF scroll width', async () => {
     assert.equal(await width(), original);
   }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)');
 });
+test('iPhone wraps a box widened past the page edge', async () => {
+  await regression(async ({ page, disk }) => {
+    createPdfCanvasMark(disk, { kind: 'text', page: 1, color: '#9333ea', x: .1, y: .2, width: 1.6, body: 'Widened on a desktop '.repeat(12) });
+    await page.reload();
+    const box = page.getByRole('textbox', { name: 'PDF text box' }); await box.waitFor();
+    const edges = await box.evaluate(el => [el.getBoundingClientRect().right, el.closest('[data-pdf-page]').getBoundingClientRect().right]);
+    assert.ok(edges[0] <= edges[1] + 1, JSON.stringify(edges));
+  }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)');
+});
 test('PDF reopen restores a vertical fraction across zoom and viewport changes', async () => {
   await regression(async ({ page, url }) => {
     await page.locator('.pdf-viewport').evaluate(el => { el.scrollTop = el.querySelector('[data-pdf-page="2"]').offsetTop + 80; });

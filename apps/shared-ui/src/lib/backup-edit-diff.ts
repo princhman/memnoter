@@ -28,6 +28,7 @@ function canReplace(node: JSONContent): boolean {
     !node.attrs?.clozeIds?.length &&
     !node.attrs?.clozeGroups?.length &&
     !node.attrs?.pdfSource &&
+    !node.attrs?.bulletStyle &&
     (node.marks ?? []).every(mark => safeMarks.has(mark.type) && !/^(?:\.\.\/)?attachments\//.test(String(mark.attrs?.href ?? ""))) &&
     (node.content ?? []).every(canReplace);
 }

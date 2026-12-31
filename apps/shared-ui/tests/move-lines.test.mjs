@@ -20,12 +20,13 @@ function lines(node, depth = -1, out = []) {
   return out;
 }
 
-function press(doc, at, key) {
-  let pos;
+function press(doc, at, key, to = at) {
+  let pos, end;
   doc.descendants((node, offset) => {
     if (node.isText && node.text === at) pos = offset + 1;
+    if (node.isText && node.text === to) end = offset + 1;
   });
-  let state = EditorState.create({ doc, selection: TextSelection.create(doc, pos) });
+  let state = EditorState.create({ doc, selection: TextSelection.create(doc, pos, end) });
   const editor = { get state() { return state; }, view: { dispatch: tr => { state = state.apply(tr); } } };
   MoveLines.config.addKeyboardShortcuts()[key]({ editor });
   return lines(state.doc);
@@ -59,4 +60,9 @@ test("an only child with its own children does not move its parent", () => {
   const same = ["a", "parent", "  only", "    deep", "b"];
   assert.deepEqual(press(doc(), "only", "Alt-ArrowUp"), same);
   assert.deepEqual(press(doc(), "only", "Alt-ArrowDown"), same);
+});
+test("selecting every child does not move their parent", () => {
+  for (const key of ["Alt-ArrowUp", "Alt-ArrowDown"]) {
+    assert.deepEqual(press(tree(), "one", key, "two"), ["a", ...subtree, "b"]);
+  }
 });

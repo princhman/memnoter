@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { schema } from "./support/editor.mjs";
-import { bulletStyle, setBulletStyle } from "../src/lib/bullet-style.ts";
+import { BulletStyles, bulletStyle, setBulletStyle } from "../src/lib/bullet-style.ts";
 
 const li = (text, ...children) => ({
   type: "listItem",
@@ -50,4 +50,10 @@ test("restyling a list replaces nested choices, and Mixed is stored only to over
   assert.deepEqual(note.stored(), ["hollow", "mixed", null, null]);
   note.pick("First", "mixed");
   assert.deepEqual(note.stored(), [null, null, null, null]);
+});
+
+test("pasted HTML keeps only styles the menu offers", () => {
+  const { parseHTML } = BulletStyles.config.addGlobalAttributes()[0].attributes.bulletStyle;
+  assert.equal(parseHTML({ getAttribute: () => "dash" }), "dash");
+  assert.equal(parseHTML({ getAttribute: () => "other" }), null);
 });

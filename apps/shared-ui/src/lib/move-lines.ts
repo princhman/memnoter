@@ -34,10 +34,10 @@ function moveBlocks(
 
   for (;;) {
     const parent = $from.node(depth);
-    // A nested only child has no sibling to pass, and must not drag its parent.
-    if (parent.type.name === "bulletList" && parent.childCount === 1 &&
-      $from.node(depth - 1).type.name === "listItem") return true;
     const coversParent = start === 0 && end === parent.childCount;
+    // All of a nested list's items have no sibling to pass, and must not drag their parent.
+    if (parent.type.name === "bulletList" && coversParent &&
+      $from.node(depth - 1).type.name === "listItem") return true;
     const sibling = direction === "up" ? start - 1 : end;
 
     if (!coversParent && sibling >= 0 && sibling < parent.childCount) {

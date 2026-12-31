@@ -10,7 +10,7 @@ export const BulletStyles = Extension.create({
     types: ["bulletList"],
     attributes: { bulletStyle: {
       default: null,
-      parseHTML: element => element.getAttribute("data-bullet-style"),
+      parseHTML: element => BULLET_STYLES.find(style => style === element.getAttribute("data-bullet-style")) ?? null,
       renderHTML: attrs => attrs.bulletStyle ? { "data-bullet-style": attrs.bulletStyle } : {},
     } },
   }],

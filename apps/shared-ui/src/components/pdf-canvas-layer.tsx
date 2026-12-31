@@ -181,7 +181,10 @@ export function PdfCanvasLayer({ page, width, height, zoom, tool, color, inkWidt
     {/* Text inputs need an edge against the off-page workspace in both themes. */}
     {marks.map(mark => {
       if (mark.kind !== "text") return null;
-      const boxWidth = resizing?.id === mark.id ? resizing.width : pdfTextBoxWidth(zoom, showTextControls, mark.width === undefined ? undefined : mark.width * width);
+      // iPhone can't scroll past the page edge, so a wider box wraps there instead.
+      const savedWidth = mark.width === undefined ? undefined
+        : IS_IOS && !IS_IPAD ? Math.min(mark.width * width, Math.max(minTextBoxWidth, width * (1 - mark.x))) : mark.width * width;
+      const boxWidth = resizing?.id === mark.id ? resizing.width : pdfTextBoxWidth(zoom, showTextControls, savedWidth);
       return <div key={mark.id} className="group absolute flex items-start rounded border border-border bg-background text-foreground shadow-sm" style={{ transform: moving?.id === mark.id ? `translate(${moving.dx}px, ${moving.dy}px)` : undefined, left: gutter + mark.x * width, top: mark.y * height, width: boxWidth, pointerEvents: tool === "text" && !disabled ? "auto" : "none", fontSize: 16 * zoom }} onPointerDown={event => event.stopPropagation()}> {/* lint-allow: surface-outline, PDF text input contrast */}
       <PdfTextBox boxWidth={boxWidth} aria-label="PDF text box" maxLength={20000} autoFocus={editing === mark.id} readOnly={disabled || tool !== "text"} body={mark.body} tool={tool} available={height * (1 - mark.y) - 2} zoom={zoom}
         onFocus={() => setEditing(mark.id)} onChange={event => actions.update(mark.id, { body: event.target.value })} />

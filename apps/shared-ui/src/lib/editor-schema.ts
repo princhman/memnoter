@@ -120,7 +120,8 @@ export function noteExtensions({
     }),
     ...(ui.mermaidView ? [ui.mermaidView] : []),
     ...(markdown ? [MarkdownSource, MarkdownLiteral, MarkdownClipboardImages] : [ui.mention ?? Mention]),
-    BulletStyles,
+    // A Markdown file has nowhere to keep a list's style.
+    ...(markdown ? [] : [BulletStyles]),
     NoteHighlight,
     ...NoteTables.map(extension => markdown && (extension.name === "tableCell" || extension.name === "tableHeader")
       ? extension.extend({
