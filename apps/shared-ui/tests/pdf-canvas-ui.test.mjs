@@ -472,3 +472,29 @@ test('PDF text boxes reveal wrapped paragraphs when reading and editing', async 
     assert.ok(await text.evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).pointerEvents === 'auto'));
   });
 });
+
+test('PDF ink keeps a pink stroke pink after picking a custom colour', async () => {
+  await regression(async ({ page, disk }) => {
+    const button = name => page.getByRole('button', { name, exact: true });
+    const box = await page.locator('[data-pdf-page="1"]').boundingBox();
+    const stroke = async y => {
+      await page.mouse.move(box.x + 100, box.y + y); await page.mouse.down();
+      await page.mouse.move(box.x + 250, box.y + y, { steps: 10 }); await page.mouse.up();
+    };
+    const custom = page.getByLabel('Custom colour');
+    const choose = async pick => {
+      await button('Colour and thickness').click();
+      await pick();
+      await page.keyboard.press('Escape');
+      await custom.waitFor({ state: 'hidden' });
+    };
+    await button('Draw on PDF').click();
+    await choose(() => button('Pink').click());
+    await stroke(200);
+    await choose(() => custom.fill('#0f9ea8'));
+    await stroke(300);
+    await page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    const colors = readPdfCanvasMarks(disk).sort((a, b) => a.points[0].y - b.points[0].y).map(mark => mark.color);
+    assert.deepEqual(colors, ['#E6499A', '#0f9ea8']);
+  });
+});
