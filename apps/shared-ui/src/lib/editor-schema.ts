@@ -156,7 +156,8 @@ export function noteExtensions({
       HeadingFold,
       HeadingNumbering,
     ]),
-    NumberedSections,
+    // Only notes have the switch, so nothing else may take it from a paste.
+    ...(markdown || reduced ? [] : [NumberedSections]),
     ...(ui.menus ?? []),
     (reduced ? TableOfContents.extend({
       // Keep the persisted heading attributes without note navigation effects.

@@ -1,11 +1,12 @@
 import { outline } from "./outline.ts";
+import { separateCardHistory } from "./group-card-commands.ts";
 import { Extension } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import { isHistoryTransaction } from "@tiptap/pm/history";
 import { Mapping } from "@tiptap/pm/transform";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
-import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
 // The one source of heading numbers. `wholeNote` is the module's "Chapter
 // numbering"; without it, only headings inside a numbered section get a number.
@@ -56,7 +57,11 @@ export function sectionNumberingSwitch(state: EditorState, pos: number) {
   if (!on && (Number(node.attrs.level) >= 6 || !outline(state.doc).some(heading => heading.pos === pos))) return null;
   return {
     title: on ? "Stop numbering this section" : "Number headings in this section",
-    transaction: () => state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, numberSection: on ? null : true }),
+    run: (view: EditorView) => {
+      const tr = state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, numberSection: on ? null : true });
+      separateCardHistory(view.state, tr);
+      view.dispatch(tr);
+    },
   };
 }
 
@@ -87,11 +92,16 @@ export const NumberedSections = Extension.create({
         const fix = newState.tr;
         for (const heading of outline(oldState.doc)) {
           if (!heading.numbersSection) continue;
+          const old = oldState.doc.nodeAt(heading.pos)!;
           const pos = mapping.map(heading.pos, -1);
           const first = newState.doc.nodeAt(pos);
           const second = first && newState.doc.nodeAt(pos + first.nodeSize);
+          // A split carries the old title's end into the second heading, and
+          // each half keeps its side of the title, less any selection replaced.
           if (first?.attrs.numberSection && second?.attrs.numberSection &&
-            first.textContent + second.textContent === oldState.doc.nodeAt(heading.pos)!.textContent) {
+            mapping.map(heading.pos + old.nodeSize - 1, -1) === pos + first.nodeSize + second.nodeSize - 1 &&
+            first.content.size + second.content.size <= old.content.size &&
+            old.textContent.startsWith(first.textContent) && old.textContent.endsWith(second.textContent)) {
             fix.setNodeMarkup(pos, undefined, { ...first.attrs, numberSection: null });
           }
         }

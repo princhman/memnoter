@@ -29,6 +29,19 @@ const foldRowClass = "flex min-w-0 flex-1 rounded-md hover:bg-muted/50";
 const foldClass = "flex w-6 shrink-0 self-stretch items-center justify-center rounded-l-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&_svg]:size-3.5";
 const actionClass = "absolute inset-y-0 right-0 my-auto flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring pointer-fine:opacity-0 group-hover/contents-row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 [&_svg]:size-4";
 
+// Worked out as the menu opens: the list is not redrawn for every switch.
+function NumberingItem({ editor, section, Item }: { editor: Editor; section: SidebarSection; Item: typeof DropdownMenuItem | typeof ContextMenuItem }) {
+  const current = () => {
+    const heading = resolveSidebarSection(editor.state, section.target);
+    return heading ? sectionNumberingSwitch(editor.state, heading.pos) : null;
+  };
+  const [title] = useState(() => current()?.title);
+  return title && <Item onClick={() => {
+    const action = current();
+    if (editor.isEditable && action?.title === title) action.run(editor.view);
+  }}><ListOrdered />{title}</Item>;
+}
+
 /** A note's whole-note view as a table of contents: open a section to read and edit it on its own. */
 export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Editor; moduleId: string; numbered?: boolean }) {
   const sections = useEditorState({
@@ -95,18 +108,6 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
       .insertContentAt(pos, { type: "heading", attrs: { level, "data-toc-id": crypto.randomUUID() } })
       .setTextSelection(pos + 1).showSection(pos).focus().run();
     scrollToTop();
-  };
-
-  const numberingSwitch = (section: SidebarSection) => {
-    const heading = headingOf(section);
-    return heading ? sectionNumberingSwitch(editor.state, heading.pos) : null;
-  };
-
-  const numberingItem = (Item: typeof DropdownMenuItem | typeof ContextMenuItem, section: SidebarSection) => {
-    const action = numberingSwitch(section);
-    return action && <Item onClick={() => { if (editor.isEditable) editor.view.dispatch(numberingSwitch(section)!.transaction()); }}>
-      <ListOrdered />{action.title}
-    </Item>;
   };
 
   const addBelow = (section: SidebarSection) => {
@@ -217,7 +218,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuGroup>
-                        {numberingItem(DropdownMenuItem, section)}
+                        <NumberingItem editor={editor} section={section} Item={DropdownMenuItem} />
                         <DropdownMenuItem onClick={() => addBelow(section)}><Plus />Add section below</DropdownMenuItem>
                         <DropdownMenuItem variant="destructive" onClick={() => remove(section)}><Trash2 />Remove section</DropdownMenuItem>
                       </DropdownMenuGroup>
@@ -232,7 +233,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
       {editable && <ContextMenuContent>
         <ContextMenuGroup>
           {menuRow ? <>
-            {numberingItem(ContextMenuItem, menuRow)}
+            <NumberingItem key={menuRow.key} editor={editor} section={menuRow} Item={ContextMenuItem} />
             <ContextMenuItem onClick={() => addBelow(menuRow)}><Plus />Add section below</ContextMenuItem>
             <ContextMenuItem variant="destructive" onClick={() => remove(menuRow)}><Trash2 />Remove section</ContextMenuItem>
           </> : <ContextMenuItem onClick={() => insertSection(editor.state.doc.content.size, 1)}><Plus />Add section</ContextMenuItem>}

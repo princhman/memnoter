@@ -232,7 +232,7 @@ export function editorContextMenu(editor: Editor, options: InsertCommandOptions,
     const headingPos = options.sectionNumbering && hit.depth === 1 && hit.parent.type.name === "heading" ? hit.before(1) : null;
     const numbering = headingPos === null ? null : sectionNumberingSwitch(view.state, headingPos);
     const numberSection = numbering ? { title: numbering.title, run: () => {
-      view.dispatch(numbering.transaction());
+      numbering.run(view);
       view.focus();
     } } : undefined;
 
