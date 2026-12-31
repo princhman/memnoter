@@ -350,6 +350,8 @@ test('portable ink recovers drafts, publishes immutable editable sources, and pr
       window.openInk('native');
     }, fixture);
     await paper.waitFor();
+    // The paper shows before its ink is painted.
+    await page.waitForFunction(c => c.getContext('2d').getImageData(130,130,1,1).data[0] < 255 && c.getContext('2d').getImageData(30,50,1,1).data[3] > 0, await paper.elementHandle());
     const pixels = await paper.evaluate(c => {
       const ctx = c.getContext('2d');
       return [ctx.getImageData(130,130,1,1).data[0], ctx.getImageData(190,130,1,1).data[0], ctx.getImageData(30,50,1,1).data[0]];

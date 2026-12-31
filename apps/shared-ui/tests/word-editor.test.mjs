@@ -324,7 +324,10 @@ test('live reflow after Enter and Backspace matches a full layout on reopen', as
     const incremental = await geometry();
     assert.ok(incremental.length > 1 && incremental.length < 8, 'the fixture exercises page flow without virtual shells');
     await page.getByRole('button', { name: 'Files', exact: true }).first().click();
-    await page.waitForFunction(() => window.flowFixture.saves > 0);
+    // An earlier autosave can lack the last edits, so wait for the save that has them.
+    const savedText = async () => (await JSZip.loadAsync(await page.evaluate(() => window.flowFixture.base64), { base64: true })).file('word/document.xml').async('string');
+    for (let i = 0; i < 300 && !(await savedText()).includes('LATERMARKER'); i++) await page.waitForTimeout(100);
+    assert.match(await savedText(), /LATERMARKER/, 'leaving the document saves the last edits');
     await page.goto(url);
     await page.locator('.layout-page').getByText('REFLOWMARKER', { exact: false }).first().waitFor();
     assert.deepEqual(await geometry(), incremental, 'page count, line text, breaks, and positions match a fresh full layout');

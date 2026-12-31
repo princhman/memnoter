@@ -153,6 +153,8 @@ test("saved code blocks can change language and indent in Plain text", async t =
   const editor = page.locator(".tiptap[contenteditable=true]");
   const code = editor.locator("pre code");
   const language = editor.getByRole("combobox", { name: "Code language" });
+  // The first load compiles the editor, which a busy CI runner can take several seconds over.
+  await language.waitFor({ timeout: 20000 });
   await t.test("Enter after a colon indents in Plain text", async () => {
     assert.equal(await language.inputValue(), "");
     await editor.locator("pre").click();

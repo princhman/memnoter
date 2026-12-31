@@ -68,7 +68,8 @@ async function run(t, file, scenarios) {
         } } });
       }, { base64: await docx() });
       await page.goto(`${origin}/files/word`);
-      await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
+      // The first load compiles the editor, which a busy CI runner can take several seconds over.
+      await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor({ timeout: 20000 }).catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
     };
     let toolbar;
     const menuItem = label => page.getByRole('menuitem', {
@@ -122,6 +123,8 @@ async function run(t, file, scenarios) {
         await fn({ page, toolbar, origin, proof, menuItem, tool, menu, parts, xml, saved, start });
         if (new URL(page.url()).pathname === '/files/word') {
           await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+          // Leaving starts the last save. Let it finish before reading the file and reloading.
+          await page.evaluate(async () => { const { flushAll } = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
           const persisted = await xml();
           await page.goto(`${origin}/files/word`); await toolbar.waitFor();
           assert.equal(await xml(), persisted);
