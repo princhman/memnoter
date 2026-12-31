@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import * as Y from 'yjs';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
 import { zoomPdfOut } from './support/pdf-view.mjs';
@@ -471,4 +471,54 @@ test('PDF text boxes reveal wrapped paragraphs when reading and editing', async 
     await tool.click();
     assert.ok(await text.evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).pointerEvents === 'auto'));
   });
+});
+
+for (const engine of [chromium, webkit]) test(`Desktop PDF text box resizes from its hover handle, wraps and reopens (${engine.name()})`, async () => {
+  await regression(async ({ page, disk, url }) => {
+    const tool = page.getByRole('button', { name: 'Text box', exact: true });
+    const text = page.getByRole('textbox', { name: 'PDF text box' });
+    const handle = page.getByRole('button', { name: 'Resize text box' });
+    const saved = () => page.waitForFunction(() => !document.querySelector('.pdf-viewer [role="status"]'));
+    const shown = opacity => page.waitForFunction(value => getComputedStyle(document.querySelector('button[aria-label="Resize text box"]')).opacity === value, opacity);
+    const layout = () => text.evaluate(el => ({ width: el.parentElement.getBoundingClientRect().width, height: el.getBoundingClientRect().height, font: getComputedStyle(el).fontSize, fits: el.scrollHeight <= el.clientHeight + 1 }));
+    await tool.click();
+    const sheet = await page.locator('[data-pdf-page="1"]').boundingBox();
+    await page.mouse.click(sheet.x + 100, sheet.y + 150);
+    await text.fill('Resize this box and the words wrap to its new width. '.repeat(3));
+    await saved();
+    await page.mouse.move(sheet.x + 20, sheet.y + 20);
+    await shown('0');
+    const before = await layout();
+    await text.hover();
+    await shown('1');
+    const grip = await handle.boundingBox();
+    const x = grip.x + grip.width / 2, y = grip.y + grip.height / 2;
+    await page.mouse.move(x, y, { steps: 10 });
+    await page.mouse.down();
+    await page.mouse.move(x + 180, y, { steps: 10 });
+    await shown('1');
+    assert.equal(readPdfCanvasMarks(disk)[0].width, undefined, 'nothing persists before release');
+    await page.mouse.up();
+    await saved();
+    const wide = await layout();
+    assert.ok(Math.abs(wide.width - before.width - 180) < 2, JSON.stringify({ before, wide }));
+    assert.ok(wide.height < before.height && wide.fits, JSON.stringify({ before, wide }));
+    assert.equal(wide.font, before.font);
+    assert.ok(Math.abs(readPdfCanvasMarks(disk)[0].width * sheet.width - wide.width) < 2);
+    await page.mouse.move(sheet.x + 20, sheet.y + 20, { steps: 10 });
+    await shown('0');
+
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await saved();
+    assert.equal(readPdfCanvasMarks(disk)[0].width, undefined, 'undo returns to automatic width');
+    await page.getByRole('button', { name: 'Redo', exact: true }).click();
+    await saved();
+
+    await page.goto(url);
+    await text.waitFor();
+    await tool.click();
+    const reopened = await layout();
+    assert.ok(Math.abs(reopened.width - wide.width) < 2, JSON.stringify({ wide, reopened }));
+    assert.equal(reopened.font, wide.font);
+  }, false, engine);
 });
