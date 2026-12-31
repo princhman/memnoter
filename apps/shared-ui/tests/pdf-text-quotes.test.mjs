@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
 
 test('text quotes insert atomically through the normal note owner and survive HTML and Yjs', async () => {
@@ -260,6 +260,97 @@ test('inserted quotes and images leave the caret on one line below them', async 
     for (const [name, block] of [['text', 'pdfTextQuote'], ['image', 'image']]) {
       assert.equal(results[`${name} chosen section`], `heading,Intro,${block},typed,heading,Body`);
       assert.equal(results[`${name} end of note`], `heading,Intro,heading,Body,${block},typed`);
+    }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
+for (const engine of [chromium, webkit]) test(`repeated quotes share one final line and inserts keep a line before blocks (${engine.name()})`, async () => {
+  const { createServer } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await engine.launch();
+    const page = await browser.newPage();
+    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()};
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
+        if (command === 'save_file') return { id: crypto.randomUUID(), file_type: 'image/png' };
+        throw new Error('Unexpected command: ' + command);
+      } } });`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-quotes.html`);
+    await page.waitForFunction(() => window.textQuoteTest);
+    const results = await page.evaluate(async () => {
+      const { editor, owner } = window.textQuoteTest;
+      const source = { documentId: 'pdf-one', page: 1, name: 'Lecture.pdf', region: { x: .1, y: .2, width: .5, height: .4 } };
+      const file = new File([new Uint8Array([1])], 'quote.png', { type: 'image/png' });
+      const inserts = {
+        text: target => owner.insertTextQuote(editor, [{ text: 'Quoted', source }], target),
+        image: target => owner.insertQuote(editor, { id: crypto.randomUUID(), moduleId: 'quote-module', kind: 'image', status: 'draft', file, source }, target, () => {}, () => {}),
+      };
+      const shape = () => editor.state.doc.content.content.map(node => node.type.name === 'paragraph' ? node.textContent : node.type.name).join(',');
+      // Past the undo manager's capture window, so each insert is its own step.
+      const settle = () => new Promise(resolve => setTimeout(resolve, 600));
+      const heading = (id, text) => ({ type: 'heading', attrs: { level: 1, 'data-toc-id': id }, content: [{ type: 'text', text }] });
+      const paragraph = text => ({ type: 'paragraph', ...text && { content: [{ type: 'text', text }] } });
+      const repeated = {};
+      for (const [name, insert] of Object.entries(inserts)) {
+        for (const [where, headingId] of [['section', 'a'], ['note', null]]) {
+          editor.commands.setContent({ type: 'doc', content: [heading('a', 'A'), paragraph('Intro'), heading('b', 'B'), paragraph('Body')] });
+          await settle();
+          await insert({ headingId });
+          await settle();
+          const once = shape();
+          await insert({ headingId });
+          const twice = shape();
+          const caretLine = editor.state.selection.$from.parent.type.name;
+          editor.commands.undo();
+          repeated[`${name} ${where}`] = { once, twice, caretLine, undone: shape() };
+        }
+      }
+      const blocks = {
+        bulletList: '<ul><li><p>Item</p></li></ul>',
+        table: '<table><tbody><tr><td><p>Cell</p></td></tr></tbody></table>',
+        horizontalRule: '<hr>',
+        codeBlock: '<pre><code>code</code></pre>',
+        blockquote: '<blockquote><p>Said</p></blockquote>',
+        image: '<img src="data:image/png;base64,AAAA">',
+      };
+      inserts.menu = ({ position }) => owner.insertImages(editor, [file], position);
+      const before = {};
+      for (const [name, insert] of Object.entries(inserts)) {
+        for (const [next, html] of Object.entries(blocks)) {
+          editor.commands.setContent(`<p>Intro</p>${html}`);
+          editor.commands.setTextSelection(6);
+          await settle();
+          const start = shape();
+          await insert({ position: 6 });
+          editor.commands.insertContent('typed');
+          const typed = shape();
+          while (editor.can().undo() && shape() !== start) editor.commands.undo();
+          before[`${name} ${next}`] = { typed, restored: shape() === start };
+        }
+      }
+      return { repeated, before };
+    });
+    for (const [name, block] of [['text', 'pdfTextQuote'], ['image', 'image']]) {
+      assert.deepEqual(results.repeated[`${name} section`], {
+        once: `heading,Intro,${block},,heading,Body`, twice: `heading,Intro,${block},${block},,heading,Body`,
+        caretLine: 'paragraph', undone: `heading,Intro,${block},,heading,Body`,
+      });
+      assert.deepEqual(results.repeated[`${name} note`], {
+        once: `heading,Intro,heading,Body,${block},`, twice: `heading,Intro,heading,Body,${block},${block},`,
+        caretLine: 'paragraph', undone: `heading,Intro,heading,Body,${block},`,
+      });
+    }
+    for (const [key, { typed, restored }] of Object.entries(results.before)) {
+      const [name, next] = key.split(' ');
+      assert.ok(typed.startsWith(`Intro,${name === 'text' ? 'pdfTextQuote' : 'image'},typed,${next}`), `${key}: ${typed}`);
+      assert.ok(restored, `${key}: undo restores the note`);
     }
   } finally {
     await browser?.close();

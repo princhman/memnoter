@@ -7,7 +7,7 @@ import type { EditorView } from "@tiptap/pm/view";
 import { changesOutsideSection, getFocusedSectionRange } from "../section-focus";
 
 // Leaves the caret on a line under an inserted image or PDF quote, adding one
-// when nothing but the next heading (or the end of the note) follows.
+// unless a paragraph already follows.
 export function addLineAfterInsertedBlock(tr: Transaction) {
   const { image, paragraph, pdfTextQuote } = tr.doc.type.schema.nodes;
   let end = -1;
@@ -21,10 +21,10 @@ export function addLineAfterInsertedBlock(tr: Transaction) {
   if (end < 0) return false;
   const after = tr.doc.resolve(end);
   const next = after.nodeAfter;
-  if (!next || next.type.name === "heading") {
+  if (next?.type !== paragraph) {
     if (!after.parent.canReplaceWith(after.index(), after.index(), paragraph)) return false;
     tr.insert(end, paragraph.create());
-  } else if (next.type !== paragraph || next.content.size) return false;
+  } else if (next.content.size) return false;
   tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView();
   return true;
 }

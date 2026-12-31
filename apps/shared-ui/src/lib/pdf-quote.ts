@@ -59,10 +59,15 @@ export function quoteTarget(editor: Editor, target: { position: number } | { hea
         }
         return position;
       }
-      if (target.headingId === null) return editor.state.doc.content.size;
-      const section = outline(editor.state.doc).find(h => h.id === target.headingId);
-      if (!section) throw new Error("The destination section was removed. Discard this operation and choose another section.");
-      return section.end;
+      let end = editor.state.doc.content.size;
+      if (target.headingId !== null) {
+        const section = outline(editor.state.doc).find(h => h.id === target.headingId);
+        if (!section) throw new Error("The destination section was removed. Discard this operation and choose another section.");
+        end = section.end;
+      }
+      // Go above an empty last line, so it stays the one line under repeated quotes.
+      const last = editor.state.doc.resolve(end).nodeBefore;
+      return last?.type.name === "paragraph" && !last.content.size ? end - last.nodeSize : end;
     },
     dispose: () => { editor.off("transaction", map); },
   };
