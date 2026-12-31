@@ -357,3 +357,77 @@ for (const engine of [chromium, webkit]) test(`repeated quotes share one final l
     await server.close();
   }
 });
+
+for (const engine of [chromium, webkit]) test(`several images stay in selection order over one typing line (${engine.name()})`, async () => {
+  const { createServer } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
+  let browser;
+  try {
+    await server.listen();
+    browser = await engine.launch();
+    const page = await browser.newPage();
+    await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()};
+      window.installTestBridge({ tauri: { invoke: async (command, args) => {
+        if (command === 'get_content') return { state: [], updates: [], files: [] };
+        if (command === 'add_update') return { id: 1, bytes: args.bytes };
+        if (command === 'save_file') return { id: crypto.randomUUID(), file_type: 'image/png' };
+        throw new Error('Unexpected command: ' + command);
+      } } });`);
+    await page.goto(`http://localhost:${server.httpServer.address().port}/tests/browser/pdf-text-quotes.html`);
+    await page.waitForFunction(() => window.textQuoteTest);
+    const results = await page.evaluate(async () => {
+      const { editor, owner } = window.textQuoteTest;
+      const source = { documentId: 'pdf-one', page: 1, name: 'Lecture.pdf', region: { x: .1, y: .2, width: .5, height: .4 } };
+      const files = names => names.map(name => new File([name], name, { type: 'image/png' }));
+      const shape = () => editor.state.doc.content.content.map(node =>
+        node.type.name === 'paragraph' ? node.textContent : node.type.name === 'image' ? node.attrs.alt : node.type.name).join(',');
+      const settle = () => new Promise(resolve => setTimeout(resolve, 600));
+      // html, then the text the caret follows and how far into it.
+      const places = {
+        end: ['<p>Intro</p>', 'Intro', 5], empty: ['<p>Intro</p><p></p>', '', 0], middle: ['<p>Intro</p>', 'Intro', 2],
+        text: ['<p>Intro</p><p>Following</p>', 'Intro', 5], list: ['<p>Intro</p><ul><li><p>Item</p></li></ul>', 'Intro', 5],
+        image: ['<p>Intro</p><img src="data:image/png;base64,AAAA" alt="old">', 'Intro', 5],
+        heading: ['<p>Intro</p><h1>B</h1><p>Body</p>', 'Intro', 5],
+      };
+      const results = {};
+      for (const [transfer, batch] of [[undefined, ['a', 'b']], ['paste', ['a', 'b', 'c']], ['drop', ['a', 'b', 'c']], ['drop', ['a', 'b']], ['paste', ['a', 'b']], [undefined, ['a', 'b', 'c']]]) {
+        for (const [where, [html, text, offset]] of Object.entries(places)) {
+          editor.commands.setContent(html);
+          let position; editor.state.doc.descendants((node, pos) => { if (position === undefined && node.type.name === 'paragraph' && node.textContent === text) position = pos + 1 + offset; });
+          editor.commands.setTextSelection(position);
+          await settle();
+          const start = shape();
+          await owner.insertImages(editor, files(batch), position, transfer);
+          if (where !== 'text' && where !== 'middle') editor.commands.insertContent('typed');
+          const after = shape();
+          while (editor.can().undo() && shape() !== start) editor.commands.undo();
+          results[`${transfer ?? 'menu'} ${batch.length} ${where}`] = { after, restored: shape() === start };
+        }
+      }
+      // A batch on the line under repeated quotes.
+      editor.commands.setContent('<p>Intro</p>');
+      for (let i = 0; i < 2; i++) owner.insertTextQuote(editor, [{ text: 'Quoted', source }], { headingId: null });
+      await owner.insertImages(editor, files(['a', 'b']), editor.state.selection.from);
+      editor.commands.insertContent('typed');
+      results.quotes = shape();
+      return results;
+    });
+    const { quotes, ...batches } = results;
+    assert.equal(quotes, 'Intro,pdfTextQuote,pdfTextQuote,a,b,typed');
+    for (const [key, { after, restored }] of Object.entries(batches)) {
+      const [, count, where] = key.split(' ');
+      const images = ['a', 'b', 'c'].slice(0, count).join(',');
+      const expected = {
+        end: `Intro,${images},typed`, empty: `Intro,${images},typed`, middle: `In,${images},tro`,
+        text: `Intro,${images},Following`, list: `Intro,${images},typed,bulletList`, image: `Intro,${images},typed,old`,
+        heading: `Intro,${images},typed,heading,Body`,
+      }[where];
+      // The editor keeps an empty last paragraph after a final list or image.
+      assert.equal(after.replace(/,$/, ''), expected, key);
+      assert.ok(restored, `${key}: undo restores the note`);
+    }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});

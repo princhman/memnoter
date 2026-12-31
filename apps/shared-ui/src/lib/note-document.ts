@@ -18,6 +18,7 @@ import { imageFilesOperation, assertWritable, isWriteAdmitted, MUTATIONS, type W
 import { applySavedContent, openNoteDocument, cleanupOpenedNote, noteContentQuery, acknowledgeCompaction, contentKey, LOAD_ORIGIN, patchContent, type ContentUpdate, type FileType, type GetContentResponse } from "./content";
 
 import type { CardTransfer, WithCardTransfers } from "./cloze-clipboard";
+import { changedRanges } from "./cards";
 import { parsePdfSource, quoteTarget } from "./pdf-quote";
 import { pdfQuoteStore, type PdfTextQuotePart, type QuoteDraft } from "./pending-pdf-quote";
 
@@ -197,7 +198,16 @@ export function useNoteDocument(moduleId: string) {
       const inserted = new CommandManager({ editor: currentEditor }).createChain(tr)
         .insertContentAt({ from: position, to }, content).run();
       if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded attachment.");
-      const nextPosition = tr.mapping.map(to);
+      let nextPosition = tr.mapping.map(to);
+      // A block image can split its line, leaving the mapped point before it.
+      // Continue after the image itself so a batch keeps its order.
+      if (!audio) for (const range of changedRanges(tr.mapping.maps)) {
+        tr.doc.nodesBetween(range.from, range.to, (node, pos) => {
+          if (node.type.name === "image" && node.attrs.fileId === fileId && pos >= range.from && pos + node.nodeSize <= range.to) {
+            nextPosition = pos + node.nodeSize;
+          }
+        });
+      }
       if (!audio && insertedCount === files.length - 1) addLineAfterInsertedBlock(tr);
       if (range && changesOutsideSection(tr, range)) {
         throw new Error("The attachment destination is outside the focused section.");
