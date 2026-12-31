@@ -9,6 +9,7 @@ export const COLORS = [
   { label: "Green", value: "#14804A" },
   { label: "Purple", value: "#713AC7" },
   { label: "Orange", value: "#DA7817" },
+  { label: "Pink", value: "#E6499A" },
 ];
 export const toolButtonClass = "transition-none text-foreground active:bg-(--ghost-hover) active:opacity-75 aria-pressed:bg-control-accent/20 aria-expanded:aria-pressed:bg-control-accent/20";
 
@@ -29,10 +30,14 @@ export function InkChoices({ color, width, min, max, onColor, onWidth }: {
     <Popover.Title className="text-sm font-medium">Ink colour</Popover.Title>
     <div className="flex flex-wrap gap-0.5">
       {COLORS.map(option => <Button key={option.value} variant="ghost" size="icon-lg" className={toolButtonClass}
-        aria-label={option.label} title={option.label} aria-pressed={color === option.value} onClick={() => onColor(option.value)}>
-        <InkDot color={option.value} diameter={26} checked={color === option.value} />
+        aria-label={option.label} title={option.label} aria-pressed={color.toUpperCase() === option.value} onClick={() => onColor(option.value)}>
+        <InkDot color={option.value} diameter={26} checked={color.toUpperCase() === option.value} />
       </Button>)}
     </div>
+    <label className="flex items-center justify-between gap-2 text-sm font-medium">
+      Custom colour
+      <input type="color" value={color.toLowerCase()} onChange={e => onColor(e.currentTarget.value)} />
+    </label>
     <label className="flex flex-col gap-1 text-sm font-medium">
       Stroke width
       <input type="range" min={min} max={max} step={0.5} value={width} onChange={e => onWidth(e.currentTarget.valueAsNumber)} className="w-full accent-control-accent" />
