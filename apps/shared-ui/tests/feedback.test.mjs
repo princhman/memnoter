@@ -567,6 +567,8 @@ test('a failed reply and an unsent message both outlast their windows, from the 
     await pressUntil(page, 'ArrowDown', yourMessages(page));
     await page.keyboard.press('Enter');
     await row.waitFor();
+    // The rows can show just before the opening window takes the keyboard.
+    await page.waitForFunction(() => document.activeElement?.closest('[role=dialog]'));
     await page.keyboard.press('ArrowDown');
     assert.ok(await row.evaluate(element => element === document.activeElement), 'arrows reach the rows');
     await page.keyboard.press('Enter');
