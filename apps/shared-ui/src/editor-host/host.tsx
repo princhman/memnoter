@@ -386,7 +386,7 @@ export function Host() {
     const publish = () => {
       if (editor.isDestroyed) return;
       if (!questionSurface.current.open) postNativeEvent("state", { moduleId: id, ...editorState(editor) });
-      const numbers = headingNumberingKey.getState(editor.state) ? headingNumbers(editor.state.doc) : new Map<number, string>();
+      const numbers = headingNumbers(editor.state.doc, !!headingNumberingKey.getState(editor.state));
       const blocks = outlineBlockGroups(editor.state.doc);
       const formatHeading = (item: ReturnType<typeof editorOutline>[number]) => {
         let text = "";

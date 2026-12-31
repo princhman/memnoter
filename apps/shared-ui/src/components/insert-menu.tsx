@@ -30,6 +30,8 @@ export type InsertCommandOptions = {
   nativeDrawing?: boolean;
   allowedActions?: readonly string[];
   flashcards?: boolean;
+  /** Notes only: the choice does not survive in other documents. */
+  sectionNumbering?: boolean;
   sections?: boolean;
   taskLists?: boolean;
   notesShortcuts?: boolean;

@@ -1,3 +1,4 @@
+import { shownNumber } from "@/lib/heading-numbering";
 import { useBankGate } from "@/lib/question-bank";
 import { SectionTooltip, useModuleSectionNavigation, useModuleSectionScope } from "./module-section-menu";
 import { MiddleTruncate } from "./middle-truncate";
@@ -241,7 +242,7 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
           folded={foldable ? folded(section.key) : undefined} onToggleFold={() => toggleFold(section.key)}
           moduleId={module.id} headingId={section.key}
           title={section.title} level={section.level}
-          number={module.heading_numbering ? section.number : undefined}
+          number={shownNumber(section, module.heading_numbering)}
           selected={isActive && focusedKey === section.key} canReorder={canReorder && section.level === 1}
           onClick={() => openSidebarSection(module.id, section.target, router)}
         />)}

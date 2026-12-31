@@ -588,6 +588,8 @@ test('desktop Files creates, draws in and reopens handwriting and whiteboards, a
       assert.equal(created.layout, layout);
       assert.equal(created.version, 3, `${platform} without PencilKit writes portable ink`);
       await page.waitForFunction(() => !document.querySelector('[data-handwriting-document] [role=toolbar] button[aria-label=Pen]')?.disabled);
+      // A page is 1px tall and off to the side for its first frame, before its pane is measured.
+      await page.waitForFunction(name => document.querySelector(`canvas[aria-label="${name}"]`)?.clientHeight > 1, name);
       await draw(canvas, [200, 200], [420, 300]);
       const file = await saved(id);
       assert.equal(file.portable.strokes.length, 1);

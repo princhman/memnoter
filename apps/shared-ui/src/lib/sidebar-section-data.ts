@@ -13,7 +13,7 @@ import { legacySectionId, orderedBlocks, orderedNoteJSON, sectionBlockAt } from 
 import { isNoteFromNewerVersion } from "./editor-schema";
 
 export type SectionTarget = { kind: "heading"; id: string } | { kind: "legacy-heading"; itemId: Y.ID };
-export type SidebarSection = { target: SectionTarget; key: string; title: string; number: string; level: number };
+export type SidebarSection = { target: SectionTarget; key: string; title: string; number: string; sectionNumber: string; level: number };
 export type SidebarTarget = SectionTarget | { kind: "document" } | { kind: "add" };
 
 function sectionTarget(id: string | null, getItem: () => unknown): SectionTarget | null {
@@ -54,10 +54,11 @@ export function focusedSidebarSection(state: EditorState, depth: SidebarHeadingD
 }
 
 export function liveSidebarSections(live: Node, fragment: Y.XmlFragment | null, depth: SidebarHeadingDepth = 1): SidebarSection[] {
-  const numbers = headingNumbers(live);
+  const numbers = headingNumbers(live, true);
+  const sectionNumbers = headingNumbers(live, false);
   return outline(live).filter(item => showsLevel(item.level, depth)).flatMap(item => {
     const target = sectionTarget(item.id, () => fragment && sectionBlockAt(fragment, live.resolve(item.pos).index()));
-    return target ? [{ target, key: sectionKey(target), title: item.title, number: numbers.get(item.pos) ?? "", level: item.level }] : [];
+    return target ? [{ target, key: sectionKey(target), title: item.title, number: numbers.get(item.pos) ?? "", sectionNumber: sectionNumbers.get(item.pos) ?? "", level: item.level }] : [];
   });
 }
 
@@ -94,15 +95,16 @@ export function sidebarSectionsFromDoc(doc: Y.Doc, depth: SidebarHeadingDepth = 
     if (node.type !== "heading") return [];
     const attr = node.attrs?.[TOC_ID_ATTRIBUTE];
     const id = typeof attr === "string" && attr ? attr : null;
-    return [{ node, pos, level: Number(node.attrs?.level), id }];
+    return [{ node, pos, level: Number(node.attrs?.level), id, numbersSection: node.attrs?.numberSection === true }];
   });
-  const numbers = numberHeadings(headings);
+  const numbers = numberHeadings(headings, true);
+  const sectionNumbers = numberHeadings(headings, false);
   const text = (item: JSONContent): string => item.text ?? (item.content ?? []).map(text).join("");
   const root = doc.getXmlFragment("default");
   const blocks = orderedBlocks(root) ?? root.toArray();
   const sections = headings.filter(({ level }) => showsLevel(level, depth)).flatMap(({ node, pos, id, level }) => {
     const target = sectionTarget(id && !duplicateIds.has(id) ? id : null, () => blocks[pos]);
-    return target ? [{ target, key: sectionKey(target), title: text(node).trim() || UNTITLED_SECTION, number: numbers.get(pos) ?? "", level }] : [];
+    return target ? [{ target, key: sectionKey(target), title: text(node).trim() || UNTITLED_SECTION, number: numbers.get(pos) ?? "", sectionNumber: sectionNumbers.get(pos) ?? "", level }] : [];
   });
   return { kind: "ready", sections } as const;
 }

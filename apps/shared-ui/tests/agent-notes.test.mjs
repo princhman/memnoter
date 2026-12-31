@@ -174,3 +174,18 @@ test("an edit allowed because Undo exists is refused once the note is closed", a
   await page.evaluate(() => window.show(false));
   assert.match(await run(), /changed since this was planned/);
 });
+
+for (const moduleId of ["open", "closed"]) {
+  test(`${moduleId} note: rewriting a numbered section's heading keeps it numbered`, async () => {
+    await page.evaluate(() => { window.newTurn(); window.show(true); window.reset("# Top\n\n## Series\n\n### Threads", true); });
+    const heading = async () => (await json(moduleId)).content[1];
+    // Its words, its level, and a paragraph added after it.
+    for (const [from, markdown, level] of [["Series", "Lecture series", 2], ["Lecture", "# Lecture series", 1], ["Lecture", "# Series A\n\nWeeks 1 to 4.", 1]]) {
+      assert.equal(await edit(moduleId, { type: "replace", ref: block(await refs(moduleId), from), markdown }), "");
+      const { attrs } = await heading();
+      assert.deepEqual([attrs.level, attrs.numberSection], [level, true], markdown);
+    }
+    assert.equal(await edit(moduleId, { type: "insert", ref: block(await refs(moduleId), "Series A"), where: "before", markdown: "# Before" }), "");
+    assert.deepEqual((await json(moduleId)).content.filter(node => node.attrs?.numberSection).map(node => node.content[0].text), ["Series A"]);
+  });
+}

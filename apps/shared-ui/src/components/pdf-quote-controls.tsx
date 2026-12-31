@@ -42,9 +42,9 @@ export function PdfQuoteControls({ moduleId, onInserted, onOpenNote }: { moduleI
     selector: ({ editor }) => {
       if (!editor || !choosing) return [];
       const sections = outline(editor.state.doc);
-      const numbers = headingNumberingKey.getState(editor.state) ? numberHeadings(sections) : null;
+      const numbers = numberHeadings(sections, !!headingNumberingKey.getState(editor.state));
       return sections.map(section => ({
-        ...section, number: numbers?.get(section.pos), node: editor.state.doc.nodeAt(section.pos),
+        ...section, number: numbers.get(section.pos), node: editor.state.doc.nodeAt(section.pos),
       }));
     },
   }) ?? [];
