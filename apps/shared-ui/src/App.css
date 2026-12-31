@@ -327,8 +327,49 @@ body {
     padding-left: 1.6rem;
 }
 
+/* Bullets cycle with depth, unless a list sets --bullet for itself and below. */
 .tiptap ul {
-    list-style: disc;
+    list-style-type: var(--bullet, disc);
+}
+.tiptap :is(ul, ol) ul {
+    list-style-type: var(--bullet, circle);
+}
+.tiptap :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, square);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, disc);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, circle);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, square);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, disc);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, circle);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, square);
+}
+
+.tiptap ul[data-bullet-style="mixed"] {
+    --bullet: initial;
+}
+.tiptap ul[data-bullet-style="solid"] {
+    --bullet: disc;
+}
+.tiptap ul[data-bullet-style="hollow"] {
+    --bullet: circle;
+}
+.tiptap ul[data-bullet-style="square"] {
+    --bullet: square;
+}
+.tiptap ul[data-bullet-style="dash"] {
+    --bullet: "\2013  ";
 }
 
 .tiptap ol {
