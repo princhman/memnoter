@@ -216,24 +216,50 @@ test('inserted quotes and images leave the caret on one line below them', async 
         text: position => owner.insertTextQuote(editor, [{ text: 'Quoted', source }], { position }),
         image: position => owner.insertQuote(editor, { id: 'image', moduleId: 'quote-module', kind: 'image', status: 'draft', file, source }, { position }, () => {}, () => {}),
         menu: position => owner.insertImages(editor, [file], position),
+        drop: position => owner.insertImages(editor, [file], position, 'drop'),
       };
       const results = {};
+      const shape = () => editor.state.doc.content.content.map(node => node.type.name === 'paragraph' ? node.textContent : node.type.name).join(',');
       for (const [name, insert] of Object.entries(inserts)) {
-        for (const [where, html] of Object.entries({ end: '<p>Intro</p>', section: '<h1>A</h1><p>Intro</p><h1>B</h1><p>Body</p>', followed: '<p>Intro</p><p>Following</p>' })) {
+        for (const [where, html] of Object.entries({ end: '<p>Intro</p>', section: '<h1>A</h1><p>Intro</p><h1>B</h1><p>Body</p>', followed: '<p>Intro</p><p>Following</p>', heading: '<p>Intro</p><h1>B</h1><p>Body</p>', blank: '<p>Intro</p><p></p><p>Following</p>' })) {
           editor.commands.setContent(html);
           let position; editor.state.doc.descendants((node, pos) => { if (node.type.name === 'paragraph' && node.textContent === 'Intro') position = pos + node.nodeSize - 1; });
           editor.commands.setTextSelection(position);
           await insert(position);
           if (where !== 'followed') editor.commands.insertContent('typed');
-          results[`${name} ${where}`] = editor.state.doc.content.content.map(node => node.type.name === 'paragraph' ? node.textContent : node.type.name).join(',');
+          results[`${name} ${where}`] = shape();
+        }
+      }
+      // "Choose section" and "End of note" name a heading instead of a position.
+      const byHeading = {
+        text: headingId => owner.insertTextQuote(editor, [{ text: 'Quoted', source }], { headingId }),
+        image: headingId => owner.insertQuote(editor, { id: 'section', moduleId: 'quote-module', kind: 'image', status: 'draft', file, source }, { headingId }, () => {}, () => {}),
+      };
+      for (const [name, insert] of Object.entries(byHeading)) {
+        for (const [where, headingId] of [['chosen section', 'a'], ['end of note', null]]) {
+          editor.commands.setContent({ type: 'doc', content: [
+            { type: 'heading', attrs: { level: 1, 'data-toc-id': 'a' }, content: [{ type: 'text', text: 'A' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Intro' }] },
+            { type: 'heading', attrs: { level: 1, 'data-toc-id': 'b' }, content: [{ type: 'text', text: 'B' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Body' }] },
+          ] });
+          await insert(headingId);
+          editor.commands.insertContent('typed');
+          results[`${name} ${where}`] = shape();
         }
       }
       return results;
     });
-    for (const [name, block] of [['text', 'pdfTextQuote'], ['image', 'image'], ['menu', 'image']]) {
+    for (const [name, block] of [['text', 'pdfTextQuote'], ['image', 'image'], ['menu', 'image'], ['drop', 'image']]) {
       assert.equal(results[`${name} end`], `Intro,${block},typed`);
       assert.equal(results[`${name} section`], `heading,Intro,${block},typed,heading,Body`);
       assert.equal(results[`${name} followed`], `Intro,${block},Following`);
+      assert.equal(results[`${name} heading`], `Intro,${block},typed,heading,Body`);
+      assert.equal(results[`${name} blank`], `Intro,${block},typed,Following`);
+    }
+    for (const [name, block] of [['text', 'pdfTextQuote'], ['image', 'image']]) {
+      assert.equal(results[`${name} chosen section`], `heading,Intro,${block},typed,heading,Body`);
+      assert.equal(results[`${name} end of note`], `heading,Intro,heading,Body,${block},typed`);
     }
   } finally {
     await browser?.close();
