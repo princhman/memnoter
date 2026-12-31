@@ -45,6 +45,21 @@ export function renameContextBlock(tr: Transaction, from: string, to: string) {
   });
 }
 
+// Where each piece of a block's content that is still there now starts, last first.
+function* survivors(mapping: Mapping, node: Node, pos: number) {
+  for (let at = pos + node.nodeSize - 1; at > pos + 1; at--) {
+    const from = mapping.map(at - 1, 1);
+    if (mapping.map(at, -1) > from) yield from;
+  }
+}
+
+// The textblock around a position, which may be inside an inline formula.
+function textblockAt(doc: Node, at: number): number | null {
+  const $pos = doc.resolve(at);
+  for (let depth = $pos.depth; depth > 0; depth--) if ($pos.node(depth).isTextblock) return $pos.before(depth);
+  return null;
+}
+
 // Joining a chosen block onto the one above, or pressing Enter at its start,
 // parts its id from its text. Follow the text.
 export function carryContextBlocks(tr: Transaction, oldDoc: Node, mapping: Mapping, oldBlocks: Block[]) {
@@ -72,20 +87,17 @@ export function carryContextBlocks(tr: Transaction, oldDoc: Node, mapping: Mappi
     // Follow text that is still there, from the end: it survives a join, a
     // split at the start and a change of block type, which may delete a typed
     // marker at the start. A deleted block has none, so its link just drops.
-    let survivor: number | null = null;
-    for (let at = pos + node.nodeSize - 1; at > pos + 1 && survivor === null; at--) {
-      const from = mapping.map(at - 1, 1);
-      if (mapping.map(at, -1) > from) survivor = from;
-    }
-    if (survivor === null) continue;
-    const $pos = tr.doc.resolve(tr.mapping.map(survivor));
-    if (!$pos.depth || !$pos.parent.isTextblock || !("cardId" in $pos.parent.attrs)) continue;
-    const destination = $pos.parent.attrs.cardId;
+    const survivor = survivors(mapping, node, pos).next().value;
+    if (survivor === undefined) continue;
+    const at = textblockAt(tr.doc, tr.mapping.map(survivor));
+    const block = at === null ? null : tr.doc.nodeAt(at)!;
+    if (!block || !("cardId" in block.attrs)) continue;
+    const destination = block.attrs.cardId;
     if (destination === id) continue;
     if (typeof destination === "string" && destination) renameContextBlock(tr, id, destination);
     else {
       release();
-      tr.setNodeAttribute($pos.before(), "cardId", id);
+      tr.setNodeAttribute(at!, "cardId", id);
     }
   }
 }
@@ -94,7 +106,8 @@ export function carryContextBlocks(tr: Transaction, oldDoc: Node, mapping: Mappi
 // A block split off starts with only what its own clozes bring, and a block a
 // cloze leaves forgets it, so one typed there later starts without context.
 export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: Block[], cut?: ReadonlyMap<string, ReadonlySet<string>>) {
-  const image = (pos: number) => tr.mapping.map(mapping.map(pos, -1), -1);
+  // Map from inside the block: a move can put other blocks right before it.
+  const image = (pos: number) => textblockAt(tr.doc, tr.mapping.map(mapping.map(pos + 1, -1), -1));
   const existing = new Set(oldBlocks.map(({ pos }) => image(pos)));
   const added = new Set<number>();
   const arrived = new Map<number, ClozeContext>();
@@ -104,12 +117,12 @@ export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: 
     const context = validatedClozeContext(node.attrs.clozeContext);
     if (!context || !isCardBlock(node) || node.type.spec.code) continue;
     const source = image(pos);
-    const end = mapping.mapResult(pos + node.nodeSize - 1, -1);
-    if (!end.deletedAcross) tr.doc.nodesBetween(source, Math.max(source, tr.mapping.map(end.pos, -1)), (block, at) => {
-      if (!block.isTextblock) return true;
-      if (at > source && !existing.has(at)) added.add(at);
-      return false;
-    });
+    // Only blocks holding this block's text were split off it; blocks moved or
+    // put next to it keep their own context.
+    for (const survivor of survivors(mapping, node, pos)) {
+      const at = textblockAt(tr.doc, tr.mapping.map(survivor));
+      if (at !== null && at !== source && !existing.has(at)) added.add(at);
+    }
     for (const entry of clozeIdsOf(node, parseBlock(node))) {
       if (entry.from < 0 || cut?.get(node.attrs.cardId)?.has(entry.id)) continue;
       const mapped = mapping.mapResult(pos + 1 + entry.from, 1);
@@ -123,7 +136,7 @@ export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: 
       if (!ids) taken.set(target, ids = new Set());
       ids.add(moved.id);
       if (context[entry.id]) arrived.set(target, { ...arrived.get(target), [moved.id]: context[entry.id] });
-      if (target !== source) departed.set(source, [...departed.get(source) ?? [], entry.id]);
+      if (source !== null && target !== source) departed.set(source, [...departed.get(source) ?? [], entry.id]);
     }
   }
   const write = (pos: number, context: ClozeContext) => {
