@@ -739,7 +739,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       event.preventDefault();
       if (touch || touchBlocked || native || performance.now() < ignoreWheelUntil) return;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportHeight() : 1);
-      show((anchor ? preview : zoomValue.current) * Math.exp(-delta * 0.01), event);
+      const from = anchor ? preview : zoomValue.current;
+      // A mouse notch is one large delta: cap each event at 10 percentage points.
+      show(Math.max(from - .1, Math.min(from + .1, from * Math.exp(-delta * 0.01))), event);
     }
     function gesture(event: Event) {
       event.preventDefault();
