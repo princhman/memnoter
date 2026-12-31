@@ -68,7 +68,8 @@ async function run(t, file, scenarios) {
         } } });
       }, { base64: await docx() });
       await page.goto(`${origin}/files/word`);
-      await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
+      // The first load compiles the editor, which a busy CI runner can take several seconds over.
+      await page.getByRole('toolbar', { name: 'Document formatting' }).waitFor({ timeout: 20000 }).catch(async error => { console.error(await page.locator('body').innerText()); await page.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }); throw error; });
     };
     let toolbar;
     const menuItem = label => page.getByRole('menuitem', {
