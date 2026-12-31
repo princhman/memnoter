@@ -6,8 +6,8 @@ import { splitListItem } from "@tiptap/pm/schema-list";
 import type { EditorView } from "@tiptap/pm/view";
 import { changesOutsideSection, getFocusedSectionRange } from "../section-focus";
 
-// Leaves the caret on a line under an inserted image or PDF quote, adding one
-// unless a paragraph already follows.
+// Leaves the caret at the start of the paragraph under an inserted image or PDF
+// quote, adding an empty one only if no paragraph follows.
 export function addLineAfterInsertedBlock(tr: Transaction) {
   const { image, paragraph, pdfTextQuote } = tr.doc.type.schema.nodes;
   let end = -1;
@@ -24,7 +24,7 @@ export function addLineAfterInsertedBlock(tr: Transaction) {
   if (next?.type !== paragraph) {
     if (!after.parent.canReplaceWith(after.index(), after.index(), paragraph)) return false;
     tr.insert(end, paragraph.create());
-  } else if (next.content.size) return false;
+  }
   tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView();
   return true;
 }

@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 import { browserHarness, installTestBridge } from './support/browser.mjs';
 
-test('text quotes insert atomically through the normal note owner and survive HTML and Yjs', async () => {
+for (const engine of [chromium, webkit]) test(`text quotes insert atomically through the normal note owner and survive HTML and Yjs (${engine.name()})`, async () => {
   const { createServer } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
-    await server.listen(); browser = await chromium.launch({ headless: true });
+    await server.listen(); browser = await engine.launch({ headless: true });
     const page = await browser.newPage();
-    if (process.env.PDF_CPU_LOAD) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 6 });
+    if (process.env.PDF_CPU_LOAD && engine === chromium) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 6 });
     page.on('pageerror', console.error);
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()};
       window.receipts = []; window.uploads = 0;
@@ -136,13 +136,13 @@ test('text quotes insert atomically through the normal note owner and survive HT
   } finally { await browser?.close(); await server.close(); }
 });
 
-test('End of note reveals a text quote from section focus and keeps a rejected draft', async () => {
+for (const engine of [chromium, webkit]) test(`End of note reveals a text quote from section focus and keeps a rejected draft (${engine.name()})`, async () => {
   const { createServer } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
     await server.listen();
-    browser = await chromium.launch();
+    browser = await engine.launch();
     const page = await browser.newPage();
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()};
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
@@ -191,13 +191,13 @@ test('End of note reveals a text quote from section focus and keeps a rejected d
   }
 });
 
-test('inserted quotes and images leave the caret on one line below them', async () => {
+for (const engine of [chromium, webkit]) test(`inserted quotes and images leave the caret on one line below them (${engine.name()})`, async () => {
   const { createServer } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: 'error' });
   let browser;
   try {
     await server.listen();
-    browser = await chromium.launch();
+    browser = await engine.launch();
     const page = await browser.newPage();
     await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()};
       window.installTestBridge({ tauri: { invoke: async (command, args) => {
@@ -226,7 +226,7 @@ test('inserted quotes and images leave the caret on one line below them', async 
           let position; editor.state.doc.descendants((node, pos) => { if (node.type.name === 'paragraph' && node.textContent === 'Intro') position = pos + node.nodeSize - 1; });
           editor.commands.setTextSelection(position);
           await insert(position);
-          if (where !== 'followed') editor.commands.insertContent('typed');
+          editor.commands.insertContent('typed');
           results[`${name} ${where}`] = shape();
         }
       }
@@ -253,7 +253,7 @@ test('inserted quotes and images leave the caret on one line below them', async 
     for (const [name, block] of [['text', 'pdfTextQuote'], ['image', 'image'], ['menu', 'image'], ['drop', 'image']]) {
       assert.equal(results[`${name} end`], `Intro,${block},typed`);
       assert.equal(results[`${name} section`], `heading,Intro,${block},typed,heading,Body`);
-      assert.equal(results[`${name} followed`], `Intro,${block},Following`);
+      assert.equal(results[`${name} followed`], `Intro,${block},typedFollowing`);
       assert.equal(results[`${name} heading`], `Intro,${block},typed,heading,Body`);
       assert.equal(results[`${name} blank`], `Intro,${block},typed,Following`);
     }
@@ -384,13 +384,13 @@ for (const engine of [chromium, webkit]) test(`several images stay in selection 
       const settle = () => new Promise(resolve => setTimeout(resolve, 600));
       // html, then the text the caret follows and how far into it.
       const places = {
-        end: ['<p>Intro</p>', 'Intro', 5], empty: ['<p>Intro</p><p></p>', '', 0], middle: ['<p>Intro</p>', 'Intro', 2],
+        start: ['<p>Intro</p>', 'Intro', 0], end: ['<p>Intro</p>', 'Intro', 5], empty: ['<p>Intro</p><p></p>', '', 0], middle: ['<p>Intro</p>', 'Intro', 2],
         text: ['<p>Intro</p><p>Following</p>', 'Intro', 5], list: ['<p>Intro</p><ul><li><p>Item</p></li></ul>', 'Intro', 5],
         image: ['<p>Intro</p><img src="data:image/png;base64,AAAA" alt="old">', 'Intro', 5],
         heading: ['<p>Intro</p><h1>B</h1><p>Body</p>', 'Intro', 5],
       };
       const results = {};
-      for (const [transfer, batch] of [[undefined, ['a', 'b']], ['paste', ['a', 'b', 'c']], ['drop', ['a', 'b', 'c']], ['drop', ['a', 'b']], ['paste', ['a', 'b']], [undefined, ['a', 'b', 'c']]]) {
+      for (const [transfer, batch] of [[undefined, ['a']], ['paste', ['a']], ['drop', ['a']], [undefined, ['a', 'b']], ['paste', ['a', 'b', 'c']], ['drop', ['a', 'b', 'c']], ['drop', ['a', 'b']], ['paste', ['a', 'b']], [undefined, ['a', 'b', 'c']]]) {
         for (const [where, [html, text, offset]] of Object.entries(places)) {
           editor.commands.setContent(html);
           let position; editor.state.doc.descendants((node, pos) => { if (position === undefined && node.type.name === 'paragraph' && node.textContent === text) position = pos + 1 + offset; });
@@ -398,7 +398,10 @@ for (const engine of [chromium, webkit]) test(`several images stay in selection 
           await settle();
           const start = shape();
           await owner.insertImages(editor, files(batch), position, transfer);
-          if (where !== 'text' && where !== 'middle') editor.commands.insertContent('typed');
+          // Type, then paste, as keys would: a selected image must survive both.
+          editor.view.someProp('handleTextInput', handle => handle(editor.view, editor.state.selection.from, editor.state.selection.to, 'typed'))
+            || editor.view.dispatch(editor.state.tr.insertText('typed'));
+          editor.view.pasteText('PASTED');
           const after = shape();
           while (editor.can().undo() && shape() !== start) editor.commands.undo();
           results[`${transfer ?? 'menu'} ${batch.length} ${where}`] = { after, restored: shape() === start };
@@ -418,9 +421,10 @@ for (const engine of [chromium, webkit]) test(`several images stay in selection 
       const [, count, where] = key.split(' ');
       const images = ['a', 'b', 'c'].slice(0, count).join(',');
       const expected = {
-        end: `Intro,${images},typed`, empty: `Intro,${images},typed`, middle: `In,${images},tro`,
-        text: `Intro,${images},Following`, list: `Intro,${images},typed,bulletList`, image: `Intro,${images},typed,old`,
-        heading: `Intro,${images},typed,heading,Body`,
+        start: `${images},typedPASTEDIntro`, end: `Intro,${images},typedPASTED`, empty: `Intro,${images},typedPASTED`,
+        middle: `In,${images},typedPASTEDtro`, text: `Intro,${images},typedPASTEDFollowing`,
+        list: `Intro,${images},typedPASTED,bulletList`, image: `Intro,${images},typedPASTED,old`,
+        heading: `Intro,${images},typedPASTED,heading,Body`,
       }[where];
       // The editor keeps an empty last paragraph after a final list or image.
       assert.equal(after.replace(/,$/, ''), expected, key);
