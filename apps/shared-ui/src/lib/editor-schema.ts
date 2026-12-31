@@ -72,6 +72,7 @@ type NoteExtensionOptions = {
   onFirstRender?: () => void;
   sidebarSectionsEnabled?: () => boolean;
   withCardTransfers?: WithCardTransfers;
+  onEditContext?: (editor: Editor, cardId: string) => void;
 };
 
 // Every editor of a note's Yjs document must share these: an editor whose
@@ -88,6 +89,7 @@ export function noteExtensions({
   onFirstRender,
   sidebarSectionsEnabled = () => false,
   withCardTransfers,
+  onEditContext,
 }: NoteExtensionOptions) {
   return [
     StarterKit.extend({
@@ -146,7 +148,7 @@ export function noteExtensions({
     TextSelectionHighlight,
     ui.inlineMath ?? InlineMath,
     ui.mathBlock ?? MathBlock,
-    ...(markdown ? [] : [reduced ? Flashcards.extend({ addCommands: () => ({}), addKeyboardShortcuts: () => ({}), addProseMirrorPlugins: () => [] }) : withCardTransfers ? Flashcards.configure({ withCardTransfers }) : Flashcards]),
+    ...(markdown ? [] : [reduced ? Flashcards.extend({ addCommands: () => ({}), addKeyboardShortcuts: () => ({}), addProseMirrorPlugins: () => [] }) : Flashcards.configure({ withCardTransfers, onEditContext })]),
     ...(markdown ? [] : [ui.pdfTextQuote ?? PdfTextQuote]),
     ...FoldableBlock.map(extension => markdown && extension.name === "detailsContent" ? extension.extend({
       content: "block+",
