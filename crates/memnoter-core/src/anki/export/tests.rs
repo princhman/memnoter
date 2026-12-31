@@ -428,3 +428,68 @@ fn csv_quotes_text_and_cancellation_preserves_an_existing_file() {
     assert!(result.is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
 }
+
+// Sibling clozes with their own context cannot share one Anki note's text.
+#[test]
+fn siblings_with_different_context_export_as_their_own_basic_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path()).unwrap();
+    core.db
+        .lock()
+        .unwrap()
+        .execute("insert into modules(id,name) values ('m','Biology')", [])
+        .unwrap();
+    let text = |text: &str| json!({ "type":"text", "text":text });
+    let block = |children: serde_json::Value| json!({ "type":"block", "children":children });
+    let card = |id: &str, target: usize, context: &str| {
+        let answers = ["Paris", "France"];
+        let face = |reveal: bool| {
+            let cloze = |index: usize| match (index == target, reveal) {
+                (true, false) => json!({ "type":"blank" }),
+                (true, true) => json!({ "type":"cloze", "children":[text(answers[index])] }),
+                (false, false) => json!({ "type":"hidden", "children":[text(answers[index])] }),
+                (false, true) => text(answers[index]),
+            };
+            json!([
+                block(json!([cloze(0), text(" is in "), cloze(1)])),
+                block(json!([text(context)])),
+            ])
+        };
+        serde_json::from_value::<crate::cards::CardContent>(
+            json!({"id":id,"kind":"cloze","front":face(false),"back":face(true),"section":[]}),
+        )
+        .unwrap()
+    };
+    let cards = vec![
+        card("cloze:c1", 0, "City fact"),
+        card("cloze:c2", 1, "Country fact"),
+    ];
+    crate::cards::sync_cards(&core.db, "m".into(), cards, None).unwrap();
+    let output = dir.path().join("out.apkg");
+    let report = write(
+        &core,
+        &output,
+        Format::Anki,
+        Scope::Module { id: "m".into() },
+        false,
+    );
+    assert_eq!(report.simplified_cards, 2);
+    let archive = AnkiArchive::open(&output).unwrap();
+    let fronts: Vec<String> = read_package(&archive)
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| match &item.content {
+            AnkiContent::Basic { front, .. } => front.clone(),
+            AnkiContent::Cloze { text, .. } => text.clone(),
+            _ => panic!("unexpected note"),
+        })
+        .collect();
+    assert_eq!(fronts.len(), 2);
+    assert!(fronts
+        .iter()
+        .any(|note| note.contains("City fact") && !note.contains("Country fact")));
+    assert!(fronts
+        .iter()
+        .any(|note| note.contains("Country fact") && !note.contains("City fact")));
+}

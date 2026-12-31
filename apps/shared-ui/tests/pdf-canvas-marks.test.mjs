@@ -47,3 +47,14 @@ test('a heavily drawn PDF stays within the existing 32 MiB library budget', t =>
   assert.ok(bytes < 8 * 1024 * 1024, `2000 strokes encoded to ${bytes} bytes`);
   assert.equal(readPdfCanvasMarks(copy(doc)).length, 2000);
 });
+test('a resized text box keeps its width; an untouched or reset one has none', () => {
+  const doc = new Y.Doc();
+  const id = createPdfCanvasMark(doc, { kind: 'text', page: 1, color: '#9333ea', x: 0.1, y: 0.2, body: 'Wrap me' });
+  assert.equal('width' in readPdfCanvasMarks(doc)[0], false);
+  updatePdfTextBox(doc, id, { width: 0.5 });
+  updatePdfTextBox(doc, id, { body: 'Edited later' });
+  assert.equal(readPdfCanvasMarks(copy(doc))[0].width, 0.5);
+  assert.throws(() => updatePdfTextBox(doc, id, { width: 0 }));
+  updatePdfTextBox(doc, id, { width: null });
+  assert.equal('width' in readPdfCanvasMarks(copy(doc))[0], false);
+});

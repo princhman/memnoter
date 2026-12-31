@@ -8,7 +8,7 @@ import {
   ListChecks, ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
   BetweenVerticalStart, BookMinus, BookPlus, Braces, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
-  ListOrdered, ListTodo, Mic, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
+  ListOrdered, ListPlus, ListTodo, Mic, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
   Table2, Trash2, Type, Volume2, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
@@ -90,6 +90,9 @@ export const clozeSelectionActions: InsertItem[] = [
   { group: "Flashcards", title: "Cloze", notesShortcut: "card.cloze", icon: Braces, keywords: [], hint: "Hide the selection", retainSelection: true,
     when: editor => "makeCloze" in editor.commands && editor.can().makeCloze(),
     run: editor => { editor.chain().focus().makeCloze().run(); } },
+  { group: "Flashcards", title: "Edit context", icon: ListPlus, keywords: [], hint: "Show more of the note in review", retainSelection: true,
+    when: editor => "editClozeContext" in editor.commands && editor.can().editClozeContext(),
+    run: editor => { editor.commands.editClozeContext(); } },
 ];
 
 // Listed in display order; a group label shows above its first item.

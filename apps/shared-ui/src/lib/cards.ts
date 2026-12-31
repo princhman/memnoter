@@ -379,6 +379,106 @@ function cardsOfBlock(node: Node, blockId: string) {
   });
 }
 
+// Extra blocks a cloze shows in review, by the cloze's id within its block
+// ("math" for a formula). Blocks are named by their stable `cardId`, so the
+// review follows later edits to them.
+export type ClozeContext = Record<string, string[]>;
+
+// Attributes can come from pasted HTML or persisted documents, not just us.
+export function validatedClozeContext(value: unknown): ClozeContext | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const entries = Object.entries(value).flatMap(([clozeId, blocks]) => {
+    const ids = Array.isArray(blocks) ? [...new Set<string>(blocks.filter((id) => typeof id === "string" && id.length > 0))] : [];
+    return ids.length ? [[clozeId, ids] as const] : [];
+  });
+  return entries.length ? Object.fromEntries(entries) : null;
+}
+
+// Every block some cloze shows as context.
+export function contextBlockIds(doc: Node): Set<string> {
+  const ids = new Set<string>();
+  doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    for (const blocks of Object.values(validatedClozeContext(node.attrs.clozeContext) ?? {})) {
+      for (const id of blocks) ids.add(id);
+    }
+    return false;
+  });
+  return ids;
+}
+
+// Paragraphs and bullets, and formulas, can be chosen as context.
+export function isContextBlock(node: Node) {
+  return (node.type.name === "paragraph" || node.type.name === "mathBlock") && node.textContent.trim().length > 0;
+}
+
+// The cloze ids, within their block, of the parsed clozes at `targets`.
+export function localClozeIds(node: Node, targets: number[]): string[] {
+  const blockId = node.attrs.cardId;
+  if (node.type.spec.code) return [MATH_CLOZE_ID];
+  return blockCardIds(node, blockId, parseBlock(node)).flatMap((entry, index) => {
+    const parsed = entry && targets.includes(index) ? parseCardId(entry.id) : null;
+    return parsed?.kind === "cloze" ? [parsed.clozeId] : [];
+  });
+}
+
+// The blocks chosen for any of a card's clozes.
+function clozeContextOf(node: Node, context: ClozeContext, targets: number[]) {
+  return [...new Set(localClozeIds(node, targets).flatMap((id) => context[id] ?? []))];
+}
+
+// A cloze card's block and what its context editor needs, or null if it is gone.
+export function findClozeCard(doc: Node, cardId: string) {
+  const parsed = parseCardId(cardId);
+  if (parsed.kind !== "cloze") return null;
+  let found: { node: Node; pos: number; localIds: string[]; chosen: string[]; shown: number[] } | null = null;
+  doc.descendants((node, pos) => {
+    if (found || !node.isTextblock) return !found;
+    if (node.attrs.cardId !== parsed.blockId || !isCardBlock(node)) return false;
+    const card = cardsOfBlock(node, parsed.blockId).find(({ id }) => id === cardId);
+    if (!card) return false;
+    const context = validatedClozeContext(node.attrs.clozeContext);
+    const note = clozeNotesOf(doc).find(({ from, to }) => pos >= from && pos < to);
+    found = {
+      node, pos,
+      localIds: localClozeIds(node, card.targets),
+      chosen: context ? clozeContextOf(node, context, card.targets) : [],
+      // Blocks every review of this card shows anyway.
+      shown: note ? textblocksIn(doc, note) : [pos],
+    };
+    return false;
+  });
+  return found as { node: Node; pos: number; localIds: string[]; chosen: string[]; shown: number[] } | null;
+}
+
+// What a cloze card's context can be chosen from, in document order: the
+// blocks every review shows are `fixed`.
+export function clozeContextChoices(doc: Node, cardId: string) {
+  const card = findClozeCard(doc, cardId);
+  if (!card) return null;
+  const headings = outline(doc);
+  let next = 0;
+  const choices: { pos: number; node: Node; section: string; fixed: boolean; chosen: boolean; segments: Segment[] }[] = [];
+  doc.descendants((node, pos) => {
+    while (headings[next]?.pos <= pos) next++;
+    if (!node.isTextblock) return true;
+    const fixed = card.shown.includes(pos);
+    const chosen = !fixed && card.chosen.includes(node.attrs.cardId);
+    // A chosen block stays listed even if it became a heading or lost its text.
+    if (fixed || chosen || isContextBlock(node)) {
+      const heading = headings[next - 1];
+      choices.push({
+        pos, node, fixed,
+        section: heading ? [...heading.ancestors, heading].map(({ title }) => title).join(" / ") : "",
+        chosen,
+        segments: blocksSide(doc, [pos], -1, [], true),
+      });
+    }
+    return false;
+  });
+  return choices;
+}
+
 // The cards stored for a block, as `extractCards` names them.
 // A cloze card's answers, or null for other cards.
 function answerParts(back: CardPayload): Segment[] | null {
@@ -457,12 +557,12 @@ function listPlace(doc: Node, pos: number): { depth?: number; marker?: "bullet" 
   return { ...(depth ? { depth } : {}), ...(marker !== undefined ? { marker } : {}) };
 }
 
-// One side of a cloze card in a note: every block of the note, with the
-// card's own clozes asked and the note's other clozes handled as in a block.
-function noteSide(doc: Node, note: ClozeNote, cardPos: number, targets: number[], reveal: boolean): Segment[] {
-  const blocks: Segment[] = [];
-  doc.nodesBetween(note.from, note.to, (node, pos) => {
-    if (!node.isTextblock) return true;
+// One side of a cloze card shown with other blocks: its note's or its chosen
+// context, in document order, with the card's own clozes asked and the other
+// blocks' clozes handled as in a block.
+function blocksSide(doc: Node, positions: number[], cardPos: number, targets: number[], reveal: boolean): Segment[] {
+  return positions.flatMap((pos): Segment[] => {
+    const node = doc.nodeAt(pos)!;
     let children: Segment[];
     if (node.type.name === "mathBlock") {
       const math = displayMath(node);
@@ -477,10 +577,18 @@ function noteSide(doc: Node, note: ClozeNote, cardPos: number, targets: number[]
         ? clozeSide(node, syntax, pos === cardPos ? targets : [], reveal)
         : segmentsOf(unitsOf(node, true).filter(unit => reveal || unit.type !== "image" || !isBackMedia(unit.alt)));
     }
-    if (children.length) blocks.push({ type: "block", children, ...listPlace(doc, pos) });
+    return children.length ? [{ type: "block", children, ...listPlace(doc, pos) }] : [];
+  });
+}
+
+function textblocksIn(doc: Node, { from, to }: Range) {
+  const positions: number[] = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isTextblock) return true;
+    positions.push(pos);
     return false;
   });
-  return blocks;
+  return positions;
 }
 
 export type CardGroup = Range & {
@@ -553,6 +661,15 @@ export function extractCards(doc: Node): ExtractedCard[] {
   const headings = outline(doc);
   const groups = cardGroupsOf(doc);
   let headingIndex = -1;
+  // Where each block chosen as context is now; a deleted one is left out.
+  const wanted = contextBlockIds(doc);
+  const contextPositions = new Map<string, number>();
+  if (wanted.size) doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    const id = node.attrs.cardId;
+    if (wanted.has(id) && !contextPositions.has(id)) contextPositions.set(id, pos);
+    return false;
+  });
   doc.descendants((node, pos) => {
     while (headings[headingIndex + 1]?.pos <= pos) headingIndex++;
     // A heading card belongs to its ancestors; inline content belongs to the
@@ -587,9 +704,14 @@ export function extractCards(doc: Node): ExtractedCard[] {
     if (!isCardBlock(node) || typeof blockId !== "string" || seen.has(blockId)) return true;
     seen.add(blockId);
     const note = notes.find(({ from, to }) => pos >= from && pos < to);
-    cards.push(...cardsOfBlock(node, blockId).map(({ targets, ...card }) => note && card.kind === "cloze"
-      ? { ...card, section, front: noteSide(doc, note, pos, targets, false), back: noteSide(doc, note, pos, targets, true) }
-      : { ...card, section }));
+    const context = validatedClozeContext(node.attrs.clozeContext);
+    cards.push(...cardsOfBlock(node, blockId).map(({ targets, ...card }) => {
+      if (card.kind !== "cloze") return { ...card, section };
+      const chosen = context ? clozeContextOf(node, context, targets).flatMap((id) => contextPositions.get(id) ?? []) : [];
+      if (!note && !chosen.length) return { ...card, section };
+      const positions = [...new Set([...(note ? textblocksIn(doc, note) : [pos]), ...chosen])].sort((a, b) => a - b);
+      return { ...card, section, front: blocksSide(doc, positions, pos, targets, false), back: blocksSide(doc, positions, pos, targets, true) };
+    }));
     return true;
   });
   return cards;

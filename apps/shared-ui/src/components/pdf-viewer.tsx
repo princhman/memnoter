@@ -4,7 +4,7 @@ import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
 import { PDF_CANVAS_MARGIN, PdfCanvasLayer, writingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
 import { Popover } from "@base-ui/react/popover";
 import { COLORS, InkChoices, InkDot } from "./ink-choices";
-import { type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
+import { type PdfCanvasMark, type PdfCanvasMarkInput, type PdfTextBoxPatch } from "@/lib/pdf-canvas-marks";
 import { toast } from "sonner";
 import { registerQuestionCrop, useBankGate, type CropDraft } from "@/lib/question-bank";
 import { QuestionCropDialog } from "./question-crop-dialog";
@@ -253,7 +253,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const [inkColor, setInkColor] = useState(COLORS[0].value);
   const [inkWidth, setInkWidth] = useState(2.5);
   type CanvasEdit = { id: string; input: PdfCanvasMarkInput; kind: "create" | "remove" }
-    | { id: string; kind: "move"; before: InkPoint; after: InkPoint };
+    | { id: string; kind: "geometry"; before: PdfTextBoxPatch; after: PdfTextBoxPatch };
   const undo = useRef<CanvasEdit[]>([]);
   const redo = useRef<typeof undo.current>([]);
   const [, updateHistory] = useState(0);
@@ -262,12 +262,12 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     remove(mark) { const current = annotations.removeMark(mark.id); undo.current.push({ id: mark.id, input: current ?? mark, kind: "remove" }); redo.current = []; updateHistory(n => n + 1); },
     update(id, patch) {
       annotations.updateTextBox(id, patch);
-      for (const entry of undo.current) if (entry.id === id && entry.kind !== "move" && entry.input.kind === "text") entry.input = { ...entry.input, ...patch };
+      for (const entry of undo.current) if (entry.id === id && entry.kind !== "geometry" && entry.input.kind === "text") entry.input = { ...entry.input, ...patch };
     },
-    move(id, before, after) {
-      if (before.x === after.x && before.y === after.y) return;
+    reshape(id, before, after) {
+      if (before.x === after.x && before.y === after.y && before.width === after.width) return;
       annotations.updateTextBox(id, after);
-      undo.current.push({ kind: "move", id, before, after });
+      undo.current.push({ kind: "geometry", id, before, after });
       redo.current = [];
       updateHistory(n => n + 1);
     },
@@ -277,7 +277,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     const to = back ? redo : undo;
     const entry = from.current.pop();
     if (!entry) return;
-    if (entry.kind === "move") {
+    if (entry.kind === "geometry") {
       annotations.updateTextBox(entry.id, back ? entry.before : entry.after);
     } else if ((entry.kind === "create") === back) {
       const current = annotations.removeMark(entry.id);
@@ -449,7 +449,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       if (mark.kind === "text") {
         const x = (mark.x - 0.5) * width;
         left = Math.max(left, -x);
-        right = Math.max(right, x + pdfTextBoxWidth(zoom, canvasTool === "text"));
+        right = Math.max(right, x + pdfTextBoxWidth(zoom, canvasTool === "text", mark.width === undefined ? undefined : mark.width * width));
       } else {
         for (const point of mark.points) {
           left = Math.max(left, (0.5 - point.x + mark.width / 2) * width);
@@ -739,7 +739,9 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       event.preventDefault();
       if (touch || touchBlocked || native || performance.now() < ignoreWheelUntil) return;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportHeight() : 1);
-      show((anchor ? preview : zoomValue.current) * Math.exp(-delta * 0.01), event);
+      const from = anchor ? preview : zoomValue.current;
+      // A mouse notch is one large delta: cap each event at 10 percentage points.
+      show(Math.max(from - .1, Math.min(from + .1, from * Math.exp(-delta * 0.01))), event);
     }
     function gesture(event: Event) {
       event.preventDefault();
