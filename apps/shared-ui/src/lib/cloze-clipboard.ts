@@ -4,7 +4,8 @@ import type { EditorView } from "@tiptap/pm/view";
 import { CellSelection, handlePaste as pasteTableCells } from "@tiptap/pm/tables";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { clozeCardId } from "./card-id.ts";
-import { changedRanges, clozeIdsOf, extractCards, isCardBlock, parseBlock, validatedClozeGroups, type Range } from "./cards.ts";
+import { changedRanges, blockIdOf, clozeIdsOf, extractCards, isCardBlock, parseBlock, validatedClozeContext, validatedClozeGroups, type Range } from "./cards.ts";
+import { renameContextBlock } from "./cloze-context.ts";
 
 export type CardTransfer = { op: string; from: string; to: string };
 export type WithCardTransfers = (moves: CardTransfer[], dispatch: () => void) => void;
@@ -46,6 +47,7 @@ type Cut = {
   text: string;
   formula: boolean;
   content: string[];
+  context: (string[] | undefined)[];
   cards: { id: string; members: number[] }[];
 };
 
@@ -116,6 +118,7 @@ export function clozeClipboard(withTransfers: WithCardTransfers = (_moves, dispa
         tr.setNodeAttribute(pos, "cardId", null);
         tr.setNodeAttribute(pos, "clozeIds", null);
         tr.setNodeAttribute(pos, "clozeGroups", null);
+        tr.setNodeAttribute(pos, "clozeContext", null);
       });
       const token = crypto.randomUUID();
       const { dom, text } = view.serializeForClipboard(slice);
@@ -130,7 +133,8 @@ export function clozeClipboard(withTransfers: WithCardTransfers = (_moves, dispa
       view.dispatch(tr.setMeta(clozeCutKey, removed).setMeta("uiEvent", "cut").scrollIntoView());
       history?.stopCapturing();
       const formula = clozes.length === 1 && selection.$from.parent.type.name === "mathBlock" && selection.$from.sameParent(selection.$to);
-      latestCut = { token, text, formula, content: copied.map(cloze => cloze.content), cards, claimed: false };
+      latestCut = { token, text, formula, content: copied.map(cloze => cloze.content),
+        context: copied.map(({ block, localId }) => validatedClozeContext(block.attrs.clozeContext)?.[localId]), cards, claimed: false };
       return true;
     },
     paste(view: EditorView, event: ClipboardEvent, slice: Slice) {
@@ -226,6 +230,26 @@ export function assignPastedClozes(tr: Transaction, { cut, inserted, moves }: Pa
     if (groups.length || block.attrs.clozeGroups) tr.setNodeAttribute(pos, "clozeGroups", groups.length ? groups : null);
   }
 
+  if (matches) {
+    for (const [index, { pos, content }] of clozes.entries()) {
+      const context = cut.context[index];
+      if (!context || content !== cut.content[index]) continue;
+      tr.setNodeAttribute(pos, "clozeContext", {
+        ...validatedClozeContext(tr.doc.nodeAt(pos)!.attrs.clozeContext), [newIds[index]]: context,
+      });
+    }
+  }
+
+  // A moved cloze block has a new id; other clozes may show it as context.
+  const present = new Set<unknown>();
+  tr.doc.descendants(node => {
+    if (node.isTextblock) present.add(node.attrs.cardId);
+    return !node.isTextblock;
+  });
+  for (const [from, to] of targets) {
+    if (!present.has(blockIdOf(from)) && blockIdOf(from) !== blockIdOf(to)) renameContextBlock(tr, blockIdOf(from), blockIdOf(to));
+  }
+
   if (!targets.size) return;
   const active = new Set(extractCards(tr.doc).map(card => card.id));
   for (const [from, to] of targets) {
@@ -237,6 +261,6 @@ export function assignPastedClozes(tr: Transaction, { cut, inserted, moves }: Pa
 // clipboard data from a previous launch all go through this same path.
 export function renewClipboardClozeBlock(node: Node) {
   return isCardBlock(node) && (node.attrs.clozeIds !== null || parseBlock(node).cards.some(card => card.kind === "cloze"))
-    ? node.type.create({ ...node.attrs, cardId: null }, node.content, node.marks)
+    ? node.type.create({ ...node.attrs, cardId: null, ...("clozeContext" in node.attrs ? { clozeContext: null } : {}) }, node.content, node.marks)
     : node;
 }

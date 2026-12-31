@@ -33,6 +33,7 @@ import { redo as yRedo, undo as yUndo } from "@tiptap/y-tiptap";
 import { useNativeHistory } from "@/lib/native-history";
 import { HeadingActionOverlay } from "@/components/heading-action-overlay";
 import { TextBubbleMenu } from "@/components/text-bubble-menu";
+import { ClozeContextDialog, requestClozeContext } from "@/components/cloze-context-dialog";
 import { LinkMenu } from "@/components/link-menu";
 import { useActiveEditor } from "@/lib/active-editor-context";
 import { startClip } from "@/lib/audio-clip";
@@ -231,6 +232,8 @@ export function useNoteEditor({
         markdown,
         sidebarSectionsEnabled,
         withCardTransfers,
+        // The picker is only mounted in the desktop editor.
+        onEditContext: host.isNative ? undefined : requestClozeContext,
         scrollContainer: () => element.current ? host.scrollContainer(element.current) : null,
         ui: {
           ...(mentionModuleId ? { mention: MentionView } : {}),
@@ -360,6 +363,7 @@ export function DesktopNoteEditor({ editor, tocStore, outlineKey, numbered, mark
     {wrapContent ? wrapContent(content) : content}
     <TextBubbleMenu editor={editor} notesShortcuts flashcards={!markdown} />
     <LinkMenu editor={editor} relativeLinks={markdown} />
+    {!markdown && <ClozeContextDialog editor={editor} />}
     {!hideOutline && <TableOfContents moduleId={outlineKey} editor={editor} store={tocStore} numbered={numbered} sectionFocus={!markdown} />}
   </>;
 }

@@ -1,16 +1,19 @@
 import { enterGroupAnswer, insertGroupCard, makeGroupCard, removeGroupCard, type GroupKind } from "./group-card-commands";
 import { action } from "./shortcuts.ts";
 import { isImageNode } from "./cards.ts";
+import { clozeCardId, parseCardId } from "./card-id.ts";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { renewImageIdentity } from "./occlusion.ts";
 import { Extension } from "@tiptap/core";
+import type { Editor } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { AddMarkStep, AddNodeMarkStep, AttrStep, Mapping, RemoveMarkStep, RemoveNodeMarkStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { renderKatex } from "./inline-math.ts";
-import { cardGroupsOf, groupOpener, isCardBlock, cardIdsOf, changedRanges, clozeIdsOf, clozeNotesOf, parseBlock, planCardIds, validatedClozeIds, validatedClozeGroups, validatedClozeNote, type ClozeId, type ClozeNote, type Range, type Segment } from "./cards.ts";
+import { cardGroupsOf, groupOpener, isCardBlock, cardIdsOf, changedRanges, clozeIdsOf, clozeNotesOf, localClozeIds, parseBlock, planCardIds, validatedClozeIds, validatedClozeGroups, validatedClozeNote, validatedClozeContext, type ClozeId, type ClozeNote, type Range, type Segment } from "./cards.ts";
+import { carryClozeContext, carryContextBlocks, renameContextBlock } from "./cloze-context.ts";
 import { assignPastedClozes, clozeClipboard, clozeCutKey, clozePasteKey, renewClipboardClozeBlock, type WithCardTransfers } from "./cloze-clipboard.ts";
 import { CardState, formatInterval } from "./fsrs.ts";
 import { CARD_FLAGS } from "./card-flags.ts";
@@ -37,6 +40,9 @@ declare module "@tiptap/core" {
       splitClozeNote: (noteId: string) => ReturnType;
       // Remove the braces of the cloze holding the selection, keeping its text.
       removeCloze: () => ReturnType;
+      // Ask which other blocks a cloze card shows in review: the card's, or the
+      // one at the selection. Only where the editor offers it.
+      editClozeContext: (cardId?: string) => ReturnType;
       // Show when the note's cards are due and were last reviewed, as of `now`.
       // With `edit`, the dots also suspend and flag cards.
       setCardSchedules: (schedules: CardSchedule[], now: number, edit?: EditCards) => ReturnType;
@@ -59,7 +65,7 @@ export type CardSchedule = {
 export type EditCards = (cardIds: string[], edits: CardStateEdit[]) => void;
 export type Schedules = { byId: Map<string, CardSchedule>; now: number; edit?: EditCards };
 
-type DotEntry = { answer: string | null; parts?: Segment[] | null; schedule: CardSchedule | undefined };
+type DotEntry = { id?: string; answer: string | null; parts?: Segment[] | null; schedule: CardSchedule | undefined };
 
 // A suspended card is never due.
 export function hasDueCard(entries: DotEntry[], now: number) {
@@ -177,6 +183,13 @@ function cardControls(card: CardSchedule, edit: EditCards, reposition: () => voi
   return [controls, flags];
 }
 
+// Widgets are built without the editor, so the extension leaves the way to
+// open the context editor in its plugin state.
+function contextEditor(view: EditorView) {
+  return view.editable ? contextKey.getState(view.state) : undefined;
+}
+const contextKey = new PluginKey<((cardId: string) => void) | undefined>("clozeContextEditor");
+
 // A small margin dot with each card's schedule shown on hover, and an
 // optional action at the foot of its popup.
 export function cardInfo(
@@ -185,6 +198,7 @@ export function cardInfo(
   now: () => number,
   action: { label: string; run: () => void } | null,
   edit?: EditCards,
+  context?: (cardId: string) => void,
 ) {
   const info = document.createElement("span");
   info.className = "card-info";
@@ -225,12 +239,13 @@ export function cardInfo(
       popup.style.top = `${Math.max(top, Math.min(anchor.bottom, bottom - size.height)) - anchor.top}px`;
       popup.style.left = `${Math.max(left, Math.min(anchor.left, right - size.width)) - anchor.left}px`;
     };
-    const interactive = !!action || !!edit && saved.length > 0;
+    const contextual = !!context && entries.some(({ id }) => id && parseCardId(id).kind === "cloze");
+    const interactive = !!action || contextual || !!edit && saved.length > 0;
     popup.setAttribute("role", interactive ? "dialog" : "tooltip");
     if (interactive) popup.setAttribute("aria-label", "Card details");
     const times: (() => void)[] = [];
     const update = () => { for (const time of times) time(); reposition(); };
-    for (const { answer, parts, schedule } of entries) {
+    for (const { id, answer, parts, schedule } of entries) {
       const row = document.createElement("span");
       row.className = "card-info-row";
       const heading = document.createElement("span");
@@ -269,6 +284,15 @@ export function cardInfo(
         row.append(reviewed);
         if (edit) row.append(...cardControls(schedule, edit, reposition));
       }
+      if (context && id && parseCardId(id).kind === "cloze") {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "card-info-join";
+        button.textContent = "Edit context";
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", () => context(id));
+        row.append(button);
+      }
       popup.append(row);
     }
     if (action) {
@@ -303,6 +327,7 @@ type NotePlace = { id: string; cards: ReturnType<typeof cardIdsOf> | null };
 function blockDecorations(node: Node, pos: number, schedules: Schedules, place?: NotePlace): Decoration[] {
   const syntax = parseBlock(node);
   const entries = (place ? place.cards ?? [] : cardIdsOf(node)).map(({ id, answer, parts }) => ({
+    id,
     answer,
     parts,
     schedule: schedules.byId.get(id),
@@ -321,7 +346,7 @@ function blockDecorations(node: Node, pos: number, schedules: Schedules, place?:
         anchor.contentEditable = "false";
         anchor.append(cardInfo(entries, due, schedulesNow(view, schedules), place ? {
           label: "Split note", run: () => view.dispatch(splitNote(view.state.tr, place.id)),
-        } : null, schedules.edit));
+        } : null, schedules.edit, contextEditor(view)));
         return anchor;
       }, { side: 1, leading: true, ignoreSelection: true, stopEvent: () => true, key: `math-info:${place?.id ?? ""}:${key}` }));
     }
@@ -343,7 +368,7 @@ function blockDecorations(node: Node, pos: number, schedules: Schedules, place?:
           const $pos = view.state.doc.resolve(position);
           const groups = joinedClozeGroups($pos.parent, 0, $pos.parent.content.size);
           if (groups) view.dispatch(view.state.tr.setNodeAttribute($pos.before(), "clozeGroups", groups));
-        } } : null, schedules.edit), {
+        } } : null, schedules.edit, contextEditor(view)), {
         side: -1,
         ignoreSelection: true,
         stopEvent: () => true,
@@ -421,13 +446,13 @@ function foldableDecorations(doc: Node, notes: ClozeNote[], blocks: Map<string, 
     const note = notes.find((candidate) => candidate.block && candidate.from === pos);
     const place = note && blocks.get(note.id);
     if (place) {
-      const entries = place.cards!.map(({ id, answer, parts }) => ({ answer, parts, schedule: schedules.byId.get(id) }));
+      const entries = place.cards!.map(({ id, answer, parts }) => ({ id, answer, parts, schedule: schedules.byId.get(id) }));
       const due = hasDueCard(entries, schedules.now);
       const key = dotKey(entries, schedules.now);
       decorations.push(Decoration.widget(title, (view) => {
         const info = cardInfo(entries, due, schedulesNow(view, schedules), {
           label: "Split note", run: () => view.dispatch(splitNote(view.state.tr, place.id)),
-        }, schedules.edit);
+        }, schedules.edit, contextEditor(view));
         info.classList.add("cloze-note-dot");
         return info;
       }, { side: -1, ignoreSelection: true, stopEvent: () => true, key: `note-dot:${place.id}:${key}` }));
@@ -489,6 +514,26 @@ function mathBlockAt(state: EditorState) {
   const { $from, $to } = state.selection;
   if (!$from.sameParent($to) || $from.parent.type.name !== "mathBlock") return null;
   return { node: $from.parent, pos: $from.before() };
+}
+
+// The card of the cloze or formula holding the selection.
+function selectedClozeCard(state: EditorState) {
+  const { $from, $to } = state.selection;
+  if (!$from.sameParent($to) || !isCardBlock($from.parent)) return null;
+  const blockId = $from.parent.attrs.cardId;
+  if (typeof blockId !== "string") return null;
+  const syntax = parseBlock($from.parent);
+  let local: string | undefined;
+  if ($from.parent.type.spec.code) {
+    local = syntax.cards.length ? "math" : undefined;
+  } else {
+    const at = syntax.clozes.findIndex(({ open, close }) => open.from <= $from.parentOffset && $to.parentOffset <= close.to);
+    if (at >= 0) local = localClozeIds($from.parent, [at])[0];
+  }
+  if (!local) return null;
+  // Joined clozes are one card, stored under its first member.
+  const group = validatedClozeGroups($from.parent.attrs.clozeGroups).find((members) => members.includes(local));
+  return clozeCardId(blockId, group?.[0] ?? local);
 }
 
 // The cloze around the selection, braces included, as document positions.
@@ -776,7 +821,7 @@ function activeBlock(state: EditorState, set: DecorationSet) {
   return hasSyntax ? Decoration.node(from, to, { class: "card-block-active" }) : null;
 }
 
-export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfers }>({
+export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfers; onEditContext?: (editor: Editor, cardId: string) => void }>({
   name: "flashcards",
 
   addGlobalAttributes() {
@@ -812,6 +857,19 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
             renderHTML: (attributes) => {
               const groups = validatedClozeGroups(attributes.clozeGroups);
               return groups.length ? { "data-cloze-groups": JSON.stringify(groups) } : {};
+            },
+          },
+          // Other blocks each cloze also shows in review.
+          clozeContext: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: (element) => {
+              try { return validatedClozeContext(JSON.parse(element.getAttribute("data-cloze-context") ?? "null")); }
+              catch { return null; }
+            },
+            renderHTML: (attributes) => {
+              const context = validatedClozeContext(attributes.clozeContext);
+              return context ? { "data-cloze-context": JSON.stringify(context) } : {};
             },
           },
           cardGroup: {
@@ -973,6 +1031,16 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
           }
           return true;
         },
+      editClozeContext:
+        (cardId) =>
+        ({ state, editor, dispatch }) => {
+          const open = this.options.onEditContext;
+          if (!open || !editor.isEditable) return false;
+          const target = cardId ?? selectedClozeCard(state);
+          if (!target) return false;
+          if (dispatch) open(editor, target);
+          return true;
+        },
       setCardSchedules:
         (schedules, now, edit) =>
         ({ tr, dispatch }) => {
@@ -999,7 +1067,12 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
             for (const pos of targets) {
               const node = tr.doc.nodeAt(pos)!;
               if (isImageNode(node)) tr.setNodeMarkup(pos, undefined, renewImageIdentity(node.attrs, () => crypto.randomUUID()));
-              else tr.setNodeAttribute(pos, "cardId", crypto.randomUUID());
+              else {
+                const id = crypto.randomUUID();
+                tr.setNodeAttribute(pos, "cardId", id);
+                // Clozes that show this block follow it to its new id.
+                renameContextBlock(tr, node.attrs.cardId, id);
+              }
             }
             tr.setMeta(sectionFocusBackground, true);
           }
@@ -1019,7 +1092,10 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
 
   addProseMirrorPlugins() {
     const clipboard = clozeClipboard(this.options?.withCardTransfers);
+    const open = this.options?.onEditContext;
+    const onEditContext = open && ((cardId: string) => void open(this.editor, cardId));
     return [
+      new Plugin({ key: contextKey, state: { init: () => onEditContext, apply: (_, value) => value } }),
       // Ids appear with the first complete card in a block, and copies made
       // by paste or a split are renumbered. Outside syntax, ids stay, so a
       // card that is retyped or restored by undo keeps its history.
@@ -1062,6 +1138,7 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
           }));
           const oldBlocks = collectChangedBlocks(oldState.doc, oldRanges);
           carryMergedCardIds(tr, oldState.doc, mapping, oldBlocks);
+          carryContextBlocks(tr, oldState.doc, mapping, oldBlocks);
           // Persist the compatibility sentinel before this document is saved.
           tr.doc.forEach((node, pos) => {
             const opener = groupOpener(node);
@@ -1080,6 +1157,8 @@ export const Flashcards = Extension.create<{ withCardTransfers?: WithCardTransfe
           for (const { pos, cardId } of plan) tr.setNodeAttribute(pos, "cardId", cardId);
           const cut: ReturnType<typeof clozeCutKey.getState> = transactions.find(transaction => transaction.getMeta(clozeCutKey))?.getMeta(clozeCutKey);
           repairClozeIds(tr, mapping, oldBlocks, ranges, cut);
+          // Cut clozes take their context to the paste; the others keep theirs.
+          carryClozeContext(tr, mapping, oldBlocks, cut);
           const paste: ReturnType<typeof clozePasteKey.getState> = transactions.find(transaction => transaction.getMeta(clozePasteKey))?.getMeta(clozePasteKey);
           if (paste) assignPastedClozes(tr, paste);
           if (!tr.docChanged) return null;

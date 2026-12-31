@@ -256,6 +256,33 @@ pub(super) fn html(segments: &[Segment], media: &mut MediaRef<'_>) -> CommandRes
     Ok(out)
 }
 
+/// What a revealed face says, one entry per character or object, so siblings can
+/// be compared however their own answers split the text into segments.
+pub(super) fn content(segments: &[Segment], output: &mut Vec<String>) {
+    for segment in segments {
+        match segment {
+            Segment::Text { text, marks } => {
+                output.extend(text.chars().map(|ch| format!("{ch}{marks:?}")));
+            }
+            Segment::Cloze { children } | Segment::Hidden { children } => content(children, output),
+            Segment::Block {
+                children,
+                depth,
+                marker,
+                ..
+            } => {
+                output.push(format!("block {depth:?} {marker:?}"));
+                content(children, output);
+                output.push("end".into());
+            }
+            Segment::Math { tex, display } => output.push(format!("math {display} {tex}")),
+            Segment::Image { file_id, alt } => output.push(format!("image {file_id} {alt}")),
+            Segment::Break => output.push("break".into()),
+            Segment::Blank => output.push("blank".into()),
+        }
+    }
+}
+
 pub(super) fn holes(segments: &[Segment], output: &mut Vec<bool>) {
     for segment in segments {
         match segment {
