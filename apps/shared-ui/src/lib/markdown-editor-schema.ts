@@ -1,7 +1,7 @@
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { Plugin } from "@tiptap/pm/state";
 import { audioLabel, mediaAlt, recordingId } from "./card-audio";
-import { addLineAfterPastedImage } from "./editor-schema/image-plugins";
+import { addLineAfterInsertedBlock } from "./editor-schema/image-plugins";
 import { Extension, InputRule, Node } from "@tiptap/core";
 
 export const MarkdownSource = Node.create({
@@ -149,7 +149,7 @@ export const MarkdownClipboardImages = Extension.create({
           if (content === slice.content) return false;
           const pasted = new Slice(content, slice.openStart, slice.openEnd);
           const transaction = view.state.tr.replaceSelection(pasted);
-          if (content.content.every(node => node.type.name === "image")) addLineAfterPastedImage(transaction);
+          if (content.content.every(node => node.type.name === "image")) addLineAfterInsertedBlock(transaction);
           view.dispatch(transaction.setMeta("paste", true).setMeta("uiEvent", "paste").scrollIntoView());
           return true;
         },
