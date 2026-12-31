@@ -123,6 +123,8 @@ async function run(t, file, scenarios) {
         await fn({ page, toolbar, origin, proof, menuItem, tool, menu, parts, xml, saved, start });
         if (new URL(page.url()).pathname === '/files/word') {
           await page.getByRole('button', { name: 'Files', exact: true }).first().click();
+          // Leaving starts the last save. Let it finish before reading the file and reloading.
+          await page.evaluate(async () => { const { flushAll } = await import('/src/lib/write-lifecycle.ts'); await flushAll(); });
           const persisted = await xml();
           await page.goto(`${origin}/files/word`); await toolbar.waitFor();
           assert.equal(await xml(), persisted);
