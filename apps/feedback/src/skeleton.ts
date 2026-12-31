@@ -27,6 +27,6 @@ const heading = (path: string) =>
 
 export const mainClass = (path: string) =>
   "mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 py-6 sm:px-6 sm:py-12" +
-  (isConversationDetail(path) ? " h-dvh" : "");
+  (isConversationDetail(path) ? " h-dvh [@media(max-height:500px)]:gap-3 [@media(max-height:500px)]:py-3" : "");
 export const shell = (path: string, brand: string) =>
   `<main class="${mainClass(path)}"><header class="flex min-h-11 items-center">${brand === "Memnoter" ? heading(path) : ""}</header>${skeleton(path)}</main>`;

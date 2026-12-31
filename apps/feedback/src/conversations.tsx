@@ -142,7 +142,7 @@ function Reply({ path, sent, expired, maxVideoMb }: Props & { path: string; sent
       <textarea
         aria-label="Reply"
         placeholder="Reply"
-        className="max-h-[25dvh] min-h-20 rounded-lg bg-muted p-3 text-sm"
+        className="h-20 max-h-[25dvh] min-h-20 rounded-lg bg-muted p-3 text-sm [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:min-h-12"
         value={text}
         disabled={!!progress}
         onChange={(e) => setText(e.target.value)}
@@ -153,18 +153,22 @@ function Reply({ path, sent, expired, maxVideoMb }: Props & { path: string; sent
           }
         }}
       />
-      {picked.map((item) => (
-        <Button
-          key={item.id}
-          variant="secondary"
-          type="button"
-          disabled={!!progress}
-          onClick={() => setPicked(picked.filter((p) => p !== item))}
-        >
-          <span className="truncate">{item.file.name}</span>
-          <X />
-        </Button>
-      ))}
+      {picked.length > 0 && (
+        <div className="flex flex-col gap-2 [@media(max-height:500px)]:max-h-[16dvh] [@media(max-height:500px)]:overflow-y-auto [@media(max-height:500px)]:overscroll-contain">
+          {picked.map((item) => (
+            <Button
+              key={item.id}
+              variant="secondary"
+              type="button"
+              disabled={!!progress}
+              onClick={() => setPicked(picked.filter((p) => p !== item))}
+            >
+              <span className="truncate">{item.file.name}</span>
+              <X />
+            </Button>
+          ))}
+        </div>
+      )}
       <Failure message={error} />
       <div className="flex justify-between">
         <input
@@ -206,7 +210,7 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
   const messages = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const pane = messages.current;
-    if (pane && view.showNewest) pane.scrollTop = pane.scrollHeight;
+    if (pane && view.showNewest) pane.scrollTop = 0;
   }, [view]);
   async function load(show = false, first = false) {
     setError("");
@@ -272,9 +276,9 @@ export function Conversations({ page, ...props }: Props & { page: string }) {
             role="region"
             aria-labelledby="conversation-title"
             tabIndex={0}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+            className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain"
           >
-            <div className="flex flex-col gap-4">
+            <div className="mb-auto flex shrink-0 flex-col gap-4">
               {thread.entries.map((entry, index) => (
                 <article key={entry.id} className="flex flex-col gap-1.5">
                   <p className="flex items-center gap-2 text-xs">
