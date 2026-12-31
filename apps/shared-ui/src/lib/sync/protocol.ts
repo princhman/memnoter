@@ -2,6 +2,7 @@ import contract from "../../../../sync/test/fixtures/protocol.json" with { type:
 import ownership from "./ownership-protocol.json" with { type: "json" };
 
 export const SYNC_CONTRACT = { ...contract, ...ownership, paths: { ...contract.paths, ...ownership.paths } };
+export const FEEDBACK_ASSERTION_PATH = "/v1/feedback/assertion";
 // Wire protocol between the app and the sync server, shared by both sides.
 //
 // The server stores an append-only log of opaque, end-to-end encrypted blobs,

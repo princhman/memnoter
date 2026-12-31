@@ -3,7 +3,7 @@
 
 import {
   CAPABILITY_PDF_OWNERSHIP_MOVES, OWNERSHIP_FENCE_HEADER, OWNERSHIP_MOVES_PROTOCOL,
-  PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT, type VaultCapabilities,
+  FEEDBACK_ASSERTION_PATH, PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT, type VaultCapabilities,
 } from "./protocol";
 import { reportSyncRefusal } from "../update-required.ts";
 import { syncRequest, transferTimeout, readTransfer } from "./http";
@@ -70,6 +70,15 @@ export function codeSignIn(server: string, email: string) {
 
 export function deleteSyncAccount(server: string, token: string) {
   return api(server, SYNC_CONTRACT.paths.account, { method: "DELETE", token });
+}
+
+export async function getFeedbackAssertion(account: SyncAccount, signal: AbortSignal) {
+  try {
+    return (await api<{ assertion: string }>(account.server, FEEDBACK_ASSERTION_PATH, { token: account.token, signal })).assertion;
+  } catch (error) {
+    if (error instanceof SyncApiError && (error.status === 404 || error.status === 401)) return undefined;
+    throw error;
+  }
 }
 
 export async function getKeyInfo(server: string, token: string, signal?: AbortSignal) {

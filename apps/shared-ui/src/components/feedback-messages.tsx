@@ -1,4 +1,4 @@
-// "Conversations": the list of messages sent from this device and the
+// "Conversations": the list of messages available to this account or install and the
 // conversation behind each. It reads like mail, not chat: no bubbles, typing
 // marks or presence. Also what it shares with Contact us.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -60,9 +60,9 @@ function Nothing({ children, retry }: { children: ReactNode; retry?: () => void 
 
 function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
   const { data, loading, error } = useSelector(feedbackMessages, state => state.list);
-  const sent = useSelector(feedbackMessages, state => state.sent);
-  useEffect(() => { if (sent) void loadMessages(); }, [sent]);
-  if (!sent) return <Nothing>No conversations yet.</Nothing>;
+  const canLoad = useSelector(feedbackMessages, state => state.sent || !!state.account);
+  useEffect(() => { if (canLoad) void loadMessages(); }, [canLoad]);
+  if (!canLoad) return <Nothing>No conversations yet.</Nothing>;
   if (!data) {
     return error && !loading ? <Nothing retry={() => void loadMessages()}>{error}</Nothing> : <Nothing>Loading…</Nothing>;
   }

@@ -1,11 +1,12 @@
 // Sync service entry point for sync.memnoter.com.
-import { TOKEN_TTL_MS, signToken, verifyToken, type Claims } from "./token";
+import { TOKEN_TTL_MS, signFeedbackAssertion, signToken, verifyToken, type Claims } from "./token";
 import type { Env } from "./env";
 import type { KeyInfo } from "./vault";
 import { blobKey, fileKey, goneKey } from "./storage";
 import {
   OWNERSHIP_FENCE_HEADER, PROTOCOL_HEADER, UPDATE_REQUIRED_MESSAGE, isSupportedProtocol,
   AUTH_PROTOCOL_PREFIX,
+  FEEDBACK_ASSERTION_PATH,
   MAX_FILE_BYTES,
   MAX_LARGE_BLOB_BYTES,
   SYNC_PROTOCOL, SYNC_CONTRACT,
@@ -63,6 +64,12 @@ async function route(request: Request, env: Env): Promise<Response> {
     return json({ ok: true });
   }
   if (!(await vault.authorize(claims.sub, claims.iat))) return json({ error: "Sign in again" }, 401);
+
+  if (pathname === FEEDBACK_ASSERTION_PATH && method === "GET" && env.FEEDBACK_SIGNING_KEY) {
+    const audience = (env.FEEDBACK_BASE_URL || "https://feedback.memnoter.com").replace(/\/$/, "");
+    const assertion = await signFeedbackAssertion(claims, env.FEEDBACK_SIGNING_KEY, audience);
+    return Response.json({ assertion }, { headers: { "Cache-Control": "no-store" } });
+  }
 
   if (pathname === "/v1/key" && method === "GET") {
     return json({ key: await vault.getKeyInfo() });
