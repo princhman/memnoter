@@ -6,8 +6,10 @@ export type InkPoint = { x: number; y: number };
 type MarkBase = { page: number; color: string };
 export type PdfCanvasMarkInput = MarkBase & (
   | { kind: "ink"; points: InkPoint[]; width: number }
-  | { kind: "text"; x: number; y: number; body: string }
+  // A text box without a width sizes itself; a resized one keeps a fraction of the page width.
+  | { kind: "text"; x: number; y: number; body: string; width?: number }
 );
+export type PdfTextBoxPatch = { x?: number; y?: number; body?: string; width?: number | null };
 export type PdfCanvasMark = PdfCanvasMarkInput & { id: string };
 const roots = { ink: "pdfInk", text: "pdfTextBoxes" };
 const deleted = "pdfCanvasDeletions";
@@ -20,7 +22,11 @@ function parse(v: unknown): PdfCanvasMarkInput | null {
   if (typeof v !== "object" || !v || !("page" in v) || typeof v.page !== "number" || !Number.isSafeInteger(v.page) || v.page < 1 || !("color" in v) || typeof v.color !== "string" || !(v.color === "primary" || /^#[0-9a-f]{6}$/i.test(v.color)) || !("kind" in v)) return null;
   const base = { page: v.page, color: v.color };
   if (v.kind === "ink" && "points" in v && Array.isArray(v.points) && v.points.length > 0 && v.points.length <= 10000 && v.points.every(point) && "width" in v && finite(v.width) && v.width > 0 && v.width <= 0.1) return { ...base, kind: "ink", points: v.points.map(({ x, y }) => ({ x, y })), width: v.width };
-  if (v.kind === "text" && point(v) && "body" in v && typeof v.body === "string" && v.body.length <= 20000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v.body)) return { ...base, kind: "text", x: v.x, y: v.y, body: v.body };
+  if (v.kind === "text" && point(v) && "body" in v && typeof v.body === "string" && v.body.length <= 20000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v.body)) {
+    const text = { ...base, kind: "text" as const, x: v.x, y: v.y, body: v.body };
+    if (!("width" in v) || v.width === undefined) return text;
+    return finite(v.width) && v.width > 0 ? { ...text, width: v.width } : null;
+  }
   return null;
 }
 function existing(doc: Y.Doc, key: string) {
@@ -47,12 +53,13 @@ export function createPdfCanvasMark(doc: Y.Doc, input: PdfCanvasMarkInput) {
   });
   return id;
 }
-export function updatePdfTextBox(doc: Y.Doc, id: string, patch: { x?: number; y?: number; body?: string }) {
+export function updatePdfTextBox(doc: Y.Doc, id: string, patch: PdfTextBoxPatch) {
   const old = readPdfCanvasMarks(doc).find(mark => mark.id === id);
   if (!old || old.kind !== "text") return;
-  if (!parse({ ...old, ...patch })) throw new TypeError("Invalid PDF text box");
+  // A null width returns the box to sizing itself.
+  if (!parse({ ...old, ...patch, width: patch.width === null ? undefined : patch.width ?? old.width })) throw new TypeError("Invalid PDF text box");
   const entry = existing(doc, roots.text)?.get(id);
-  if (entry instanceof Y.Map) doc.transact(() => { for (const [key, value] of Object.entries(patch)) entry.set(key, value); });
+  if (entry instanceof Y.Map) doc.transact(() => { for (const [key, value] of Object.entries(patch)) if (value === null) entry.delete(key); else entry.set(key, value); });
 }
 export function removePdfCanvasMark(doc: Y.Doc, id: string) {
   if (!uuid.test(id)) throw new TypeError("Invalid PDF mark UUID");

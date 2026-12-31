@@ -273,6 +273,18 @@ for (const marginMarks of [false, true]) test(`desktop PDF pinch keeps the point
     assert.ok(Math.abs(final.width / committed.width - 1.06) < .005, JSON.stringify(final));
     samePoint(final);
     await alignedMarks();
+    // One mouse notch is a single large delta: it steps the zoom, not multiplies it.
+    const notch = async deltaY => {
+      const from = await sheet.evaluate(sheet => sheet.offsetWidth);
+      await viewport.evaluate((element, { deltaY, x, y }) => element.dispatchEvent(new WheelEvent('wheel',
+        { ctrlKey: true, deltaY, clientX: x, clientY: y, cancelable: true })), { deltaY, x, y });
+      await page.waitForFunction(width => document.querySelector('[data-pdf-page="1"]').offsetWidth !== width, from);
+      return await sheet.evaluate(sheet => sheet.offsetWidth) - from;
+    };
+    await page.waitForTimeout(300); // The viewer ignores the wheel for 250 ms after a pinch.
+    const steps = [await notch(100), await notch(100), await notch(-100)];
+    assert.ok(steps[0] < 0 && steps[0] > -final.width * .2, JSON.stringify({ steps, width: final.width }));
+    for (const step of steps) assert.ok(Math.abs(Math.abs(step) - Math.abs(steps[0])) <= 2, JSON.stringify(steps));
     await page.close();
   } finally { await browser?.close(); await server.close(); }
 });

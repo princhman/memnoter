@@ -254,3 +254,13 @@ test("audio uses a release-compatible storage type and Markdown links playable f
   assert.equal(jsonToMarkdown(note, id => `attachments/${id}.mp3`),
     "[Sound \\[one\\].mp3](attachments/sound-id.mp3) :: Listen");
 });
+
+test("a backup edit does not silently drop a list's bullet style", async () => {
+  const { diffBackupNote } = await import("../src/lib/backup-edit-diff.ts");
+  const list = bulletStyle => ({ type: "doc", content: [{ type: "bulletList", attrs: { bulletStyle }, content: [
+    { type: "listItem", content: [paragraph(text("One"))] }] }] });
+  const blocked = style => diffBackupNote({ current: list(style), edited: "- Two\n", imagePath: id => id, pdfAppendix: "" })
+    .map(hunk => Boolean(hunk.reason));
+  assert.deepEqual(blocked(null), [false]);
+  assert.deepEqual(blocked("dash"), [true]);
+});

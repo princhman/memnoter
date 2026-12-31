@@ -37,6 +37,7 @@ import type { WithCardTransfers } from "./cloze-clipboard";
 import { Flashcards } from "@/lib/flashcards";
 import { MarkdownClipboardImages, MarkdownLiteral, MarkdownSource, markdownListItem } from "./markdown-editor-schema";
 import { FoldableBlock } from "@/lib/foldable-block";
+import { BulletStyles } from "@/lib/bullet-style";
 
 // The note rail tracks the reading position itself. TipTap's default tracker
 // measures every heading on each edit and scroll, then dispatches another
@@ -121,6 +122,8 @@ export function noteExtensions({
     }),
     ...(ui.mermaidView ? [ui.mermaidView] : []),
     ...(markdown ? [MarkdownSource, MarkdownLiteral, MarkdownClipboardImages] : [ui.mention ?? Mention]),
+    // A Markdown file has nowhere to keep a list's style.
+    ...(markdown ? [] : [BulletStyles]),
     NoteHighlight,
     ...NoteTables.map(extension => markdown && (extension.name === "tableCell" || extension.name === "tableHeader")
       ? extension.extend({

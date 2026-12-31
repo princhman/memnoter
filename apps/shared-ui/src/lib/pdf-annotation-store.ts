@@ -1,4 +1,4 @@
-import { readPdfCanvasMarks, createPdfCanvasMark, removePdfCanvasMark, updatePdfTextBox, type PdfCanvasMark, type PdfCanvasMarkInput } from "./pdf-canvas-marks.ts";
+import { readPdfCanvasMarks, createPdfCanvasMark, removePdfCanvasMark, updatePdfTextBox, type PdfCanvasMark, type PdfCanvasMarkInput, type PdfTextBoxPatch } from "./pdf-canvas-marks.ts";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { createStore } from "@tanstack/react-store";
 import * as Y from "yjs";
@@ -181,7 +181,7 @@ export function openPdfAnnotations(documentId: string) {
       doc.transact(() => removePdfCanvasMark(doc, id), LOCAL);
       return mark;
     },
-    updateTextBox(id: string, patch: { x?: number; y?: number; body?: string }) { const doc = writableDoc(); doc.transact(() => updatePdfTextBox(doc, id, patch), LOCAL); },
+    updateTextBox(id: string, patch: PdfTextBoxPatch) { const doc = writableDoc(); doc.transact(() => updatePdfTextBox(doc, id, patch), LOCAL); },
     create(input: PdfAnnotationInput): string {
       const doc = writableDoc();
       let id = "";
@@ -222,7 +222,7 @@ export function usePdfAnnotations(documentId: string, enabled = true) {
   const subscribe = useCallback((listener: () => void) => enabled ? owner().subscribe(listener) : () => {}, [owner, enabled]);
   const getSnapshot = useCallback(() => enabled ? owner().getSnapshot() : emptySnapshot, [owner, enabled]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const actions = useMemo(() => ({ createMark: (input: PdfCanvasMarkInput) => owner().createMark(input), removeMark: (id: string) => owner().removeMark(id), updateTextBox: (id: string, patch: { x?: number; y?: number; body?: string }) => owner().updateTextBox(id, patch), create: (input: PdfAnnotationInput) => owner().create(input),
+  const actions = useMemo(() => ({ createMark: (input: PdfCanvasMarkInput) => owner().createMark(input), removeMark: (id: string) => owner().removeMark(id), updateTextBox: (id: string, patch: PdfTextBoxPatch) => owner().updateTextBox(id, patch), create: (input: PdfAnnotationInput) => owner().create(input),
     updateComment: (input: { id: string; body: string; base?: string }) => owner().updateComment(input),
     updateColor: (input: { id: string; color: PdfAnnotationColor }) => owner().updateColor(input),
     remove: (id: string) => owner().remove(id), retry: () => owner().retry() }), [owner]);

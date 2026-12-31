@@ -327,8 +327,49 @@ body {
     padding-left: 1.6rem;
 }
 
+/* Bullets cycle with depth, unless a list sets --bullet for itself and below. */
 .tiptap ul {
-    list-style: disc;
+    list-style-type: var(--bullet, disc);
+}
+.tiptap :is(ul, ol) ul {
+    list-style-type: var(--bullet, circle);
+}
+.tiptap :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, square);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, disc);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, circle);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, square);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, disc);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, circle);
+}
+.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+    list-style-type: var(--bullet, square);
+}
+
+.tiptap ul[data-bullet-style="mixed"] {
+    --bullet: initial;
+}
+.tiptap ul[data-bullet-style="solid"] {
+    --bullet: disc;
+}
+.tiptap ul[data-bullet-style="hollow"] {
+    --bullet: circle;
+}
+.tiptap ul[data-bullet-style="square"] {
+    --bullet: square;
+}
+.tiptap ul[data-bullet-style="dash"] {
+    --bullet: "\2013  ";
 }
 
 .tiptap ol {
@@ -1608,6 +1649,17 @@ body {
 .tiptap li li li li { --card-list-depth: 4; }
 .tiptap li li li li li { --card-list-depth: 5; }
 .tiptap li li li li li li { --card-list-depth: 6; }
+
+/* In a bulleted list the card dot stands in for the item's bullet. The bullet
+   only turns transparent, so any bullet shape keeps its width and indent. */
+.tiptap ul:not([data-type="taskList"]) > li:has(> :first-child > .card-info)::marker {
+    color: transparent;
+}
+
+.tiptap ul:not([data-type="taskList"]) > li > :first-child > .card-info {
+    right: calc(100% + 0.15rem);
+    opacity: 1;
+}
 
 .tiptap .card-info::before {
     content: "";
