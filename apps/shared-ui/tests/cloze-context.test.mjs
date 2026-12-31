@@ -313,3 +313,67 @@ test("Typing a heading marker keeps a chosen block and a cloze's own context", (
     editor.destroy();
   }
 });
+
+const contextWorld = () => [paragraph("Capital is {{Paris}}.", { cardId: "card" }), paragraph("Paris is lovely"), paragraph("Fact"), paragraph("After")];
+const textEnd = (editor, start) => {
+  const pos = posOf(editor, start);
+  return pos + editor.state.doc.nodeAt(pos).nodeSize - 1;
+};
+
+for (const [name, from] of [["the end", (editor) => textEnd(editor, "Paris is")], ["the middle", (editor) => posOf(editor, "Paris is") + 6]]) {
+  test(`Deleting from ${name} of an unchosen block through a chosen one drops it`, () => {
+    const editor = editorFor(contextWorld());
+    try {
+      choose(editor, "card:c1", "Fact");
+      editor.view.dispatch(editor.state.tr.delete(from(editor), textEnd(editor, "Fact")));
+      assert.deepEqual(front(editor), ["Capital is […]."]);
+      editor.commands.undo();
+      assert.deepEqual(front(editor), ["Capital is […].", "Fact"]);
+    } finally {
+      editor.destroy();
+    }
+  });
+}
+
+test("Deleting into a chosen block keeps what is left of it as context", () => {
+  const editor = editorFor(contextWorld());
+  try {
+    choose(editor, "card:c1", "Fact");
+    editor.view.dispatch(editor.state.tr.delete(textEnd(editor, "Paris is"), posOf(editor, "Fact") + 3));
+    assert.deepEqual(front(editor), ["Capital is […].", "Paris is lovelyct"]);
+  } finally {
+    editor.destroy();
+  }
+});
+
+for (const france of [true, false]) {
+  test(`A split between clozes moves only their own context, ${france ? "with" : "without"} France's`, () => {
+    const editor = editorFor([paragraph("{{Paris}} is in {{France}}.", { cardId: "card" }), paragraph("City fact"), paragraph("Country fact")]);
+    const fronts = () => extractCards(editor.state.doc).map((card) => card.front.some(({ type }) => type === "block")
+      ? card.front.map((block) => visible([block])) : [visible(card.front)]);
+    try {
+      choose(editor, "card:c1", "City");
+      if (france) choose(editor, "card:c2", "Country");
+      editor.commands.setTextSelection(editor.state.doc.firstChild.textContent.indexOf("{{France") + 1);
+      editor.commands.splitBlock();
+      assert.deepEqual(fronts(), [["[…] is in ", "City fact"], france ? ["[…].", "Country fact"] : ["[…]."]]);
+      joinBackward(editor.state, (tr) => editor.view.dispatch(tr));
+      assert.deepEqual(fronts(), [["[…] is in […].", "City fact"], france ? ["[…] is in […].", "Country fact"] : ["[…] is in […]."]]);
+    } finally {
+      editor.destroy();
+    }
+  });
+}
+
+test("A split after every cloze leaves the new block without context", () => {
+  const editor = editorFor([paragraph("Capital is {{Paris}}. More", { cardId: "card" }), paragraph("Fact")]);
+  try {
+    choose(editor, "card:c1", "Fact");
+    editor.commands.setTextSelection(editor.state.doc.firstChild.textContent.indexOf("More") + 1);
+    editor.commands.splitBlock();
+    assert.equal(editor.state.doc.child(1).attrs.clozeContext, null);
+    assert.deepEqual(front(editor), ["Capital is […]. ", "Fact"]);
+  } finally {
+    editor.destroy();
+  }
+});
