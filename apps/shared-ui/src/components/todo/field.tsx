@@ -118,10 +118,7 @@ export function TodoField({ value, highlight, moduleId, multiline = false, class
   const editor = useEditor({
     extensions,
     content: content(value),
-    onUpdate: ({ editor }) => {
-      current.current.onChange(read(editor.getJSON()));
-      requestAnimationFrame(() => { if (!editor.isDestroyed) settleCaret(editor.view.dom); });
-    },
+    onUpdate: ({ editor }) => current.current.onChange(read(editor.getJSON())),
     // A long line keeps its end in view when focus comes back to it.
     onFocus: ({ editor }) => {
       requestAnimationFrame(() => {
@@ -140,6 +137,8 @@ export function TodoField({ value, highlight, moduleId, multiline = false, class
         role: "textbox", "aria-label": label, ...(placeholder ? { "aria-placeholder": placeholder } : {}), "data-todo-field": "",
         class: cn("todo-field outline-none", multiline && "todo-field-multiline"),
       },
+      // At the key, since focus can put the caret back any time before it.
+      handleDOMEvents: { keydown: view => { settleCaret(view.dom); return false; } },
       handlePaste: (view, event) => {
         const text = event.clipboardData?.getData("text/plain");
         if (!text || !/[\r\n]/.test(text)) return false;
