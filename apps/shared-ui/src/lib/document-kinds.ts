@@ -80,6 +80,21 @@ export function documentLabel(doc: { kind: DocumentKind; available: boolean; pag
   return documentKinds[doc.kind].label;
 }
 
+export const fileSize = (bytes: number) => bytes < 1024 * 1024
+  ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+const addedDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
+/** What a file row says about a file on hover. */
+export function documentDetails(doc: { kind: DocumentKind; available: boolean; pageCount: number | null; size: number; createdAt: number }) {
+  const pages = doc.kind === "pdf" && doc.pageCount !== null ? documentLabel({ ...doc, available: true }) : null;
+  return [
+    [documentKinds[doc.kind].label, pages, fileSize(doc.size)].filter(Boolean).join(", "),
+    `Added ${addedDate.format(doc.createdAt)}`,
+    ...(doc.available ? [] : ["Downloading"]),
+  ];
+}
+
 export function DocumentIcon({ kind, className }: { kind: DocumentKind; className?: string }) {
   return createElement(documentKinds[kind].icon, { className });
 }
