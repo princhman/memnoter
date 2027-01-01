@@ -47,7 +47,8 @@ class RepositoryPolicy(unittest.TestCase):
                        'batch/2026-12-05-policy', 'release/v1.2.3', 'dependabot/npm_and_yarn/x-2.0'):
             with self.subTest(branch=branch):
                 self.check(branch)
-        for branch in ('novvladkyiv/pri-366-note-import', 'codex/menu', 't3-menu', 'PRI-366-menu', 'random'):
+        for branch in ('novvladkyiv/pri-366-note-import', 'novvladkyiv/mem-175-conversations',
+                       'codex/menu', 't3-menu', 'PRI-366-menu', 'MEM-175-conversations', 'random'):
             with self.subTest(branch=branch):
                 self.assertIn('Branch must use', self.check(branch, ok=False))
 
@@ -124,6 +125,12 @@ class RepositoryPolicy(unittest.TestCase):
 
     def test_issue_branch_must_preserve_its_commit_reference(self):
         self.check('pri-366-editor')
+        self.assertIn('Fixes or Refs MEM-366', self.check('mem-366-editor', ok=False))
+        self.git('commit', '--allow-empty', '-qm', 'Fix conversations\n\nFixes MEM-175')
+        self.check('mem-175-conversations')
+        self.assertIn('Fixes or Refs MEM-176', self.check('mem-176-conversations', ok=False))
+        self.git('commit', '--allow-empty', '-qm', 'Refs MEM-175-other')
+        self.assertIn('Fixes or Refs MEM-175', self.check('mem-175-conversations', ok=False))
         self.git('commit', '--allow-empty', '-qm', 'forgot the issue')
         self.assertIn('commits must preserve', self.check('pri-366-editor', ok=False))
 
