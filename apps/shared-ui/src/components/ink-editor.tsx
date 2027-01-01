@@ -189,15 +189,28 @@ export function paintLasso(canvas: HTMLCanvasElement, editor: InkEditor, toCanva
   ctx.restore();
 }
 
-export function InkToolbar({ editor, container }: { editor: InkEditor; container: RefObject<HTMLElement | null> }) {
+export function InkToolbar({ editor, container, annotation = false }: { editor: InkEditor; container: RefObject<HTMLElement | null>; annotation?: boolean }) {
   const [penMenuOpen, setPenMenuOpen] = useState(false);
   const [eraserMenuOpen, setEraserMenuOpen] = useState(false);
   const { tool, pen, chooseTool, disabled } = editor;
   const { Icon: PenIcon, label: penLabel } = PENS[pen];
+  const selectAnnotationPen = (variant: "pen" | "marker") => {
+    if (pen !== variant) {
+      editor.setPen(variant);
+      editor.setColor(variant === "marker" ? "#facc15" : COLORS[0].value);
+      editor.setWidth(variant === "marker" ? 24 : 4);
+    }
+    chooseTool(variant);
+  };
   return <div role="toolbar" aria-label="Ink" className="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-full floating-surface bg-popover/80 px-1.5 py-1 shadow-md backdrop-blur-md">
     <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Undo" title="Undo" disabled={!editor.canUndo || disabled} onClick={editor.undo}><Undo2 /></Button>
     <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Redo" title="Redo" disabled={!editor.canRedo || disabled} onClick={editor.redo}><Redo2 /></Button>
-    <Popover.Root open={penMenuOpen} onOpenChange={open => {
+    {annotation ? <>
+      <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Pen" title="Pen"
+        aria-pressed={tool === "pen"} disabled={disabled} onClick={() => selectAnnotationPen("pen")}><PenLine /></Button>
+      <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Highlighter" title="Highlighter"
+        aria-pressed={tool === "marker"} disabled={disabled} onClick={() => selectAnnotationPen("marker")}><Highlighter /></Button>
+    </> : <Popover.Root open={penMenuOpen} onOpenChange={open => {
       if (open && tool !== pen) chooseTool(pen);
       else setPenMenuOpen(open);
     }}>
@@ -219,7 +232,7 @@ export function InkToolbar({ editor, container }: { editor: InkEditor; container
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
-    </Popover.Root>
+    </Popover.Root>}
     <Popover.Root open={eraserMenuOpen} onOpenChange={open => {
       if (open && tool !== "eraser") chooseTool("eraser");
       else setEraserMenuOpen(open);
@@ -257,7 +270,7 @@ export function InkToolbar({ editor, container }: { editor: InkEditor; container
                 Eraser size
                 <input type="range" min={4} max={72} value={editor.eraserSize} onChange={e => editor.setEraserSize(e.currentTarget.valueAsNumber)} className="w-full accent-control-accent" />
               </label>
-            ) : <InkChoices color={editor.color} width={editor.width} min={2} max={14} onWidth={editor.setWidth} onColor={value => {
+            ) : <InkChoices color={editor.color} width={editor.width} min={2} max={annotation && pen === "marker" ? 48 : 14} onWidth={editor.setWidth} onColor={value => {
               editor.setColor(value);
               if (tool !== pen) chooseTool(pen);
             }} />}

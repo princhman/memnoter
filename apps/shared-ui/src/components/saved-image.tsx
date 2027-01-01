@@ -35,7 +35,7 @@ import { useDarkTheme } from "@/hooks/use-dark-theme";
 import { useSelector } from "@tanstack/react-store";
 import { requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
 import { isLocallyPublishedPreview } from "@/editor-host/drawings";
-import { drawingReference } from "@/lib/drawing";
+import { drawingReference, isImageAnnotation } from "@/lib/drawing";
 import { IS_MAC } from "@/lib/platform";
 import { ImageControlsLayer, ImageDescriptionPanel, ImageResizeHandles } from "./image-controls-layer";
 import "./saved-image.css";
@@ -46,6 +46,7 @@ type FilesContextValue = {
   resolveImageSrc?: (src: string) => string | null;
   worksheet?: boolean;
   editDrawing?: (imageId: string, sourceId: string | null) => void;
+  annotateImage?: (imageId: string, backgroundFileId: string, sourceId: string | null) => void;
   /** Drawing whose newer strokes are only in a local draft; shown with an "Unsaved" badge. */
   unsavedDrawingId?: string | null;
   moduleId?: string;
@@ -101,11 +102,13 @@ export function SavedImageView(props: NodeViewProps) {
       updateAttributes({ caption: value || null });
     }
   };
-  const { files, saveImage, readImage, moduleId, editDrawing, unsavedDrawingId, flashcards = true, worksheet = false, resolveImageSrc, embedImage } = useContext(FilesContext);
+  const { files, saveImage, readImage, moduleId, editDrawing, annotateImage, unsavedDrawingId, flashcards = true, worksheet = false, resolveImageSrc, embedImage } = useContext(FilesContext);
   const drawing = drawingReference(node.attrs.drawing);
-  const macDrawing = !!drawing && IS_MAC && isTauri();
-  const drawingAdapts = !!drawing && (environment.isNative || macDrawing);
-  const canEditDrawing = !!drawing && (environment.isNative || !!editDrawing);
+  const annotation = isImageAnnotation(node.attrs.fileId, drawing);
+  const macDrawing = !!drawing && !annotation && IS_MAC && isTauri();
+  const drawingAdapts = !!drawing && !annotation && (environment.isNative || macDrawing);
+  const canAnnotate = !!annotateImage && !!node.attrs.imageId && typeof node.attrs.fileId === "string" && (!drawing || annotation);
+  const canEditDrawing = !!drawing && (annotation ? canAnnotate : environment.isNative || !!editDrawing);
   const previewId = drawing?.previewId ?? node.attrs.fileId;
   const file = files.get(previewId);
   const [resolved, setResolved] = useState<{ id: string; path: string }>();
@@ -197,9 +200,12 @@ export function SavedImageView(props: NodeViewProps) {
   }, []);
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
   const openDrawing = () => {
-    if (!drawing || !moduleId || !editor.isEditable) return;
-    if (editDrawing) editDrawing(node.attrs.imageId, drawing.sourceId);
-    else if (environment.isNative) postNativeEvent("editDrawing", { moduleId, imageId: node.attrs.imageId, sourceId: drawing.sourceId });
+    if (!moduleId || !editor.isEditable) return;
+    if (canAnnotate) annotateImage?.(node.attrs.imageId, node.attrs.fileId, drawing?.sourceId ?? null);
+    else if (drawing && !annotation) {
+      if (editDrawing) editDrawing(node.attrs.imageId, drawing.sourceId);
+      else if (environment.isNative) postNativeEvent("editDrawing", { moduleId, imageId: node.attrs.imageId, sourceId: drawing.sourceId });
+    }
   };
   const imagePress = useRef<{ id: number; time: number; x: number; y: number; selectedAtStart: boolean } | null>(null);
   const endImageTap = (event: ReactPointerEvent, cancelled = false) => {
@@ -571,7 +577,7 @@ export function SavedImageView(props: NodeViewProps) {
       {isInline
         ? <span ref={host as RefObject<HTMLSpanElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />
         : <div ref={host as RefObject<HTMLDivElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />}
-      {drawing && unsavedDrawingId && unsavedDrawingId === node.attrs.imageId && !loading && <span className="note-image-unsaved" title="Open the drawing to continue; its newest strokes are not saved yet.">Unsaved changes</span>}
+      {unsavedDrawingId && unsavedDrawingId === node.attrs.imageId && !loading && <span className="note-image-unsaved" title="Open the drawing to continue; its newest strokes are not saved yet.">Unsaved changes</span>}
       {loading && (
         <span className="note-image-loading" role="status">
           <span>
@@ -581,7 +587,7 @@ export function SavedImageView(props: NodeViewProps) {
         </span>
       )}
       {(!src || failed) && !loading && (drawing
-        ? <Button variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal wrap-anywhere" onClick={openDrawing}>{canEditDrawing ? "Open drawing" : "Drawing (edit on iPad)"}</Button>
+        ? <Button variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal wrap-anywhere" disabled={annotation && !canAnnotate} onClick={openDrawing}>{annotation ? "Open annotation" : canEditDrawing ? "Open drawing" : "Drawing (edit on iPad)"}</Button>
         : <span className="text-sm text-muted-foreground">Image unavailable</span>)}
       {node.attrs.pdfSource && <PdfSourceCaption value={node.attrs.pdfSource} />}
       {editingCaption && editor.isEditable ? (
@@ -619,7 +625,8 @@ export function SavedImageView(props: NodeViewProps) {
       {selected && editor.isEditable && (
         <ImageControlsLayer anchor={controlsAnchor}>
           <ImageActionsMenu label="Image actions" finalFocus={environment.isNative || captionFromMenu.current || describing ? false : () => editor.isDestroyed ? null : editor.view.dom}>
-              {isNativeTablet && canEditDrawing && <DropdownMenuItem onClick={openDrawing}><Pencil />Edit drawing</DropdownMenuItem>}
+              {canAnnotate && <DropdownMenuItem onClick={openDrawing}><Pencil />{annotation ? "Edit annotation" : "Annotate image"}</DropdownMenuItem>}
+              {isNativeTablet && canEditDrawing && !annotation && <DropdownMenuItem onClick={openDrawing}><Pencil />Edit drawing</DropdownMenuItem>}
               {(!isNativeTablet || hasImage) && <DropdownMenuItem disabled={!hasImage} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => { captionFromMenu.current = true; setEditingCaption(true); }}><Subtitles />{caption ? "Edit caption" : "Add caption"}</DropdownMenuItem>
               {caption && <DropdownMenuSub>
@@ -664,7 +671,7 @@ export function SavedImageView(props: NodeViewProps) {
                 }}><Eraser />Remove all masks</DropdownMenuItem>}
               {(!isNativeTablet || canCrop) && <DropdownMenuItem disabled={!canCrop} onClick={() => { if (!validMasks(node.attrs.masks).length || window.confirm("Applying a crop resets all occlusion masks and retires their cards. Undo restores them. Continue to crop?")) setCropOpen(true); }}><Crop />Crop</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => setDescribing(open => !open)}><Captions />Alt text and title</DropdownMenuItem>
-              {!isNativeTablet && drawing && <DropdownMenuItem disabled={!canEditDrawing} onClick={openDrawing}><Pencil />{canEditDrawing ? "Edit drawing" : "Edit on iPad"}</DropdownMenuItem>}
+              {!isNativeTablet && drawing && !annotation && <DropdownMenuItem disabled={!canEditDrawing} onClick={openDrawing}><Pencil />{canEditDrawing ? "Edit drawing" : "Edit on iPad"}</DropdownMenuItem>}
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={deleteNode}><Trash2 />Remove image</DropdownMenuItem>
           </ImageActionsMenu>

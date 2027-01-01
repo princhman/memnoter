@@ -15,14 +15,22 @@ import { DialogOverlay, DialogHeader, DialogFooter } from "./ui/dialog";
 import { surfaceClass } from "./ui/surface";
 
 const PAPER_STYLES = { blank: "Blank", lined: "Lined", grid: "Grid" } as const;
-type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string };
+type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string; backgroundFileId?: string };
 export type DrawingResult = { draftId?: string | null; status: "save" | "cancel" | "discarded"; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId: string | null; asCopy: boolean; hasChanges: boolean };
 // Like the Mac editor: keep the page width, crop the height to the ink plus a
 // 24pt margin (240pt when empty). The source keeps the whole paper.
-function previewCanvas(doc: InkDocument) {
+function previewCanvas(doc: InkDocument, background?: HTMLImageElement) {
   const page = document.createElement("canvas");
-  const { width, height } = inkCanvasSize(doc, 2);
+  const { width, height } = background
+    ? inkCanvasSize({ width: background.naturalWidth, height: background.naturalHeight })
+    : inkCanvasSize(doc, 2);
   page.width = width; page.height = height;
+  if (background) {
+    const context = page.getContext("2d")!;
+    context.drawImage(background, 0, 0, width, height);
+    paintInk(page, doc, true, undefined, { strokes: doc.portable.strokes });
+    return page;
+  }
   paintInk(page, { ...doc, paperStyle: "blank" });
   const scale = height / doc.height;
   const pixels = page.getContext("2d")!.getImageData(0, 0, width, height).data;
@@ -49,9 +57,32 @@ export async function openPortableDrawing(request: Request): Promise<DrawingResu
   } finally { active = false; }
 }
 async function editPortableDrawing(request: Request) {
+  let background: HTMLImageElement | undefined;
+  const backgroundUrl = request.backgroundFileId ? await imageUrl(request.moduleId, request.backgroundFileId) : undefined;
+  try {
+    if (backgroundUrl) {
+      background = new Image();
+      background.src = backgroundUrl;
+      await background.decode();
+    }
+    return await showPortableDrawing(request, background);
+  } finally {
+    if (backgroundUrl) URL.revokeObjectURL(backgroundUrl);
+  }
+}
+async function imageUrl(moduleId: string, fileId: string) {
+  const { bytes, file_type } = await call<{ bytes: number[]; file_type: string }>("read_file", { moduleId, fileId });
+  return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: file_type }));
+}
+async function showPortableDrawing(request: Request, background?: HTMLImageElement) {
   const session = openDraft(request);
   const retained = session.retained;
   let initial: InkDocument = { version: 2, nativeData: "", paperStyle: "blank", width: 1024, height: 1440, portable: { version: 1, strokes: [] } };
+  if (background) {
+    const scale = Math.min(1024 / background.naturalWidth, 8192 / background.naturalHeight);
+    initial.width = Math.max(1, background.naturalWidth * scale);
+    initial.height = Math.max(1, background.naturalHeight * scale);
+  }
   let base = request.sourceId ?? null;
   if (retained) {
     const draft: unknown = JSON.parse(retained);
@@ -64,10 +95,10 @@ async function editPortableDrawing(request: Request) {
   return await new Promise<DrawingResult>(resolve => {
     const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
     const finish = (result: DrawingResult) => { root.unmount(); host.remove(); resolve(result); };
-    root.render(<PortableDrawing draft={session} request={request} initial={initial} base={base} recovered={!!retained} finish={finish} />);
+    root.render(<PortableDrawing draft={session} request={request} initial={initial} background={background} base={base} recovered={!!retained} finish={finish} />);
   });
 }
-function PortableDrawing({ draft, request, initial, base, recovered, finish }: { draft: ReturnType<typeof openDraft>; request: Request; initial: InkDocument; base: string | null; recovered: boolean; finish: (r: DrawingResult) => void }) {
+function PortableDrawing({ draft, request, initial, background, base, recovered, finish }: { draft: ReturnType<typeof openDraft>; request: Request; initial: InkDocument; background?: HTMLImageElement; base: string | null; recovered: boolean; finish: (r: DrawingResult) => void }) {
   const [ink, setInk] = useState(initial);
   const current = useRef(ink); current.current = ink;
   const [error, setError] = useState(""), [saving, setSaving] = useState(false);
@@ -135,7 +166,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     const size = inkCanvasSize(ink, rect.width * dpr / ink.width, rect.height * dpr / ink.height);
     if (c.width !== size.width) c.width = size.width;
     if (c.height !== size.height) c.height = size.height;
-    paintInk(c, ink);
+    paintInk(c, ink, false, undefined, background && { underlay: ctx => ctx.drawImage(background, 0, 0, ink.width, ink.height) });
     paintLasso(c, editor, p => ({ x: p.x * c.width / ink.width, y: p.y * c.height / ink.height }));
   };
   const close = () => { cancel(); if (changed.current && !checkpoint(current.current)) return; finish({ status: "cancel", hasChanges: changed.current, expectedSourceId: base, asCopy: false }); };
@@ -154,16 +185,19 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
   };
   const save = async (copy: boolean) => {
     if (editor.busy()) return;
+    if (background && !changed.current) { close(); return; }
     setSaving(true); setError("");
     try {
       const doc = parseInk({ ...current.current, version: 2 });
       const source = await call<FileType>("save_file", { moduleId: request.moduleId, bytes: Array.from(new TextEncoder().encode(JSON.stringify(doc))), mimeType: "application/vnd.memnoter.drawing+json" });
-      const png = await new Promise<Blob>((resolve, reject) => previewCanvas(doc).toBlob(b => b ? resolve(b) : reject(new Error("Preview failed")), "image/png"));
+      const png = await new Promise<Blob>((resolve, reject) => previewCanvas(doc, background).toBlob(b => b ? resolve(b) : reject(new Error("Preview failed")), "image/png"));
       const preview = await call<FileType>("save_file", { moduleId: request.moduleId, bytes: Array.from(new Uint8Array(await png.arrayBuffer())), mimeType: "image/png" });
-      finish({ status: "save", draftId: draft.receipt(), source, preview, width: doc.width, height: doc.height, expectedSourceId: base, asCopy: copy && (request.sourceId != null || requiresCopy), hasChanges: changed.current });
+      finish({ status: "save", draftId: draft.receipt(), source, preview,
+        width: background?.naturalWidth ?? doc.width, height: background?.naturalHeight ?? doc.height,
+        expectedSourceId: base, asCopy: copy && (request.sourceId != null || requiresCopy), hasChanges: changed.current });
     } catch (e) { setError(String(e)); setSaving(false); }
   };
-  return <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Drawing editor" className="fixed inset-0 z-[100] flex flex-col bg-background text-foreground" onPointerDownCapture={e => {
+  return <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={background ? "Annotate image" : "Drawing editor"} className="fixed inset-0 z-[100] flex flex-col bg-background text-foreground" onPointerDownCapture={e => {
     if (selection && e.target !== canvas.current && !editor.busy()) clearSelection();
   }} onKeyDown={e => {
       e.stopPropagation();
@@ -184,7 +218,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     <header className={`min-h-12 shrink-0 items-center gap-x-2 gap-y-1 px-3 py-1 ${requiresCopy ? "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] sm:flex" : "flex"}`}>
       <Button variant="ghost" size="sm" disabled={saving} onClick={close}>Close</Button>
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm font-medium">{request.displayLabel ? `Question ${request.displayLabel}` : "Drawing"}</span>
+        <span className="truncate text-sm font-medium">{background ? "Annotate image" : request.displayLabel ? `Question ${request.displayLabel}` : "Drawing"}</span>
         {requiresCopy ? <span className="text-xs text-muted-foreground">This drawing changed elsewhere.</span>
           : recovered && <span className="text-xs text-muted-foreground">Recovered local draft</span>}
       </div>
@@ -199,15 +233,15 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
             Touch drawing
             <Menu.CheckboxItemIndicator><Check className="size-4" /></Menu.CheckboxItemIndicator>
           </Menu.CheckboxItem>
-          <DropdownMenuRadioGroup aria-label="Paper style" value={ink.paperStyle}>
+          {!background && <DropdownMenuRadioGroup aria-label="Paper style" value={ink.paperStyle}>
             <Menu.GroupLabel className="px-1.5 py-1 text-xs text-muted-foreground">Paper style</Menu.GroupLabel>
             {(Object.keys(PAPER_STYLES) as PaperStyle[]).map(style => (
               <DropdownMenuRadioItem key={style} value={style} onClick={() => {
                 if (style !== ink.paperStyle) editor.edit({ ...ink, paperStyle: style });
               }}>{PAPER_STYLES[style]}</DropdownMenuRadioItem>
             ))}
-          </DropdownMenuRadioGroup>
-          <DropdownMenuItem onClick={() => void save(true)}>Save a copy</DropdownMenuItem>
+          </DropdownMenuRadioGroup>}
+          {(!background || request.sourceId) && <DropdownMenuItem onClick={() => void save(true)}>Save a copy</DropdownMenuItem>}
           {changed.current && <><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => setConfirmingDiscard(true)}>Discard local changes</DropdownMenuItem></>}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -219,7 +253,7 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
         <AlertDialog.Popup data-drawing-popup className={`fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 ${surfaceClass} p-4 text-sm outline-none`}>
           <DialogHeader>
             <AlertDialog.Title className="text-base font-medium">Discard local changes?</AlertDialog.Title>
-            <AlertDialog.Description className="text-muted-foreground">This removes the local draft and returns to the note. The drawing saved in the note is kept.</AlertDialog.Description>
+            <AlertDialog.Description className="text-muted-foreground">{background ? "Your last saved annotation is kept." : "This removes the local draft and returns to the note. The drawing saved in the note is kept."}</AlertDialog.Description>
           </DialogHeader>
           <DialogFooter>
             <AlertDialog.Close render={<Button variant="ghost" />}>Cancel</AlertDialog.Close>
@@ -230,15 +264,15 @@ function PortableDrawing({ draft, request, initial, base, recovered, finish }: {
     </AlertDialog.Root>
     <div className="relative flex-1 overflow-auto bg-muted p-4 pb-20">
       {error && <p role="alert" className={`sticky top-0 z-10 mx-auto mb-3 w-fit max-w-full wrap-anywhere ${surfaceClass} px-3 py-1.5 text-sm text-destructive`}>{error}</p>}
-      <canvas ref={canvas} aria-label="Drawing paper" className="mx-auto block bg-white" style={{ width: "min(100%, 1024px)", aspectRatio: `${ink.width} / ${ink.height}`, height: "auto", touchAction: editor.touch ? "none" : "pan-y" }}
+      <canvas ref={canvas} aria-label={background ? "Image annotation canvas" : "Drawing paper"} className="mx-auto block bg-white" style={{ width: "min(100%, 1024px)", aspectRatio: `${ink.width} / ${ink.height}`, height: "auto", touchAction: editor.touch ? "none" : "pan-y" }}
         onPointerEnter={e => { if (e.pointerType === "pen") e.currentTarget.style.touchAction = "none"; }}
         {...editor.pointer}
         onPointerDown={e => {
           editor.pointer.onPointerDown(e);
           if (editor.busy()) dialog.current?.focus({ preventScroll: true });
         }} />
-      <Button className="mx-auto mt-3 block" variant="ghost" disabled={ink.height >= 8192 || saving} onClick={() => editor.edit({ ...ink, height: ink.height + 1440 })}>Add paper</Button>
+      {!background && <Button className="mx-auto mt-3 block" variant="ghost" disabled={ink.height >= 8192 || saving} onClick={() => editor.edit({ ...ink, height: ink.height + 1440 })}>Add paper</Button>}
     </div>
-    <InkToolbar editor={editor} container={dialog} />
+    <InkToolbar editor={editor} container={dialog} annotation={!!background} />
   </div>;
 }

@@ -10,6 +10,10 @@ export function drawingReference(value: unknown): DrawingReference | null {
   return { version: 1, sourceId: ref.sourceId as string | null, previewId: ref.previewId as string | null };
 }
 
+export function isImageAnnotation(fileId: unknown, drawing: DrawingReference | null) {
+  return typeof fileId === "string" && !!drawing?.previewId && drawing.previewId !== fileId;
+}
+
 // Runtime ownership is independent of the saved version-1 image attribute.
 export type DrawingOwner = { moduleId: string; answerId?: string; canvasId: string };
 
