@@ -3,7 +3,7 @@
 
 import {
   CAPABILITY_PDF_OWNERSHIP_MOVES, OWNERSHIP_FENCE_HEADER, OWNERSHIP_MOVES_PROTOCOL,
-  FEEDBACK_ASSERTION_PATH, PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT, type VaultCapabilities,
+  FEEDBACK_ASSERTION_PATH, FEEDBACK_VERIFICATION_PATH, PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT, type VaultCapabilities,
 } from "./protocol";
 import { reportSyncRefusal } from "../update-required.ts";
 import { syncRequest, transferTimeout, readTransfer } from "./http";
@@ -81,6 +81,13 @@ export async function getFeedbackAssertion(account: SyncAccount, signal: AbortSi
     // The install can still read its own conversations when sync is unavailable.
     return {};
   }
+}
+
+export async function requestFeedbackVerification(account: SyncAccount, code: string | undefined, signal: AbortSignal) {
+  const response = await api<{ ok: true }>(account.server, FEEDBACK_VERIFICATION_PATH, {
+    method: code === undefined ? "POST" : "PUT", body: code === undefined ? undefined : { code }, token: account.token, signal,
+  });
+  if (response.ok !== true) throw new Error("Could not verify your email. Try again.");
 }
 
 export async function getKeyInfo(server: string, token: string, signal?: AbortSignal) {

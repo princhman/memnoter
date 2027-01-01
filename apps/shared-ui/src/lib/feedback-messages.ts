@@ -1,6 +1,6 @@
 // "Conversations": feedback for the signed-in account and this install.
 import { Store } from "@tanstack/react-store";
-import { feedbackAccountAssertion, syncStatusStore } from "./sync/manager";
+import { feedbackAccountAssertion, syncStatusStore, verifyFeedbackAccount } from "./sync/manager";
 
 export const feedbackEndpoint = import.meta.env.VITE_FEEDBACK_URL || "https://feedback.memnoter.com/api/feedback";
 const messagesEndpoint = new URL("messages", feedbackEndpoint).href;
@@ -133,6 +133,15 @@ export function loadMessages() {
       feedbackMessages.setState(state => ({ ...state, list: { data: state.list.data, error: reason(error) } }));
     }
   })().finally(() => { if (!scope.aborted) loadingList = undefined; });
+}
+
+export async function verifyFeedbackEmail(code?: string) {
+  const scope = inbox.signal;
+  await verifyFeedbackAccount(code, scope);
+  if (code === undefined) return;
+  await loadingList;
+  scope.throwIfAborted();
+  await loadMessages();
 }
 
 function checkForAnswers() {

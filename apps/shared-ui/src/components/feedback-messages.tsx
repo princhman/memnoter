@@ -7,12 +7,15 @@ import { ArrowLeft, Download, Paperclip, Play, X } from "lucide-react";
 import { IconTooltip } from "@/components/icon-tooltip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { call } from "@/lib/backend";
 import {
-  attachReplyFiles, removeReplyFile, editReply, feedbackMessages, fetchFile, loadConversation, loadMessages, sendReply,
+  attachReplyFiles, removeReplyFile, editReply, feedbackMessages, fetchFile, loadConversation, loadMessages, sendReply, verifyFeedbackEmail,
   type Attachment, type Entry, type Status,
 } from "@/lib/feedback-messages";
 import { formatKeys, isComposingKey } from "@/lib/shortcuts";
+import { syncStatusStore } from "@/lib/sync/manager";
 
 // Focus is a thin solid line, calmer than the thick ring other fields take.
 export const focusClass = "outline-none focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-0";
@@ -58,17 +61,65 @@ function Nothing({ children, retry }: { children: ReactNode; retry?: () => void 
   </div>;
 }
 
-function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
+function FeedbackEmailVerification({ codeSent, onCodeSent }: { codeSent: boolean; onCodeSent: () => void }) {
+  const email = useSelector(syncStatusStore, state => state.account?.email);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+
+  async function verify(value?: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await verifyFeedbackEmail(value);
+      if (value === undefined) {
+        onCodeSent();
+        setCode("");
+        input.current?.focus();
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not verify your email. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form className="flex w-full max-w-sm flex-col gap-2" onSubmit={event => {
+    event.preventDefault();
+    void verify(codeSent ? code : undefined);
+  }}>
+    {codeSent ? <>
+      <Label htmlFor="feedback-email-code" className="block wrap-anywhere text-sm leading-snug">Code sent to {email}</Label>
+      <div className="flex items-center gap-2">
+        <Input id="feedback-email-code" ref={input} aria-label="Verification code" autoFocus autoComplete="one-time-code"
+          inputMode="numeric" pattern="\d{6}" maxLength={6} required readOnly={busy}
+          value={code} onChange={event => setCode(event.target.value.replace(/\D/g, ""))} />
+        <Button type="submit" disabled={busy || code.length !== 6}>{busy ? "Working…" : "Verify email"}</Button>
+      </div>
+      <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy} onClick={() => void verify()}>Send new code</Button>
+    </> : <>
+      <p className="text-sm text-muted-foreground">Verify your email to see conversations from the feedback website.</p>
+      <Button type="submit" className="self-start" disabled={busy}>{busy ? "Sending code…" : "Email me a code"}</Button>
+    </>}
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+  </form>;
+}
+
+function FeedbackMessageList({ onOpen, codeSent, onCodeSent }: { onOpen: (id: string) => void; codeSent: boolean; onCodeSent: () => void }) {
   const { data, loading, error } = useSelector(feedbackMessages, state => state.list);
   const canLoad = useSelector(feedbackMessages, state => state.sent || !!state.account);
   const needsEmailVerification = useSelector(feedbackMessages, state => state.needsEmailVerification);
-  const signInHint = "Sign out of Sync, then sign back in with an emailed code to see your account’s conversations.";
   useEffect(() => { if (canLoad) void loadMessages(); }, [canLoad]);
   if (!canLoad) return <Nothing>No conversations yet.</Nothing>;
   if (!data) {
     return error && !loading ? <Nothing retry={() => void loadMessages()}>{error}</Nothing> : <Nothing>Loading…</Nothing>;
   }
-  if (!data.length) return <Nothing>{needsEmailVerification ? signInHint : "No conversations yet."}</Nothing>;
+  const verification = needsEmailVerification && <FeedbackEmailVerification codeSent={codeSent} onCodeSent={onCodeSent} />;
+  if (!data.length) return verification
+    ? <div className="flex flex-1 items-center justify-center">{verification}</div>
+    : <Nothing>No conversations yet.</Nothing>;
   return <>
     <ul className="-mx-2.5 min-h-0 flex-1 overflow-y-auto">
       {data.map(message => <li key={message.id}>
@@ -85,7 +136,7 @@ function FeedbackMessageList({ onOpen }: { onOpen: (id: string) => void }) {
         </button>
       </li>)}
     </ul>
-    {needsEmailVerification && <p role="status" className="text-xs text-muted-foreground">{signInHint}</p>}
+    {verification}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
   </>;
 }
@@ -260,6 +311,7 @@ export function MessagesDialog({ open, onClose, helpTrigger }: {
 }) {
   // The open conversation, or the list without one.
   const [id, setId] = useState<string>();
+  const [codeSent, setCodeSent] = useState(false);
   // It opens on the list, and keeps what it shows while it closes.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
@@ -303,14 +355,14 @@ export function MessagesDialog({ open, onClose, helpTrigger }: {
         {/* Arrows move along the list: on a Mac, Tab can skip buttons. */}
         <div ref={body} tabIndex={-1} className="flex min-h-0 flex-1 flex-col gap-3 outline-none" onKeyDown={event => {
           const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-          if (id || !step) return;
+          if (id || !step || (event.target as Element).closest("form")) return;
           const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("li button"));
           if (!rows.length) return;
           event.preventDefault();
           const next = rows.indexOf(document.activeElement as HTMLElement) + step;
           rows[Math.max(0, Math.min(next, rows.length - 1))].focus();
         }}>
-          {id ? <FeedbackConversation key={id} id={id} /> : <FeedbackMessageList onOpen={setId} />}
+          {id ? <FeedbackConversation key={id} id={id} /> : <FeedbackMessageList onOpen={setId} codeSent={codeSent} onCodeSent={() => setCodeSent(true)} />}
         </div>
       </DialogContent>
     </Dialog>

@@ -7,6 +7,7 @@ import {
   OWNERSHIP_FENCE_HEADER, PROTOCOL_HEADER, UPDATE_REQUIRED_MESSAGE, isSupportedProtocol,
   AUTH_PROTOCOL_PREFIX,
   FEEDBACK_ASSERTION_PATH,
+  FEEDBACK_VERIFICATION_PATH,
   MAX_FILE_BYTES,
   MAX_LARGE_BLOB_BYTES,
   SYNC_PROTOCOL, SYNC_CONTRACT,
@@ -66,10 +67,17 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (!(await vault.authorize(claims.sub, claims.iat))) return json({ error: "Sign in again" }, 401);
 
   if (pathname === FEEDBACK_ASSERTION_PATH && method === "GET" && env.FEEDBACK_SIGNING_KEY) {
-    if (claims.emailVerified !== true) return json({ error: "Verify your email to see account conversations" }, 403);
+    const account = env.ACCOUNT.getByName(claims.email);
+    if (claims.emailVerified !== true && !(await account.feedbackVerified(claims.sub, claims.iat))) {
+      return json({ error: "Verify your email to see account conversations" }, 403);
+    }
     const audience = (env.FEEDBACK_BASE_URL || "https://feedback.memnoter.com").replace(/\/$/, "");
     const assertion = await signFeedbackAssertion(claims, env.FEEDBACK_SIGNING_KEY, audience);
     return Response.json({ assertion }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (pathname === FEEDBACK_VERIFICATION_PATH && env.FEEDBACK_SIGNING_KEY && (method === "POST" || method === "PUT")) {
+    if (!(await withinAuthLimit(request, env))) return json({ error: "Too many attempts. Try again in a minute." }, 429);
+    return verifyFeedbackEmail(request, env, claims);
   }
 
   if (pathname === "/v1/key" && method === "GET") {
@@ -146,13 +154,35 @@ async function startSignIn(request: Request, env: Env) {
   }
   if (result.code === null) return json({ ok: true });
   if (env.DEV_RETURN_CODE === "1") return json({ ok: true, devCode: result.code });
+  return sendCode(env, email, result.code, "sign-in");
+}
+
+async function verifyFeedbackEmail(request: Request, env: Env, { email, sub, iat, exp }: Claims) {
+  const account = env.ACCOUNT.getByName(email);
+  if (request.method === "POST") {
+    if (!env.EMAIL) return json({ error: "Email sending is not configured" }, 503);
+    const result = await account.startFeedbackVerification(sub, iat);
+    if (!result) return json({ error: "That sync session is no longer active" }, 401);
+    if ("retryAfterMs" in result) {
+      return json({ error: "A code was just sent. Wait a moment to request another.", retryAfterMs: result.retryAfterMs }, 429);
+    }
+    return sendCode(env, email, result.code, "feedback verification");
+  }
+  const body = await readJson<{ code?: unknown }>(request);
+  const code = typeof body?.code === "string" ? body.code.trim() : "";
+  if (!/^\d{6}$/.test(code)) return json({ error: "Enter the 6-digit code" }, 400);
+  if (!(await account.verifyFeedback(sub, iat, exp, code))) return json({ error: "That code is wrong or has expired" }, 400);
+  return json({ ok: true });
+}
+
+async function sendCode(env: Env, email: string, code: string, purpose: "sign-in" | "feedback verification") {
   if (!env.EMAIL) return json({ error: "Email sending is not configured" }, 503);
 
   await env.EMAIL.send({
     to: email,
     from: { email: env.EMAIL_FROM, name: "Memnoter" },
-    subject: `Your Memnoter code: ${result.code}`,
-    text: `Your Memnoter sign-in code is ${result.code}. It expires in 10 minutes.\n\nIf you did not ask for it, you can ignore this email.`,
+    subject: `Your Memnoter code: ${code}`,
+    text: `Your Memnoter ${purpose} code is ${code}. It expires in 10 minutes.\n\nIf you did not ask for it, you can ignore this email.`,
   });
   return json({ ok: true });
 }
