@@ -24,6 +24,7 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
         route => route.fulfill({ status: 404, json: {} }));
       return page;
     };
+    const historyPlaces = new Set();
     for (const platform of ["Win32", "Linux x86_64", "MacIntel"]) {
       for (const fullscreen of [false, true]) {
         const page = await newPage({ viewport: { width: 1000, height: 700 } });
@@ -44,6 +45,14 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
         await page.addInitScript(`window.installTestBridge = ${installTestBridge.toString()}; (${setup.toString()})(${JSON.stringify({ platform, fullscreen })});`);
         await page.goto(`${origin}/m1`);
         await page.locator(".tiptap[contenteditable=true]").waitFor();
+        // Undo and Redo sit in the same place on every desktop. Measured from the
+        // right, where the Mac traffic lights cannot shift them.
+        const places = [];
+        for (const name of ["Undo", "Redo"]) {
+          const { x, y } = await page.locator(".app-header").getByRole("button", { name, exact: true }).boundingBox();
+          places.push([name, 1000 - x, y]);
+        }
+        historyPlaces.add(JSON.stringify(places));
         const toggle = page.getByRole("button", { name: "Toggle sidebar", exact: true });
         const expectedLeft = platform === "MacIntel" && !fullscreen ? 80 : 8;
         for (const collapsed of [false, true]) {
@@ -70,6 +79,7 @@ test("desktop toolbar spacing and Settings back navigation respect the platform 
         await page.close();
       }
     }
+    assert.equal(historyPlaces.size, 1, `Undo and Redo moved between desktops: ${[...historyPlaces].join(" ")}`);
     // A direct launch has no previous route; Settings remains accessible from that entry.
     const direct = await newPage();
     await direct.addInitScript(`Object.defineProperty(navigator, "platform", { value: "MacIntel" }); window.installTestBridge = ${installTestBridge.toString()}; window.installTestBridge({ tauri: { invoke: async () => [] } });`);
