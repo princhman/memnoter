@@ -67,6 +67,23 @@ export const FilesContext = createContext<FilesContextValue>({
 const visiblePreviews = new Set<HTMLElement>();
 const worksheetPreviewSizes = new Map<string, { width: number; height: number }>();
 
+function useImageFileSrc(fileId: string | null, file: FileType | undefined, syncedFiles: number) {
+  const [resolved, setResolved] = useState<{ id: string; path: string }>();
+  useEffect(() => {
+    let active = true;
+    if (!file && fileId) {
+      void invoke<string>("resolve_card_image", { fileId }).then(path => {
+        if (!active) return;
+        if (path) setResolved({ id: fileId, path });
+        else requestSyncedFile(fileId);
+      }).catch(() => { if (active) requestSyncedFile(fileId); });
+    }
+    return () => { active = false; };
+  }, [file, fileId, syncedFiles]);
+  if (file) return convertFileSrc(file.path);
+  return resolved && resolved.id === fileId ? convertFileSrc(resolved.path) : undefined;
+}
+
 export function SavedImageView(props: NodeViewProps) {
   const environment = useEditorHost();
   const isNativeTablet = environment.isNative && document.documentElement.classList.contains("native-tablet");
@@ -110,21 +127,17 @@ export function SavedImageView(props: NodeViewProps) {
   const canAnnotate = !!annotateImage && !!node.attrs.imageId && typeof node.attrs.fileId === "string" && (!drawing || annotation);
   const canEditDrawing = !!drawing && (annotation ? canAnnotate : environment.isNative || !!editDrawing);
   const previewId = drawing?.previewId ?? node.attrs.fileId;
-  const file = files.get(previewId);
-  const [resolved, setResolved] = useState<{ id: string; path: string }>();
+  const backgroundId: string | null = annotation ? node.attrs.fileId : null;
   // An image from another device may still be downloading; look again when one arrives.
   const syncedFiles = useSelector(syncedFilesStore, (state) => state.version);
-  useEffect(() => {
-    let active = true;
-    if (!file && previewId) void invoke<string>("resolve_card_image", { fileId: previewId }).then(path => {
-      if (active) setResolved({ id: previewId, path });
-    }).catch(() => {
-      if (!active) return;
-      requestSyncedFile(previewId);
-    });
-    return () => { active = false; };
-  }, [file, previewId, syncedFiles]);
-  const currentSrc = file ? convertFileSrc(file.path) : resolved && resolved.id === previewId ? convertFileSrc(resolved.path) : (drawing?.previewId ? null : resolveImageSrc && node.attrs.src ? resolveImageSrc(node.attrs.src) : node.attrs.src);
+  const imageFileSrc = useImageFileSrc(previewId, files.get(previewId), syncedFiles);
+  const backgroundSrc = useImageFileSrc(backgroundId, backgroundId ? files.get(backgroundId) : undefined, syncedFiles);
+  const preferredSrc = imageFileSrc ?? (drawing?.previewId ? null : resolveImageSrc && node.attrs.src ? resolveImageSrc(node.attrs.src) : node.attrs.src);
+  const [failedPreview, setFailedPreview] = useState<{ src: string; syncedFiles: number }>();
+  const previewUnavailable = failedPreview?.src === preferredSrc && failedPreview?.syncedFiles === syncedFiles;
+  const useBackground = annotation && (!preferredSrc || previewUnavailable);
+  const currentSrc = useBackground ? backgroundSrc : preferredSrc;
+  const renderedFileId = useBackground ? backgroundId : previewId;
   const imageId = typeof node.attrs.imageId === "string" ? node.attrs.imageId : null;
   const drawingPreviewId = drawing?.previewId;
   const pictureKey = imageId && JSON.stringify([moduleId, imageId]);
@@ -137,15 +150,21 @@ export function SavedImageView(props: NodeViewProps) {
   const src = currentSrc || (drawingPreviewId ? picture?.src : null);
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const failed = !!currentSrc && failedSource === currentSrc;
-  const waitingForPicture = !!drawingPreviewId && !picture && !failed;
+  const waitingForPicture = !!drawingPreviewId && !picture && !(annotation && backgroundSrc) && !failed;
   const loading = waitingForPicture || (showingPrevious && !failed && !worksheet && !isLocallyPublishedPreview(drawingPreviewId));
   const rememberPicture = (source: string, naturalWidth: number, naturalHeight: number) => {
-    if (!drawingPreviewId) return;
+    if (!drawingPreviewId || useBackground) return;
     if (worksheet && naturalWidth && naturalHeight) {
       rememberPreview(worksheetPreviewSizes, drawingPreviewId, { width: naturalWidth, height: naturalHeight });
     }
     const attrs = latest.current.node.attrs;
     setPicture({ src: source, previewId: drawingPreviewId, width: attrs.width, height: attrs.height, naturalWidth, naturalHeight });
+  };
+  const markImageFailed = (source: string) => {
+    if (annotation && source === preferredSrc) {
+      setFailedPreview({ src: source, syncedFiles });
+      requestSyncedFile(previewId);
+    } else setFailedSource(source);
   };
   const isInline = node.type.isInline;
   const host = useRef<HTMLElement>(null);
@@ -318,7 +337,7 @@ export function SavedImageView(props: NodeViewProps) {
     } else if (!img.getAttribute("src")) {
       if (adaptive) {
         // Hide the original until its recolored copy is ready.
-        const cached = cachedAdaptedUrl(previewId ?? src, dark);
+        const cached = cachedAdaptedUrl(renderedFileId ?? src, dark);
         if (cached) img.src = cached;
         else {
           img.src = src;
@@ -327,10 +346,10 @@ export function SavedImageView(props: NodeViewProps) {
       } else img.src = src;
       setDisplayedImage({ source: src, url: img.style.opacity === "0" ? "" : img.src });
     }
-    img.onerror = () => setFailedSource(src);
+    img.onerror = () => markImageFailed(src);
     const loaded = () => {
       setFailedSource(null);
-      const showsCurrent = currentSrc && (img.src === new URL(currentSrc, location.href).href || img.src === cachedAdaptedUrl(drawingPreviewId ?? currentSrc, dark));
+      const showsCurrent = currentSrc && (img.src === new URL(currentSrc, location.href).href || img.src === cachedAdaptedUrl(renderedFileId ?? currentSrc, dark));
       if (showsCurrent && img.style.opacity !== "0") {
         rememberPicture(currentSrc, img.naturalWidth, img.naturalHeight);
       }
@@ -340,7 +359,7 @@ export function SavedImageView(props: NodeViewProps) {
     // An already decoded image won't emit another load event for that revision.
     if (img.complete && img.naturalWidth) loaded();
     return () => { img.onload = null; img.onerror = null; };
-  }, [src, currentSrc, drawingPreviewId, dark, adaptive, macDrawing]);
+  }, [src, currentSrc, renderedFileId, drawingPreviewId, dark, adaptive, macDrawing]);
 
   useLayoutEffect(() => {
     if (picture && picture.previewId === drawingPreviewId) {
@@ -367,7 +386,7 @@ export function SavedImageView(props: NodeViewProps) {
     const img = image.current;
     if (!img || !currentSrc) return;
     const src = currentSrc;
-    const fileId = previewId as string | null;
+    const fileId = renderedFileId as string | null;
     const key = fileId ?? src;
     if (img.src === (adaptive ? cachedAdaptedUrl(key, dark) : src)) return;
     let cancelled = false;
@@ -406,11 +425,11 @@ export function SavedImageView(props: NodeViewProps) {
     })().catch((error) => {
       console.error("Failed to adapt image:", error);
       if (!cancelled) {
-        if (!drawingPreviewId) {
+        if (!drawingPreviewId || useBackground) {
           swapImage(img, src);
           setDisplayedImage({ source: src, url: src });
         } else {
-          setFailedSource(src);
+          markImageFailed(src);
         }
       }
     }).finally(() => release?.());
@@ -419,7 +438,7 @@ export function SavedImageView(props: NodeViewProps) {
       stopWaiting?.();
       release?.();
     };
-  }, [currentSrc, adaptive, dark, previewId, readImage, macDrawing]);
+  }, [currentSrc, adaptive, dark, renderedFileId, readImage, macDrawing]);
 
   const commitResize = (width: number | null, height: number | null) => {
     if (!isWriteAdmitted() || editor.isDestroyed || !editor.isEditable) return;

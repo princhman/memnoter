@@ -1,4 +1,4 @@
-import type { InkDocument } from "./portable-ink";
+import type { InkDocument, imageAnnotationSource } from "./portable-ink";
 
 type Owner = { moduleId: string; imageId: string };
 const key = (owner: Owner) => `portable-ink:${JSON.stringify([owner.moduleId, owner.imageId])}`;
@@ -27,7 +27,7 @@ export function openDraft(owner: Owner, storage = localStorage) {
   let previous = storage.getItem(slot);
   return {
     retained: previous,
-    checkpoint(document: InkDocument, base: string | null) {
+    checkpoint(document: InkDocument | ReturnType<typeof imageAnnotationSource>, base: string | null) {
       const draftId = crypto.randomUUID();
       const next = JSON.stringify({ document, base, draftId });
       const destination = navigator.locks ? name : name + ":" + draftId;

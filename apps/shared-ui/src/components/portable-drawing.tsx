@@ -6,7 +6,7 @@ import { call, isNativeHost } from "@/lib/backend";
 import { openDraft, withDrawingLock } from "@/lib/portable-draft";
 import { watchWindowClose } from "@/lib/write-lifecycle";
 import type { FileType } from "@/lib/content";
-import { parseInk, paintInk, inkCanvasSize, type InkDocument, type PaperStyle } from "@/lib/portable-ink";
+import { imageAnnotationSource, parseImageAnnotation, parseInk, paintInk, inkCanvasSize, type InkDocument, type PaperStyle } from "@/lib/portable-ink";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Menu } from "@base-ui/react/menu";
 import { Check, Ellipsis } from "lucide-react";
@@ -78,6 +78,7 @@ async function imageUrl(moduleId: string, fileId: string) {
 async function showPortableDrawing(request: Request, background?: HTMLImageElement) {
   const session = openDraft(request);
   const retained = session.retained;
+  const parseSource = background ? parseImageAnnotation : parseInk;
   let initial: InkDocument = { version: 2, nativeData: "", paperStyle: "blank", width: 1024, height: 1440, portable: { version: 1, strokes: [] } };
   if (background) {
     const scale = Math.min(1024 / background.naturalWidth, 8192 / background.naturalHeight);
@@ -88,10 +89,11 @@ async function showPortableDrawing(request: Request, background?: HTMLImageEleme
   if (retained) {
     const draft: unknown = JSON.parse(retained);
     if (!draft || typeof draft !== "object" || !("document" in draft) || !("base" in draft) || (draft.base !== null && typeof draft.base !== "string")) throw new Error("The local drawing draft cannot be read. Its data has been retained.");
-    initial = parseInk(draft.document); base = draft.base;
+    initial = parseSource(draft.document); base = draft.base;
   } else if (request.sourceId) {
     const file = await call<{ bytes: number[] }>("read_file", { moduleId: request.moduleId, fileId: request.sourceId });
-    initial = parseInk(JSON.parse(new TextDecoder().decode(new Uint8Array(file.bytes))));
+    const source: unknown = JSON.parse(new TextDecoder().decode(new Uint8Array(file.bytes)));
+    initial = parseSource(source);
   }
   if (request.inline?.signal.aborted) return { status: "cancel", hasChanges: !!retained, expectedSourceId: base, asCopy: false } satisfies DrawingResult;
   return await new Promise<DrawingResult>(resolve => {
@@ -161,7 +163,7 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
   }, []);
   const checkpoint = (next: InkDocument) => {
     try {
-      if (!draft.checkpoint(next, base)) {
+      if (!draft.checkpoint(background ? imageAnnotationSource(next) : next, base)) {
         setError("Another window changed the local draft. Use Done to save your work.");
         return false;
       }
@@ -239,7 +241,8 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
     setSaving(true); setError("");
     try {
       const doc = parseInk({ ...current.current, version: 2 });
-      const source = await call<FileType>("save_file", { moduleId: request.moduleId, bytes: Array.from(new TextEncoder().encode(JSON.stringify(doc))), mimeType: "application/vnd.memnoter.drawing+json" });
+      const sourceJson = JSON.stringify(background ? imageAnnotationSource(doc) : doc);
+      const source = await call<FileType>("save_file", { moduleId: request.moduleId, bytes: Array.from(new TextEncoder().encode(sourceJson)), mimeType: "application/vnd.memnoter.drawing+json" });
       const png = await new Promise<Blob>((resolve, reject) => previewCanvas(doc, background).toBlob(b => b ? resolve(b) : reject(new Error("Preview failed")), "image/png"));
       const preview = await call<FileType>("save_file", { moduleId: request.moduleId, bytes: Array.from(new Uint8Array(await png.arrayBuffer())), mimeType: "image/png" });
       finish({ status: "save", draftId: draft.receipt(), source, preview,

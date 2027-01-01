@@ -48,6 +48,7 @@ export function commitDrawing(editor: Editor, args: Record<string, unknown>, bac
     width: node.attrs.width ?? background?.width ?? null,
     height: node.attrs.height ?? (background?.width && background.height
       ? Math.round((node.attrs.width ?? background.width) * background.height / background.width) : null),
+    annotationVersion: background ? 1 : null,
     drawing: { version: 1, sourceId, previewId },
   }));
   return true;
