@@ -35,6 +35,7 @@ type PendingDrawing = { imageId: string; sourceId: string | null; backgroundFile
 type AnswerOwner = { readOnly?: boolean; moduleId: string; attemptId: string; revisionId: string; leafPartId: string; answer?: Bank["answers"][string]; flushDurable: () => Promise<void> };
 const ANSWER_ACTIONS = ["Text", "Table", "Bullet list", "Numbered list", "Code block", "Mermaid diagram", "Quote", "Drawing", "Foldable block", "Image", "Inline math", "Math block", "Add row above", "Add row below", "Add column left", "Add column right", "Delete row", "Delete column", "Toggle header row", "Delete table"];
 function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }: { doc: Y.Doc; label: string; save: (doc: Y.Doc) => void; flush: () => void; owner: AnswerOwner; autoFocus?: boolean; placeholder?: string }) {
+  const canAnnotateImages = !owner.readOnly && (!isNativeHost() || document.documentElement.classList.contains("native-tablet"));
   const storageKey = `worksheet-inline-drawing:${JSON.stringify([owner.moduleId, owner.attemptId, owner.revisionId, owner.leafPartId])}`;
   const [pending, setPending] = useState<PendingDrawing | null>(() => {
     try { const value = JSON.parse(localStorage.getItem(storageKey) || "null"); return value && typeof value.imageId === "string" && (value.sourceId === null || typeof value.sourceId === "string") ? value : null; } catch { return null; }
@@ -280,7 +281,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
       <FilesContext.Provider value={{ moduleId: owner.moduleId, files, flashcards: false, worksheet: true, saveImage,
         readImage: async fileId => { const read = await call<{ bytes: number[]; file_type: string }>("read_file", { moduleId: owner.moduleId, fileId }); return new Blob([new Uint8Array(read.bytes)], { type: read.file_type }); },
         editDrawing: !owner.readOnly && capabilities.worksheetDrawing ? (imageId, sourceId) => { if (editor) void runDrawing(editor, { imageId, sourceId }); } : undefined,
-        annotateImage: !owner.readOnly && !isNativeHost() ? async (imageId, backgroundFileId, sourceId, inline) => {
+        annotateImage: canAnnotateImages ? async (imageId, backgroundFileId, sourceId, inline) => {
           if (editor) await runDrawing(editor, { imageId, backgroundFileId, sourceId }, false, false, inline);
         } : undefined,
         unsavedDrawingId: pending && !drawingBusy && (!isNativeHost() || recoverable) ? pending.anchorId ?? pending.imageId : null }}>

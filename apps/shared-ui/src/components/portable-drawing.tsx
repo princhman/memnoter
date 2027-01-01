@@ -2,7 +2,7 @@ import { InkToolbar, paintLasso, useInkEditor } from "./ink-editor";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { call } from "@/lib/backend";
+import { call, isNativeHost } from "@/lib/backend";
 import { openDraft, withDrawingLock } from "@/lib/portable-draft";
 import { watchWindowClose } from "@/lib/write-lifecycle";
 import type { FileType } from "@/lib/content";
@@ -105,7 +105,7 @@ async function showPortableDrawing(request: Request, background?: HTMLImageEleme
       finished = true;
       root.unmount();
       host.remove();
-      if (request.inline && !request.inline.signal.aborted && document.activeElement === document.body) {
+      if (request.inline && !isNativeHost() && !request.inline.signal.aborted && document.activeElement === document.body) {
         request.inline.anchor.closest<HTMLElement>(".tiptap")?.focus({ preventScroll: true });
       }
       resolve(result);
@@ -123,6 +123,7 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
   const canvas = useRef<HTMLCanvasElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const inline = request.inline;
+  const tabletAnnotation = !!inline && isNativeHost() && document.documentElement.classList.contains("native-tablet");
   useEffect(() => {
     if (inline) return;
     const previous = document.activeElement;
@@ -180,6 +181,21 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
   };
   const editor = useInkEditor({ ink, current, update, toPoint: position, disabled: saving });
   const { selection, clearSelection, cancel } = editor;
+  useEffect(() => {
+    const element = canvas.current;
+    if (!tabletAnnotation || !element) return;
+    // WebKit also reports Pencil contact as a touch. Cancel its scroll gesture
+    // while leaving finger scrolling to the worksheet's own scroll container.
+    const preventPencilScroll = (event: TouchEvent) => {
+      if (editor.busy() || Array.from(event.changedTouches).some(touch => "touchType" in touch && touch.touchType === "stylus")) event.preventDefault();
+    };
+    element.addEventListener("touchstart", preventPencilScroll, { passive: false });
+    element.addEventListener("touchmove", preventPencilScroll, { passive: false });
+    return () => {
+      element.removeEventListener("touchstart", preventPencilScroll);
+      element.removeEventListener("touchmove", preventPencilScroll);
+    };
+  }, [tabletAnnotation]);
   paint.current = () => {
     const c = canvas.current;
     if (!c) return;
@@ -290,7 +306,7 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
     className={inline ? "block size-full cursor-crosshair outline-none" : "mx-auto block bg-white"}
     style={inline ? { touchAction: editor.touch ? "none" : "pan-y" }
       : { width: "min(100%, 1024px)", aspectRatio: `${ink.width} / ${ink.height}`, height: "auto", touchAction: editor.touch ? "none" : "pan-y" }}
-    onPointerEnter={e => { if (e.pointerType === "pen") e.currentTarget.style.touchAction = "none"; }}
+    onPointerEnter={e => { if (!tabletAnnotation && e.pointerType === "pen") e.currentTarget.style.touchAction = "none"; }}
     {...editor.pointer}
     onPointerDown={e => {
       editor.pointer.onPointerDown(e);
@@ -302,7 +318,7 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
       {canvasElement}
     </div>
     {createPortal(<div ref={dialog} aria-label="Image annotation" role="group"
-      className="fixed bottom-4 left-1/2 z-[100] max-w-[calc(100%-1rem)] -translate-x-1/2" onKeyDown={onKeyDown}>
+      className="image-annotation-controls fixed bottom-4 left-1/2 z-[100] max-w-[calc(100%-1rem)] -translate-x-1/2" onKeyDown={onKeyDown}>
       {(error || requiresCopy) && <p role={error ? "alert" : "status"} className={`mb-2 rounded-md ${surfaceClass} px-3 py-1.5 text-sm`}>{error || "This annotation changed elsewhere."}</p>}
       <InkToolbar editor={editor} container={dialog} annotationActions={<>
         {options}
