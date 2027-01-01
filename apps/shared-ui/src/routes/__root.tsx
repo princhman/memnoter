@@ -322,7 +322,7 @@ const NormalRootLayout = () => {
                 <div id={QUESTION_BANK_ACTIONS_SLOT} className="contents" />
                 <ModuleReviewAction />
                 <LectureButton notePage={matchedNote} />
-                {isTauri() && IS_MAC && !sessionPage && <UndoRedo />}
+                {!sessionPage && <UndoRedo />}
                 {!dockedPanel && <SidePanelButton />}
               </div>
               {/* Over a docked panel: its tabs and the button that hides it, so the panel reaches the top. */}
@@ -356,7 +356,7 @@ const NormalRootLayout = () => {
                     onClick={reviewFromNote ? () => router.history.back() : backToReview}><ArrowLeft /></ToolButton>
                 : returnTo === "cards" &&
                 <ToolButton label="Back to Cards" side="bottom" onClick={() => router.history.back()}><ArrowLeft /></ToolButton>}
-              <div id="history-actions">{(!(isTauri() && IS_MAC) || sessionPage) && <UndoRedo />}</div>
+              <div id="history-actions">{sessionPage && <UndoRedo />}</div>
             </div>
           </div>
           <CommandPalette cardScope={sectionScope} />
