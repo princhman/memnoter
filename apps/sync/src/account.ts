@@ -8,7 +8,7 @@ const encoder = new TextEncoder();
 
 // A null hash marks a review challenge. Its code comes from the active Worker secret.
 type Pending = { codeHash: string | null; expiresAt: number; sentAt: number; attempts: number; emailOnly?: boolean };
-type FeedbackPending = Pending & { issuedAt: number };
+type FeedbackChallenges = { sentAt: number; pending: Record<string, Pending> };
 type VerifiedSessions = Record<string, number>;
 
 type ResendWait = { retryAfterMs: number };
@@ -40,7 +40,12 @@ export class Account extends DurableObject<Env> {
     if (!pending) return null;
     const expectedHash = pending.codeHash ?? reviewHash;
     if (expectedHash === null || (pending.codeHash !== null && reviewHash !== null)) return null;
-    if (!(await this.consumeCode("pending", pending, codeHash, expectedHash))) return null;
+    const result = checkCode(pending, codeHash, expectedHash);
+    if (result !== "match") {
+      if (result === "mismatch") await this.ctx.storage.put("pending", { ...pending, attempts: pending.attempts + 1 });
+      return null;
+    }
+    await this.ctx.storage.delete("pending");
     let userId = await this.ctx.storage.get<string>("userId");
     if (!userId) {
       userId = crypto.randomUUID();
@@ -57,14 +62,18 @@ export class Account extends DurableObject<Env> {
   async startFeedbackVerification(userId: string, issuedAt: number): Promise<{ code: string } | ResendWait | null> {
     const code = randomCode();
     const codeHash = await sha256(code);
-    if (await this.ctx.storage.get<string>("userId") !== userId) return null;
-    const now = Date.now();
-    const pending = await this.ctx.storage.get<FeedbackPending>("feedbackPending");
-    if (pending && now - pending.sentAt < RESEND_AFTER_MS) {
-      return { retryAfterMs: RESEND_AFTER_MS - (now - pending.sentAt) };
-    }
-    await this.ctx.storage.put("feedbackPending", { ...newChallenge(codeHash, now), issuedAt } satisfies FeedbackPending);
-    return { code };
+    return this.ctx.storage.transaction(async tx => {
+      if (await tx.get<string>("userId") !== userId) return null;
+      const now = Date.now();
+      const challenges = await tx.get<FeedbackChallenges>("feedbackChallenges");
+      if (challenges && now - challenges.sentAt < RESEND_AFTER_MS) {
+        return { retryAfterMs: RESEND_AFTER_MS - (now - challenges.sentAt) };
+      }
+      const pending = Object.fromEntries(Object.entries(challenges?.pending ?? {}).filter(([, entry]) => entry.expiresAt > now));
+      pending[`${userId}:${issuedAt}`] = newChallenge(codeHash, now);
+      await tx.put("feedbackChallenges", { sentAt: now, pending } satisfies FeedbackChallenges);
+      return { code };
+    });
   }
 
   async verifyFeedback(userId: string, issuedAt: number, expiresAt: number, code: string) {
@@ -75,24 +84,22 @@ export class Account extends DurableObject<Env> {
       const stored = await tx.get<VerifiedSessions>("feedbackVerified") ?? {};
       const now = Date.now();
       if (stored[key] > now) return true;
-      const pending = await tx.get<FeedbackPending>("feedbackPending");
-      if (!pending?.codeHash || pending.issuedAt !== issuedAt) return false;
-      if (!(await this.consumeCode("feedbackPending", pending, codeHash, pending.codeHash, tx))) return false;
+      const challenges = await tx.get<FeedbackChallenges>("feedbackChallenges");
+      const pending = challenges?.pending[key];
+      if (!challenges || !pending?.codeHash) return false;
+      const result = checkCode(pending, codeHash, pending.codeHash);
+      if (result === "unavailable") return false;
+      if (result === "mismatch") {
+        pending.attempts++;
+        await tx.put("feedbackChallenges", challenges);
+        return false;
+      }
+      delete challenges.pending[key];
+      await tx.put("feedbackChallenges", challenges);
       const active = Object.fromEntries(Object.entries(stored).filter(([, expiry]) => expiry > now));
       await tx.put("feedbackVerified", { ...active, [key]: expiresAt });
       return true;
     });
-  }
-
-  private async consumeCode(key: string, pending: Pending, codeHash: string, expectedHash: string,
-    storage: Pick<DurableObjectStorage, "put" | "delete"> = this.ctx.storage) {
-    if (Date.now() > pending.expiresAt || pending.attempts >= MAX_ATTEMPTS) return false;
-    if (!crypto.subtle.timingSafeEqual(encoder.encode(codeHash), encoder.encode(expectedHash))) {
-      await storage.put(key, { ...pending, attempts: pending.attempts + 1 });
-      return false;
-    }
-    await storage.delete(key);
-    return true;
   }
 
   async deleteIfMatches(userId: string): Promise<void> {
@@ -103,6 +110,11 @@ export class Account extends DurableObject<Env> {
 
 function newChallenge(codeHash: string | null, now: number): Pending {
   return { codeHash, expiresAt: now + CODE_TTL_MS, sentAt: now, attempts: 0 };
+}
+
+function checkCode(pending: Pending, codeHash: string, expectedHash: string) {
+  if (Date.now() > pending.expiresAt || pending.attempts >= MAX_ATTEMPTS) return "unavailable";
+  return crypto.subtle.timingSafeEqual(encoder.encode(codeHash), encoder.encode(expectedHash)) ? "match" : "mismatch";
 }
 
 function randomCode() {

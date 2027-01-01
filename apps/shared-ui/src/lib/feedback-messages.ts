@@ -130,7 +130,7 @@ export function loadMessages() {
       setList([...answer.messages as Summary[]].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)));
     } catch (error) {
       if (scope.aborted) return;
-      feedbackMessages.setState(state => ({ ...state, list: { data: state.list.data, error: reason(error) } }));
+      feedbackMessages.setState(state => ({ ...state, list: { data: state.list.data?.length ? state.list.data : undefined, error: reason(error) } }));
     }
   })().finally(() => { if (!scope.aborted) loadingList = undefined; });
 }

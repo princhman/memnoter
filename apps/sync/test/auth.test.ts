@@ -1,4 +1,4 @@
-import { env, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
@@ -107,8 +107,37 @@ it("signs a short-lived feedback assertion for the verified email until the sess
     expect((await worker.fetch(new Request(assertionUrl, { headers }), bindings)).status).toBe(403);
   }
 
+  const verificationUrl = `${BASE}/v1/feedback/verification`;
+  const feedback = (session: string, method: "POST" | "PUT", candidate?: string) => worker.fetch(new Request(verificationUrl, {
+    method, headers: { Authorization: `Bearer ${session}` },
+    body: candidate === undefined ? undefined : JSON.stringify({ code: candidate }),
+  }), bindings);
+  const otherSession = await signToken({ sub: userId, email: "reader@example.com", iat: now - 1, exp: now + 60_000 }, env.AUTH_SECRET);
+  expect((await feedback(legacy, "POST")).status).toBe(200);
+  const confirmationCode = code;
+  expect((await feedback(otherSession, "POST")).status).toBe(429);
+  expect((await feedback(otherSession, "PUT", confirmationCode)).status).toBe(400);
+  await runInDurableObject(env.ACCOUNT.getByName("reader@example.com"), async (_, state) => {
+    const challenges = await state.storage.get("feedbackChallenges");
+    await state.storage.put("feedbackChallenges", { ...challenges as object, sentAt: Date.now() - 30_000 });
+  });
+  expect((await feedback(otherSession, "POST")).status).toBe(200);
+  const otherCode = code;
+  expect((await feedback(legacy, "PUT", confirmationCode)).status).toBe(200);
+  expect((await feedback(legacy, "POST")).status).toBe(429);
+  expect((await worker.fetch(new Request(assertionUrl, { headers: { Authorization: `Bearer ${legacy}` } }), bindings)).status).toBe(200);
+  expect((await worker.fetch(new Request(assertionUrl, { headers: { Authorization: `Bearer ${otherSession}` } }), bindings)).status).toBe(403);
+  expect((await feedback(otherSession, "PUT", otherCode)).status).toBe(200);
+
+  const started = await feedback(development.token, "POST");
+  expect(await started.json()).toEqual({ ok: true });
+  const wrong = code === "000000" ? "000001" : "000000";
+  for (let i = 0; i < 5; i++) expect((await feedback(development.token, "PUT", wrong)).status).toBe(400);
+  expect((await feedback(development.token, "PUT", code)).status).toBe(400);
+
   expect((await SELF.fetch(BASE + contract.paths.account, { method: "DELETE", headers })).status).toBe(200);
   expect((await worker.fetch(new Request(assertionUrl, { headers }), bindings)).status).toBe(401);
+  expect((await worker.fetch(new Request(assertionUrl, { headers: { Authorization: `Bearer ${legacy}` } }), bindings)).status).toBe(401);
 });
 
 describe("App Review sign-in", () => {
