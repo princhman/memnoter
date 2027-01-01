@@ -9,7 +9,7 @@ import { canMoveTo, fileFolderLayout, type FileFolder, type FileFolderItem, type
 import { useModules } from "@/lib/modules";
 import { documentName } from "@/lib/pdf-state";
 import { preparePdf } from "@/lib/pdf-open";
-import { DocumentIcon, documentLabel, prepareViewer } from "@/lib/document-kinds";
+import { DocumentIcon, documentDetails, documentLabel, prepareViewer } from "@/lib/document-kinds";
 import { writeOperation } from "@/lib/write-lifecycle";
 import { DocumentActions, FileRowActions } from "@/components/document-actions";
 import { FileCreateMenuItems } from "@/components/file-create-menu";
@@ -20,6 +20,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { ToolButton } from "@/components/ui/tool-button";
+import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { addFilesLabel, receiveDocumentDrop, pickPdfs } from "@/components/add-pdf";
 import { call, isNativeHost, isTauri } from "@/lib/backend";
 
@@ -54,10 +55,18 @@ function FolderLabel({ folder, open }: { folder: FileFolder; open: boolean }) {
 function FileLabel({ doc }: { doc: DocumentRecord }) {
   return <>
     <DocumentIcon kind={doc.kind} className="size-4 shrink-0 text-muted-foreground" />
-    <span className="min-w-0 flex-1"><MiddleTruncate text={documentName(doc.name)} title={doc.name} /></span>
-    <span className={doc.available && doc.kind === "pdf" ? "sr-only" : "shrink-0 text-xs text-muted-foreground @max-[18rem]/file-row:sr-only"}>{documentLabel(doc)}</span>
-    {!doc.available && <span className="hidden shrink-0 text-muted-foreground @max-[18rem]/file-row:block" title={documentLabel(doc)}><CloudDownload aria-hidden className="size-4" /></span>}
+    {/* No native title: the row's tooltip shows the full name. */}
+    <span className="min-w-0 flex-1"><MiddleTruncate text={documentName(doc.name)} title="" /></span>
+    <span className="sr-only">{documentLabel(doc)}</span>
+    {!doc.available && <CloudDownload aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
   </>;
+}
+
+function FileDetails({ doc }: { doc: DocumentRecord }) {
+  return <span className="grid gap-0.5">
+    <strong className="font-medium">{documentName(doc.name)}</strong>
+    {documentDetails(doc).map(line => <span key={line} className="text-muted-foreground">{line}</span>)}
+  </span>;
 }
 
 function FileDropTarget({ id, after }: { id: string; after: boolean }) {
@@ -110,7 +119,7 @@ type OpenFile = (doc: DocumentRecord) => void;
 
 type FileRowProps = {
   doc: DocumentRecord; disabled: boolean; indent: number;
-  selected: boolean; active: boolean; dragging: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
+  selected: boolean; active: boolean; dragging: boolean; dragInProgress: boolean; onSelect: (event: ReactMouseEvent<HTMLElement>) => void;
   onOpen: OpenFile; alternateOpen?: FileBrowserProps["alternateOpen"];
   onMove?: () => void;
 };
@@ -123,25 +132,27 @@ function FileRow(props: FileRowProps) {
 }
 
 const FileRowView = memo(function FileRowView({
-  doc, disabled, indent, selected, active, dragging, onSelect, onOpen, alternateOpen, onMove, setNodeRef, listeners,
+  doc, disabled, indent, selected, active, dragging, dragInProgress, onSelect, onOpen, alternateOpen, onMove, setNodeRef, listeners,
 }: FileRowProps & DragRowBindings) {
   return <li style={{ paddingInlineStart: `min(${indent}px, 30%)` }} onDrop={event => receiveDocumentDrop(event, doc.moduleId)}>
     <div className={`relative ${dragging ? "opacity-40" : ""}`}>
       <DocumentActions doc={doc} disabled={disabled} highlight={active ? "bg-primary/25" : selected ? folderDropHighlight : undefined} onOpen={() => onOpen(doc)}
         alternateOpen={alternateOpen && { label: alternateOpen.label, run: () => alternateOpen.run(doc) }}
         onMove={onMove}>
-        <button ref={setNodeRef} type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
-          className={`${rowClass} flex-1 select-none text-left ${rowFocus}`}
-          onPointerEnter={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
-          onFocus={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
-          onPointerDown={event => {
-            listeners?.onPointerDown?.(event);
-            if (event.button === 0 && event.isPrimary && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
-                doc.available && doc.kind === "pdf" && !isNativeHost()) preparePdf(doc);
-          }} onClick={event => {
-            onSelect(event);
-            if (!event.defaultPrevented) onOpen(doc);
-          }}><FileLabel doc={doc} /></button>
+        <IconTooltip side="right" disabled={dragInProgress} label={<FileDetails doc={doc} />}>
+          <button ref={setNodeRef} type="button" draggable={false} aria-current={active || undefined} data-file-selected={selected || undefined}
+            className={`${rowClass} flex-1 select-none text-left ${rowFocus}`}
+            onPointerEnter={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
+            onFocus={() => { if (!isNativeHost()) prepareViewer(doc.kind); }}
+            onPointerDown={event => {
+              listeners?.onPointerDown?.(event);
+              if (event.button === 0 && event.isPrimary && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
+                  doc.available && doc.kind === "pdf" && !isNativeHost()) preparePdf(doc);
+            }} onClick={event => {
+              onSelect(event);
+              if (!event.defaultPrevented) onOpen(doc);
+            }}><FileLabel doc={doc} /></button>
+        </IconTooltip>
       </DocumentActions>
       <FileDropTarget id={doc.id} after={false} />
       <FileDropTarget id={doc.id} after />
@@ -716,6 +727,7 @@ export function FileBrowser({
       {filesIn(parent, scope).map(doc => <FileRow key={doc.id} doc={doc} disabled={busy}
           selected={activeSelection?.ids.has(doc.id) ?? false}
           active={activeDocumentId === doc.id}
+          dragInProgress={dragged !== undefined}
           dragging={draggedDocuments.some(source => source.id === doc.id)}
           onSelect={event => selectFile(event, doc.id)}
           onOpen={onOpen} alternateOpen={alternateOpen}

@@ -132,7 +132,7 @@ export function useTodoSources(todos: Todo[]): (todo: Todo) => TodoSourceView | 
   };
 }
 
-const noteSelector = ".tiptap.ProseMirror";
+const noteSelector = ".tiptap.ProseMirror:not([data-todo-field])";
 const pdfSelector = ".pdf-viewer[data-pdf-location]";
 const isVisible = (element: HTMLElement) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
 function pdfLocation(reader: HTMLElement): { id: string; page: number; fullscreen: boolean } {

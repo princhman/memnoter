@@ -6,7 +6,9 @@ import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { isComposingKey } from "@/lib/shortcuts";
+import { MentionLink } from "@/components/mentions";
 import { parseTrailingDate } from "@/lib/todo-date";
+import { titleParts, withoutMentions, type TodoText } from "@/lib/todo-mentions";
 import type { TodoSourceView } from "@/lib/todo-source";
 import type { Todo } from "@/lib/todos";
 import type { Module } from "@/lib/types";
@@ -15,7 +17,7 @@ import { todoActions } from "./actions";
 import { CheckCircle } from "./check-circle";
 import { DateControl } from "./date-control";
 import { dueShort } from "./due-label";
-import { HighlightField } from "./highlight-field";
+import { TodoField } from "./field";
 
 export const sourceIcons = { heading: NotebookText, pdf: FileText, question: FileQuestionMark };
 
@@ -132,9 +134,13 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, deadlines, 
   };
 
   const startEditing = (event: MouseEvent<HTMLElement>) => {
+    if ((event.target as Element).closest(".mention-chip")) return;
     // Put the caret where the title was clicked.
     const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
-    actions.edit(todo.id, range && event.currentTarget.contains(range.startContainer) ? range.startOffset : undefined);
+    const inside = range && event.currentTarget.contains(range.startContainer);
+    // Beside a mention the offset counts from the start of that stretch of text.
+    const at = inside ? range.startContainer.parentElement?.closest<HTMLElement>("[data-at]")?.dataset.at ?? 0 : undefined;
+    actions.edit(todo.id, inside ? Number(at) + range.startOffset : undefined);
   };
 
   // Anywhere on the row but its buttons and links edits the title. Clicks in the
@@ -168,7 +174,7 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, deadlines, 
               ? <TitleEditor todo={todo} today={today} caret={caret} onClose={actions.stopEditing} />
               : <div data-todo-title onClick={startEditing}
                   className={cn(titleClass, "cursor-text transition-colors duration-150 decoration-muted-foreground", checked && "text-muted-foreground line-through")}>
-                  {todo.title}
+                  <Title todo={todo} />
                 </div>}
             {meta && (
               <div className="col-start-1 row-start-2 flex min-w-0 max-w-full text-xs leading-5 text-muted-foreground @lg:col-start-2 @lg:row-start-1 @lg:justify-self-end @lg:pl-1.5">
@@ -223,6 +229,15 @@ export const TodoRow = memo(function TodoRow({ todo, today, overdue, deadlines, 
   );
 });
 
+// The title as it reads, with its mentions as links.
+function Title({ todo }: { todo: Todo }) {
+  const parts = titleParts(todo.title, todo.mentions);
+  if (!parts.some(part => part.mention)) return todo.title;
+  return parts.map(part => part.mention
+    ? <span key={part.at} className="mention-chip"><MentionLink inline tabIndex={-1} target={part.mention.target} fallback={part.mention.label} /></span>
+    : <span key={part.at} data-at={part.at}>{part.text}</span>);
+}
+
 // The title as a field: the same text in the same box, so nothing moves.
 function TitleEditor({ todo, today, caret, onClose }: {
   todo: Todo;
@@ -230,28 +245,29 @@ function TitleEditor({ todo, today, caret, onClose }: {
   caret?: number;
   onClose: (focus: boolean) => void;
 }) {
-  const field = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   // The title when editing began. Another device may rename it meanwhile, and an
   // untouched field must not write the old name back.
-  const [original] = useState(todo.title);
+  const [original] = useState<TodoText>(() => ({ title: todo.title, mentions: titleParts(todo.title, todo.mentions).flatMap(part => part.mention ?? []) }));
   const [value, setValue] = useState(original);
+  // The latest text, which a blur may need before the next render.
+  const latest = useRef(value);
   // Set once the text is dealt with: what follows, a blur or an unmount, writes nothing.
   const done = useRef(false);
-  // A date phrase the title already had was kept on purpose.
-  const parsed = value === original ? null : parseTrailingDate(value, today);
-
-  useLayoutEffect(() => {
-    const element = field.current;
-    if (!element) return;
-    element.focus({ preventScroll: true });
-    element.setSelectionRange(caret ?? element.value.length, caret ?? element.value.length);
-  }, []);
+  const read = (next: TodoText) => {
+    const changed = next.title !== original.title || JSON.stringify(next.mentions) !== JSON.stringify(original.mentions);
+    // A date phrase the title already had was kept on purpose.
+    return { changed, parsed: changed ? parseTrailingDate(withoutMentions(next), today, next.title) : null };
+  };
 
   const save = () => {
-    if (done.current || value === original) return;
+    const next = latest.current;
+    const { changed, parsed } = read(next);
+    if (done.current || !changed) return;
     done.current = true;
-    const title = (parsed?.title ?? value).trim();
-    if (title && (title !== original || parsed)) todoActions.update(todo.id, parsed ? { title, dueOn: parsed.dueOn } : { title });
+    const title = (parsed?.title ?? next.title).trim();
+    if (!title) return;
+    const mentions = next.mentions.length ? next.mentions : undefined;
+    todoActions.update(todo.id, { title, ...(mentions || original.mentions.length ? { mentions } : {}), ...(parsed ? { dueOn: parsed.dueOn } : {}) });
   };
   // Leaving the page with the field open keeps what was typed.
   const latestSave = useRef(save);
@@ -265,14 +281,18 @@ function TitleEditor({ todo, today, caret, onClose }: {
   };
 
   return (
-    <HighlightField ref={field} multiline value={value} highlight={parsed} className={titleClass} aria-label="Title"
-      onChange={event => setValue(event.target.value.replace(/\n/g, " "))}
-      onBlur={() => close(false, true)}
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (isComposingKey(event.nativeEvent)) return;
-        if (event.key === "Enter") { event.preventDefault(); close(true, true); }
-        else if (event.key === "Escape") { event.preventDefault(); close(true, false); }
-      }} />
+    // The row's own keys stay out of the field.
+    <div className={titleClass} onKeyDown={event => event.stopPropagation()}>
+      <TodoField multiline value={value} highlight={read(value).parsed} moduleId={todo.moduleId} label="Title"
+        autoFocusAt={caret ?? original.title.length}
+        onChange={next => { latest.current = next; setValue(next); }}
+        onBlur={() => close(false, true)}
+        onKeyDown={event => {
+          if (event.key === "Enter") close(true, true);
+          else if (event.key === "Escape") close(true, false);
+          else return false;
+          return true;
+        }} />
+    </div>
   );
 }

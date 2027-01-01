@@ -245,7 +245,11 @@ export function WorksheetBeside(props: BesideProps) {
 
 const clampShare = (share: number) => Math.min(65, Math.max(35, share));
 
-function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
+// iPad shows the same Files side pane as desktop. iPhone picks one thing to open.
+function NativeWorksheetBeside({ moduleId, toolbar, children }: BesideProps) {
+  const [files, setFiles] = useState(false);
+  const [view, setView] = useState<ReferenceView>({ kind: "files" });
+  const [actions, setActions] = useState<HTMLElement | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [picker, setPicker] = useState(false);
   const [share, setShare] = useState(45);
@@ -254,17 +258,7 @@ function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
   const divider = useRef<HTMLDivElement>(null);
   const scroll = useRef<number | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const open = target !== null;
-
-  useEffect(() => {
-    if (isNativeHost()) {
-      const openBeside = () => setPicker(true);
-      window.addEventListener("worksheet-open-beside", openBeside);
-      return () => window.removeEventListener("worksheet-open-beside", openBeside);
-    }
-    return registerCommand({ id: "worksheet.open-beside", title: "Open beside", keywords: ["worksheet", "note", "file", "pdf", "image"], run: () => setPicker(true) });
-  }, []);
-
+  const open = files || target !== null;
   const outerScroll = () => root.current?.parentElement?.closest<HTMLElement>(".app-scroll-container");
   useLayoutEffect(() => {
     const scroller = open ? main.current : outerScroll();
@@ -294,7 +288,21 @@ function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
     setTarget(null);
     trigger.current?.focus({ preventScroll: true });
   };
-  const openButton = <ToolButton ref={trigger} label="Open beside" onClick={() => setPicker(true)} className="worksheet-beside-open shrink-0 text-foreground"><PanelRight /></ToolButton>;
+  const openBeside = () => {
+    if (!IS_IPAD) return setPicker(true);
+    scroll.current = (open ? main.current : outerScroll())?.scrollTop ?? 0;
+    setFiles(!files);
+  };
+  useEffect(() => {
+    if (isNativeHost()) {
+      window.addEventListener("worksheet-open-beside", openBeside);
+      return () => window.removeEventListener("worksheet-open-beside", openBeside);
+    }
+    return registerCommand({ id: "worksheet.open-beside", title: IS_IPAD ? "Show or hide files" : "Open beside", keywords: ["open", "beside", "worksheet", "note", "file", "pdf", "image"], run: openBeside });
+  }, [files]);
+
+  const openLabel = !IS_IPAD ? "Open beside" : files ? "Hide files" : "Show files";
+  const openButton = <ToolButton ref={trigger} label={openLabel} onClick={openBeside} className="worksheet-beside-open shrink-0 text-foreground"><PanelRight /></ToolButton>;
   const closeButton = <ToolButton label="Close side pane" onClick={close} className="worksheet-beside-close shrink-0 text-foreground"><X /></ToolButton>;
   const resize = useRef<{ id: number; width: number; height: number; x: number; y: number; stacked: boolean; share: number } | null>(null);
   const title = target?.kind === "pdf" ? documentName(target.doc.name) : target?.title;
@@ -308,7 +316,7 @@ function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
       {!toolbar && <div className="worksheet-beside-fallback mx-auto flex max-w-3xl justify-end">{openButton}</div>}
       {children}
     </div>
-    {target && <>
+    {open && <>
       <div ref={divider} role="separator" tabIndex={0} aria-label="Resize side pane" aria-valuenow={share} aria-valuemin={35} aria-valuemax={65} className="worksheet-beside-divider"
         onKeyDown={event => {
           if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
@@ -332,6 +340,13 @@ function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
         onLostPointerCapture={() => { resize.current = null; }}
       />
       <aside aria-label="Worksheet side pane" className="worksheet-beside-content">
+        {!target ? <>
+          {view.kind === "files" && <div className="flex min-h-9 shrink-0 items-center gap-1 px-2">
+            <span className="min-w-0 flex-1 truncate pl-1 text-sm font-medium">Files</span>
+            <div ref={setActions} className="contents" />
+          </div>}
+          <WorksheetReferenceView moduleId={moduleId} view={view} onChoose={setView} actionsSlot={actions} />
+        </> : <>
         {!compactPdfHeader && <div className="flex min-h-9 shrink-0 items-center justify-between gap-2 px-2">
           {paneTitle}{closeButton}
         </div>}
@@ -341,6 +356,7 @@ function NativeWorksheetBeside({ toolbar, children }: BesideProps) {
         </div> : target.kind === "note" ? <div className="app-scroll-container min-h-0 flex-1 overflow-auto overscroll-contain" aria-label={title}>
           <ActiveEditorProvider><Tiptap key={target.id} moduleId={target.id} beside /></ActiveEditorProvider>
         </div> : <div className="min-h-0 flex-1"><BesideImage key={target.id} id={target.id} title={target.title} /></div>}
+        </>}
       </aside>
     </>}
     {picker && <NativeBesidePicker onChoose={openTarget} onClose={() => setPicker(false)} />}

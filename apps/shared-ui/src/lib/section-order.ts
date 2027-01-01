@@ -134,7 +134,13 @@ export function orderedNoteJSON(doc: Y.Doc): JSONContent {
   return order && json.content ? { ...json, content: orderBlocks(json.content, order) } : json;
 }
 
-export function reorderSections(root: Y.XmlFragment, sourceRow: string, targetRow: string, edge: "before" | "after", undo?: Y.UndoManager, legacyRows?: ReadonlySet<string>) {
+// An editor move can make a chapter that the saved order still lists where it
+// used to be. Put it next to its neighbour, in the move's own Undo step.
+export function placeChapter(root: Y.XmlFragment, row: string, neighbour: string, edge: "before" | "after", undo?: Y.UndoManager) {
+  if (orderMap(root)) reorderSections(root, row, neighbour, edge, undo, undefined, true);
+}
+
+export function reorderSections(root: Y.XmlFragment, sourceRow: string, targetRow: string, edge: "before" | "after", undo?: Y.UndoManager, legacyRows?: ReadonlySet<string>, joinUndo?: boolean) {
   const blocks = root.toArray();
   const order = layout(root, blocks, true, legacyRows);
   const chapters = order?.chapters ?? liveChapters(blocks, undefined, legacyRows);
@@ -165,7 +171,7 @@ export function reorderSections(root: Y.XmlFragment, sourceRow: string, targetRo
   const map = doc.getMap<unknown>(SECTION_ORDER_ROOT);
   undo?.addToScope(map);
   undo?.addTrackedOrigin(sectionReorderOrigin);
-  undo?.stopCapturing();
+  if (!joinUndo) undo?.stopCapturing();
   const stored = map.get("boundaries");
   const boundaries = new Map<string, unknown>(stored && typeof stored === "object" ? Object.entries(stored) : []);
   for (const { id, item } of chapters) {

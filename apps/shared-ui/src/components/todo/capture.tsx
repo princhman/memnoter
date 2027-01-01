@@ -33,7 +33,7 @@ export function TodoCapture() {
   const [shown, setShown] = useState<TodoPlace>({});
   const [placed, setPlaced] = useState(true);
   const open = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLElement & { editor?: Editor }>(null);
   const day = useDay();
   const today = useMemo(() => new Date(day), [day]);
   // Mounted for the app's whole life, so overdue todos move on any page.
@@ -81,8 +81,13 @@ export function TodoCapture() {
   };
 
   return (
-    <Dialog open={!!capture} onOpenChange={next => { if (!next) close(); }}>
-      <DialogContent showCloseButton={false} initialFocus={() => { input.current?.select(); return input.current; }}
+    <Dialog open={!!capture} onOpenChange={(next, details) => {
+      if (next) return;
+      // The mention menu sits outside the dialog but belongs to its field.
+      if (details.reason === "outside-press" && details.event.target instanceof Element && details.event.target.closest("[data-mention-menu]")) details.cancel();
+      else close();
+    }}>
+      <DialogContent showCloseButton={false} initialFocus={() => { input.current?.editor?.commands.selectAll(); return input.current; }}
         finalFocus={() => { restore.current?.(); return false; }}
         // The page stays sharp: it is what is being written about.
         overlayClassName="supports-backdrop-filter:backdrop-blur-none"

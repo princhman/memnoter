@@ -157,7 +157,8 @@ pub fn save_todo(db: &Db, todo: Option<Todo>, patch: Option<TodoPatch>) -> Comma
         }
         for (key, value) in patch.change {
             match key.as_str() {
-                "title" | "module_id" | "source" | "due_on" | "deadline_on" | "completed_at" | "deleted" => {
+                "title" | "mentions" | "module_id" | "source" | "due_on" | "deadline_on"
+                | "completed_at" | "deleted" => {
                     record.insert(key, value);
                 }
                 _ => return Err("Invalid todo patch field".into()),
