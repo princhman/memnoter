@@ -27,6 +27,7 @@ import { capabilities, isTauri } from "@/lib/backend";
 import { useSelector } from "@tanstack/react-store";
 import { sectionFocusKey } from "@/lib/section-focus";
 import { NoteContentsPage } from "./note-contents-page";
+import { ContentsToggle } from "./contents-toggle";
 import { openMacDrawing } from "@/lib/mac-drawing";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { redo as yRedo, undo as yUndo } from "@tiptap/y-tiptap";
@@ -169,6 +170,8 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   const contentsLab = useSelector(appStore, state => isTauri() && !host.isNative && !beside && opensAsContents(state, moduleId));
   const wholeNote = useEditorState({ editor, selector: ({ editor }) => !!editor && sectionFocusKey.getState(editor.state) == null }) ?? false;
   const showContents = contentsLab && wholeNote && isSuccess && !newerVersion && !!editor;
+  const contentsToggle = useSelector(appStore, state => isTauri() && !host.isNative && !beside && state.openNotesAsOutline) &&
+    wholeNote && isSuccess && !newerVersion && !!editor;
 
   return (
     <FilesContext.Provider value={drawingFilesContext}>
@@ -176,6 +179,7 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
       <Dialog open={drawingError !== null} onOpenChange={open => { if (!open) setDrawingError(null); }}>
         <DialogContent><DialogTitle>Drawing</DialogTitle><p>{drawingError}</p></DialogContent>
       </Dialog>
+      {contentsToggle && <ContentsToggle moduleId={moduleId} contents={showContents} />}
       {!host.isNative && <><CardNavigationGuard editor={editor} ready={isSuccess} /><MentionNavigation editor={editor} moduleId={moduleId} ready={isSuccess} /></>}
       {newerVersion && <div role="status" className="sticky top-0 z-10 bg-background p-3 text-sm">{NEWER_VERSION_MESSAGE}</div>}
       <div hidden={newerVersion}>

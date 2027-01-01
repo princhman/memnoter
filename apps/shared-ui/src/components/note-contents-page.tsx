@@ -1,8 +1,9 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
+import type { Node } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
-import { undo as yUndo } from "@tiptap/y-tiptap";
+import { undo as yUndo, yUndoPluginKey } from "@tiptap/y-tiptap";
 import { ChevronDown, ChevronRight, Ellipsis, ListOrdered, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -16,7 +17,7 @@ import { sectionNumberingSwitch, shownNumber } from "@/lib/heading-numbering";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { editorHost } from "@/lib/editor-host";
 
-type Drop = { key: string; edge: "before" | "after"; top: number; left: number; width: number };
+type Drop = { key: string; edge: "before" | "after"; level: number; top: number; left: number; width: number };
 type Drag = { key: string; title: string; number?: string; startX: number; startY: number; x: number; y: number; width: number; moved: boolean };
 
 const DRAG_THRESHOLD = 4;
@@ -58,7 +59,9 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
   // The row a right-click landed on; none for the page around the rows.
   const [menuRow, setMenuRow] = useState<SidebarSection | null>(null);
   const editable = editor.isEditable;
-  const canMove = editable && sections.filter(section => section.level === 1).length > 1;
+  const canMove = editable && sections.length > 1;
+  // The press that became a drag, so its click does not also open the row.
+  const pressed = useRef(false);
 
   const toggle = (key: string) => setOpen(previous => {
     const next = new Set(previous);
@@ -122,30 +125,62 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     toast(`Removed ${section.title}`, { action: { label: "Undo", onClick: () => { yUndo(editor.state); } } });
   };
 
-  // Where a dragged chapter would land: before or after the nearest other chapter.
+  // Where a dragged section would land: above or below the row under the
+  // pointer, as its sibling. Below an unfolded section is above its first child.
   const dropAt = (y: number, source: string): Drop | null => {
-    const chapters = [...list.current?.querySelectorAll<HTMLElement>("[data-contents-chapter]") ?? []];
-    let best: Drop | null = null;
-    let distance = Infinity;
-    for (const row of chapters) {
-      const key = row.dataset.contentsChapter!;
-      if (key === source) continue;
-      const rect = row.getBoundingClientRect();
-      // A chapter's subsections follow it in the list; "after" goes below the last of them.
-      let bottom = rect.bottom;
-      for (let next = row.nextElementSibling; next instanceof HTMLElement && !next.dataset.contentsChapter; next = next.nextElementSibling) {
-        bottom = next.getBoundingClientRect().bottom;
-      }
-      for (const [edge, top] of [["before", rect.top], ["after", bottom]] as const) {
-        const gap = Math.abs(y - top);
-        if (gap < distance) { distance = gap; best = { key, edge, top, left: rect.left, width: rect.width }; }
-      }
+    const items = [...list.current?.querySelectorAll<HTMLElement>("[data-contents-row]") ?? []];
+    if (items.length !== visible.length || !items.length) return null;
+    const rects = items.map(item => item.getBoundingClientRect());
+    let index = rects.findIndex(rect => y < rect.bottom);
+    let below = false;
+    if (index === -1) {
+      // Past the list: after the last chapter.
+      index = visible.map(row => row.parents.length).lastIndexOf(0);
+      below = true;
+    } else {
+      below = y > rects[index].top + rects[index].height / 2;
     }
-    return best;
+    const inSource = (row: typeof visible[number]) => row.section.key === source || row.parents.includes(source);
+    if (inSource(visible[index])) return null;
+    const child = visible[index + 1]?.parents.includes(visible[index].section.key);
+    if (below && child && y < rects[rects.length - 1].bottom) { index += 1; below = false; }
+    const row = visible[index];
+    const rect = rects[index];
+    const indent = 16 * row.parents.length;
+    // After the last chapter, the line goes below everything listed under it.
+    const top = !below ? rect.top : y < rects[rects.length - 1].bottom ? rect.bottom : rects[rects.length - 1].bottom;
+    return { key: row.section.key, edge: below ? "after" : "before", level: row.section.level,
+      top, left: rect.left + indent, width: rect.width - indent };
+  };
+
+  // Moves a heading and everything under it, at the level of where it lands.
+  const moveSection = (source: SidebarSection, target: SidebarSection, edge: Drop["edge"]) => {
+    const moved = headingOf(source);
+    const anchor = headingOf(target);
+    if (!moved || !anchor || !editor.isEditable) return;
+    const at = edge === "before" ? anchor.pos : anchor.end;
+    const shift = target.level - source.level;
+    if (at > moved.pos && at < moved.end) return;
+    if (!shift && (at === moved.pos || at === moved.end)) return;
+    const blocks: Node[] = [];
+    editor.state.doc.slice(moved.pos, moved.end).content.forEach(node => {
+      blocks.push(node.type.name === "heading"
+        ? node.type.create({ ...node.attrs, level: Math.min(6, Math.max(1, Number(node.attrs.level) + shift)) }, node.content, node.marks)
+        : node);
+    });
+    const undo = yUndoPluginKey.getState(editor.state)?.undoManager;
+    // Its own Undo step, apart from typing just before or after.
+    undo?.stopCapturing();
+    const tr = editor.state.tr.delete(moved.pos, moved.end);
+    tr.insert(tr.mapping.map(at), blocks).setMeta("heading-outline-adjustment", true);
+    editor.view.dispatch(tr);
+    undo?.stopCapturing();
   };
 
   const startDrag = (event: ReactPointerEvent<HTMLButtonElement>, section: SidebarSection) => {
-    if (!canMove || moving || section.level !== 1 || event.button !== 0 || event.pointerType === "touch") return;
+    pressed.current = false;
+    if (!canMove || moving || event.button !== 0 || event.pointerType === "touch") return;
+    pressed.current = true;
     const width = event.currentTarget.getBoundingClientRect().width;
     setDrag({ key: section.key, title: section.title, number: shownNumber(section, numbered),
       startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, width, moved: false });
@@ -169,7 +204,12 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
       if (event.button === 0) openSection(section);
       return;
     }
-    if (!target) return;
+    const anchor = sections.find(item => item.key === target?.key);
+    if (!target || !anchor) return;
+    if (section.level !== 1 || target.level !== 1) {
+      moveSection(section, anchor, target.edge);
+      return;
+    }
     setMoving(true);
     reorderSidebarSection({ moduleId, headingId: current.key, anchorId: target.key, edge: target.edge }, { moduleId, editor, isReady: true })
       .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "The section could not be moved."))
@@ -208,7 +248,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
                       onPointerMove={moveDrag}
                       onPointerUp={event => endDrag(event, section)}
                       onPointerCancel={() => { setDrag(null); setDrop(null); }}
-                      onClick={event => { if (event.detail === 0 || !canMove || section.level !== 1) openSection(section); }}>
+                      onClick={event => { if (event.detail === 0 || !pressed.current) openSection(section); }}>
                       {label(section)}
                     </button>
                   </div>
