@@ -3,7 +3,7 @@
 
 import {
   CAPABILITY_PDF_OWNERSHIP_MOVES, OWNERSHIP_FENCE_HEADER, OWNERSHIP_MOVES_PROTOCOL,
-  PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT, type VaultCapabilities,
+  FEEDBACK_ASSERTION_PATH, FEEDBACK_VERIFICATION_PATH, PROTOCOL_HEADER, PROTOCOL_VERSION, SYNC_CONTRACT, type VaultCapabilities,
 } from "./protocol";
 import { reportSyncRefusal } from "../update-required.ts";
 import { syncRequest, transferTimeout, readTransfer } from "./http";
@@ -32,7 +32,7 @@ export class SyncApiError extends Error {
   }
 }
 
-async function api<T>(server: string, path: string, init: { method?: string; body?: unknown; token?: string; signal?: AbortSignal; fence?: string; version?: number } = {}) {
+async function api<T>(server: string, path: string, init: { method?: string; body?: unknown; token?: string; signal?: AbortSignal; fence?: string; version?: number; timeoutMs?: number } = {}) {
   return syncRequest(`${server.replace(/\/+$/, "")}${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers: {
@@ -45,7 +45,7 @@ async function api<T>(server: string, path: string, init: { method?: string; bod
     const data = (await response.json().catch(() => ({}))) as T & { error?: string };
     if (!response.ok) throw new SyncApiError(data.error ?? `Sync server error (${response.status})`, response.status);
     return data;
-  }, init.signal);
+  }, init.signal, init.timeoutMs);
 }
 
 // In development the server returns the code instead of emailing it.
@@ -70,6 +70,24 @@ export function codeSignIn(server: string, email: string) {
 
 export function deleteSyncAccount(server: string, token: string) {
   return api(server, SYNC_CONTRACT.paths.account, { method: "DELETE", token });
+}
+
+export async function getFeedbackAssertion(account: SyncAccount, signal: AbortSignal): Promise<{ assertion?: string; needsEmailVerification?: boolean }> {
+  try {
+    return await api<{ assertion: string }>(account.server, FEEDBACK_ASSERTION_PATH, { token: account.token, signal, timeoutMs: 3_000 });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof SyncApiError && error.status === 403) return { needsEmailVerification: true };
+    // The install can still read its own conversations when sync is unavailable.
+    return {};
+  }
+}
+
+export async function requestFeedbackVerification(account: SyncAccount, code: string | undefined, signal: AbortSignal) {
+  const response = await api<{ ok: true }>(account.server, FEEDBACK_VERIFICATION_PATH, {
+    method: code === undefined ? "POST" : "PUT", body: code === undefined ? undefined : { code }, token: account.token, signal,
+  });
+  if (response.ok !== true) throw new Error("Could not verify your email. Try again.");
 }
 
 export async function getKeyInfo(server: string, token: string, signal?: AbortSignal) {

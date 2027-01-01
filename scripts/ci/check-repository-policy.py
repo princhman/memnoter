@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-BRANCH = re.compile(r'(?:main|pri-[1-9]\d*-[a-z0-9]+(?:-[a-z0-9]+)*|'
+BRANCH = re.compile(r'(?:main|(?P<issue>(?:pri|mem)-[1-9]\d*)-[a-z0-9]+(?:-[a-z0-9]+)*|'
                     r'(?:fix|feat|chore|docs)/[a-z0-9]+(?:-[a-z0-9]+)*|'
                     r'batch/\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*|'
                     r'release/v\d+\.\d+\.\d+|dependabot/[A-Za-z0-9_./-]+)')
@@ -70,13 +70,15 @@ def main():
     parser.add_argument('--head', default='HEAD')
     args = parser.parse_args()
     found = []
-    if args.branch and not BRANCH.fullmatch(args.branch):
-        found.append('Branch must use pri-N-slug, fix/feat/chore/docs/slug, batch/YYYY-MM-DD-slug or release/vX.Y.Z')
-    issue = re.match(r'pri-(\d+)-', args.branch)
-    if issue:
-        message = git('show', '-s', '--format=%B', args.head)
-        if not re.search(r'\b(?:Fixes|Refs) PRI-' + issue.group(1) + r'\b', message):
-            found.append('Issue-branch commits must preserve Fixes or Refs PRI-' + issue.group(1))
+    if args.branch:
+        branch = BRANCH.fullmatch(args.branch)
+        if not branch:
+            found.append('Branch must use pri-N-slug, mem-N-slug, fix/feat/chore/docs/slug, batch/YYYY-MM-DD-slug or release/vX.Y.Z')
+        elif issue := branch.group('issue'):
+            issue = issue.upper()
+            message = git('show', '-s', '--format=%B', args.head)
+            if not re.search(rf'\b(?:Fixes|Refs) {issue}\b(?!-)', message):
+                found.append(f'Issue-branch commits must preserve Fixes or Refs {issue}')
     files = git('ls-files', '-z').split('\0')
     for file in files:
         if Path(file).name.lower() in ('plan.md', 'plans.md'):

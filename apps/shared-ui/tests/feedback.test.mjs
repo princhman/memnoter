@@ -18,16 +18,19 @@ after(async () => { await browser?.close(); await server?.close(); });
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
-async function launch() {
+async function launch({ account, beforeLoad } = {}) {
   const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
-  await page.addInitScript(() => {
+  await page.addInitScript(account => {
     window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (account && command === 'sync_status') return { generation: '1', cursor: 0, account: JSON.stringify({ server: account.server, userId: account.userId }) };
+      if (account && command === 'sync_credentials_load') return account;
+      if (account && command === 'sync_reconcile') return { updates: [], deleted: [] };
       if (command === 'plugin:app|version') return '0.2.3';
       if (command === 'plugin:opener|open_url') { window.openedLink = args.url; return; }
       if (command.startsWith('plugin:')) return 1;
       return [];
     } } });
-  });
+  }, account ?? null);
   // Each request waits for the test to answer it.
   const requests = [];
   await page.route(`${endpoint}**`, route => { requests.push(route); });
@@ -37,6 +40,7 @@ async function launch() {
   };
   const answer = (route, status, body) => route.fulfill({ status, body,
     headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' } });
+  await beforeLoad?.(page);
   await page.goto(`http://localhost:${server.httpServer.address().port}`);
   const open = async () => {
     await page.getByRole('button', { name: 'Help', exact: true }).click();
@@ -451,6 +455,73 @@ async function openMessages(page) {
   await dialog.waitFor();
   return dialog;
 }
+
+test('the inbox can verify an older sync session and load its account conversations', async () => {
+  const syncServer = 'https://sync.test';
+  const account = { server: syncServer, email: 'reader@example.com', userId: '1', token: 'test-session', key: Buffer.alloc(32).toString('base64') };
+  let assertionStatus = 200;
+  let deviceHasMessages = true;
+  let refreshFails = false;
+  const { page } = await launch({ account, beforeLoad: async page => {
+    await page.route(`${syncServer}/v1/**`, async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/v1/feedback/assertion') {
+        assert.equal((await route.request().allHeaders()).authorization, 'Bearer test-session');
+        if (assertionStatus !== 200) return route.fulfill({ status: assertionStatus, json: { error: 'Assertion unavailable' } });
+      }
+      if (path === '/v1/feedback/verification') {
+        const request = route.request();
+        assert.equal((await request.allHeaders()).authorization, 'Bearer test-session');
+        if (request.method() === 'PUT') {
+          assert.deepEqual(request.postDataJSON(), { code: '123456' });
+          assertionStatus = 200;
+          refreshFails = true;
+        } else {
+          assert.equal(request.method(), 'POST');
+        }
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fulfill({ json: path === '/v1/feedback/assertion' ? { assertion: 'test-assertion' } : {} });
+    });
+    await page.route('https://feedback.test/api/messages', async route => {
+      const headers = await route.request().allHeaders();
+      assert.match(headers.authorization, /^Bearer [A-Za-z0-9_-]{43}$/);
+      const shared = headers['x-memnoter-account'] === 'test-assertion';
+      if (shared && refreshFails) return route.fulfill({ status: 503, json: { error: 'Could not load conversations.' } });
+      const message = { id: shared ? 'shared' : 'local', title: shared ? 'Sent on the website' : 'Sent on this device',
+        status: 'received', unread: false, updatedAt: '2026-12-29T09:30:00Z' };
+      return route.fulfill({ json: { messages: shared || deviceHasMessages ? [message] : [] } });
+    });
+  } });
+  try {
+    const dialog = await openMessages(page);
+    await dialog.getByRole('button', { name: /Sent on the website/ }).waitFor();
+    await escape(page);
+    assertionStatus = 503;
+    await openMessages(page);
+    await dialog.getByRole('button', { name: /Sent on this device/ }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Email me a code' }).count(), 0);
+
+    await escape(page);
+    assertionStatus = 403;
+    await openMessages(page);
+    await dialog.getByRole('button', { name: 'Email me a code' }).waitFor();
+    await dialog.getByRole('button', { name: /Sent on this device/ }).waitFor();
+
+    await escape(page);
+    deviceHasMessages = false;
+    await openMessages(page);
+    await dialog.getByRole('button', { name: 'Email me a code' }).waitFor();
+    await dialog.getByRole('button', { name: /Sent on this device/ }).waitFor({ state: 'hidden' });
+    await dialog.getByRole('button', { name: 'Email me a code' }).click();
+    await dialog.getByRole('textbox', { name: 'Verification code' }).fill('123456');
+    await dialog.getByRole('button', { name: 'Verify email', exact: true }).click();
+    await dialog.getByText('Could not load conversations.', { exact: true }).waitFor();
+    refreshFails = false;
+    await dialog.getByRole('button', { name: 'Try again' }).click();
+    await dialog.getByRole('button', { name: /Sent on the website/ }).waitFor();
+  } finally { await page.close(); }
+});
 
 // Escape closes the window, and the keyboard is back on the Help button.
 async function escape(page) {

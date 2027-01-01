@@ -324,7 +324,7 @@ pub fn cleanup_files(
         return Ok(Vec::new());
     }
     // An invalid/incomplete persisted note cannot authorize asset destruction.
-    asset_refs::retain_all(&conn, None)?;
+    asset_refs::retain_all(&conn)?;
     // The core independently checks current references. An older UI may not
     // understand drawing sources and propose them as unused cleanup candidates.
     let current_assets = asset_refs::retain_module(&conn, module_id)?;
