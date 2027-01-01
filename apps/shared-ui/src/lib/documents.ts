@@ -37,6 +37,15 @@ export const setDocumentPageCount = (args: { id: string; pageCount: number }) =>
   call<void>("set_document_page_count", args);
 export const deleteDocument = (args: { id: string }) =>
   call<void>("delete_document", args);
+export type DocumentUse = {
+  moduleName: string;
+  reason: "questions" | "history" | "link" | "unreadable";
+  questions: string[];
+};
+/** What keeps a file from being deleted. Empty when nothing does. */
+export const documentUses = (id: string) => call<DocumentUse[]>("document_uses", { id });
+export const forceDeleteDocument = (args: { id: string }) =>
+  call<void>("force_delete_document", args);
 export const documentPath = (args: { id: string }) =>
   call<string>("document_path", args);
 export async function revealDocument(id: string) {

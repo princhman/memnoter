@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use uuid::Uuid;
 pub mod anki;
 mod asset_refs;
+pub use asset_refs::{DocumentUse, UseReason};
 pub mod backups;
 mod card_browser;
 mod card_moves;

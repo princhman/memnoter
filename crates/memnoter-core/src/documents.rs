@@ -620,7 +620,6 @@ pub fn set_document_page_count(db: &Db, id: String, page_count: i64) -> CommandR
 }
 
 pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> CommandResult<()> {
-    let path = files::assets::path(data_dir, id)?;
     if crate::asset_refs::is_leased(conn, id)? {
         if sync::ownership_mode(conn)? {
             let tx = conn.unchecked_transaction().map_err(db_err)?;
@@ -634,14 +633,24 @@ pub(crate) fn remove_local(data_dir: &Path, conn: &Connection, id: &str) -> Comm
         }
         return Ok(());
     }
-    let assets = conn
+    remove_everything(data_dir, conn, conn.unchecked_transaction().map_err(db_err)?, id)
+}
+
+/// Removes the rows in `tx`, commits it, then removes the bytes nothing else uses.
+fn remove_everything(
+    data_dir: &Path,
+    conn: &Connection,
+    tx: rusqlite::Transaction<'_>,
+    id: &str,
+) -> CommandResult<()> {
+    let path = files::assets::path(data_dir, id)?;
+    let assets = tx
         .prepare("select content_id from document_assets where document_id=?1")
         .map_err(db_err)?
         .query_map([id], |r| r.get::<_, String>(0))
         .map_err(db_err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
-    let tx = conn.unchecked_transaction().map_err(db_err)?;
     if remove_rows(&tx, id)? {
         remember_arrivals(&tx)?;
     }
@@ -762,6 +771,22 @@ pub fn delete_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<()
     queue_deletion(&tx, &id)?;
     tx.commit().map_err(db_err)?;
     remove_local(data_dir, &conn, &id)
+}
+
+pub fn document_uses(db: &Db, id: String) -> CommandResult<Vec<crate::DocumentUse>> {
+    crate::asset_refs::uses(&*db.lock()?, &id)
+}
+
+/// The user saw what uses the file and chose to delete it anyway. Question
+/// crops are their own images, so they stay; only the source file goes.
+pub fn force_delete_document(data_dir: &Path, db: &Db, id: String) -> CommandResult<()> {
+    let conn = db.lock()?;
+    document_record(data_dir, &conn, &id)?;
+    // Tombstone and removal commit together: startup cleanup would keep a
+    // leased file that had only its tombstone.
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    queue_deletion(&tx, &id)?;
+    remove_everything(data_dir, &conn, tx, &id)
 }
 
 pub fn document_path(data_dir: &Path, db: &Db, id: String) -> CommandResult<String> {

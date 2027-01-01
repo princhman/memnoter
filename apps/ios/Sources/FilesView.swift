@@ -89,6 +89,26 @@ struct LibraryDocument: Decodable, Identifiable, Sendable {
 }
 
 struct LibraryDocumentArgs: Encodable, Sendable { let id: String }
+/// A module that keeps a file from being deleted, from `document_uses`.
+private struct DocumentUse: Decodable, Sendable {
+    let moduleName: String
+    let reason: String
+    let questions: [String]
+    var summary: String {
+        let detail = switch reason {
+        case "questions" where questions.count == 1: "Question \(questions[0]) was cropped from it."
+        case "questions": "Questions \(questions.joined(separator: ", ")) were cropped from it."
+        case "history": "Deleted or earlier versions of questions were cropped from it."
+        case "link": "Its notes mention or link to it."
+        default: "It can’t be fully read (incomplete, or saved by a newer version), so it may need this file."
+        }
+        return "\(moduleName): \(detail)"
+    }
+}
+private struct PendingDeletion {
+    let document: LibraryDocument
+    let uses: [DocumentUse]
+}
 private struct RenameDocumentArgs: Encodable, Sendable { let id: String; let name: String }
 private struct FolderItemArgs: Encodable, Sendable { let item: FileFolderRecord }
 private struct PlaceDocumentsArgs: Encodable, Sendable {
@@ -137,7 +157,7 @@ struct FilesView: View {
     @State private var error: String?
     @State private var renaming: LibraryDocument?
     @State private var name = ""
-    @State private var deleting: LibraryDocument?
+    @State private var deleting: PendingDeletion?
     @State private var naming: FolderNaming?
     @State private var folderName = ""
     @State private var deletingFolder: FileFolder?
@@ -217,17 +237,14 @@ struct FilesView: View {
             if let renaming, let path = folderPath(renaming) { Text(path) }
         }
         .alert("Delete file?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-            Button("Delete file", role: .destructive) {
-                guard let document = deleting else { return }
-                delete(document)
+            Button(deleting?.uses.isEmpty == false ? "Delete anyway" : "Delete file", role: .destructive) {
+                guard let deleting else { return }
+                delete(deleting)
                 deleting = nil
             }
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: {
-            if let deleting {
-                let path = [folderPath(deleting), deleting.name].compactMap { $0 }.joined(separator: " / ")
-                Text("“\(path)” will be removed from every device. This cannot be undone.")
-            }
+            if let deleting { Text(deletionMessage(deleting)) }
         }
         .alert(namingTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField("Name", text: $folderName)
@@ -340,10 +357,10 @@ struct FilesView: View {
             Button("Open", systemImage: document.symbol) { open(document) }
             Button("Rename", systemImage: "pencil") { beginRename(document) }
             if canChangeOwner || !layout.folders.isEmpty { moveMenu(.document(document)) }
-            Button("Delete", systemImage: "trash", role: .destructive) { deleting = document }
+            Button("Delete", systemImage: "trash", role: .destructive) { beginDelete(document) }
         }
         .swipeActions {
-            Button("Delete") { deleting = document }.tint(.red)
+            Button("Delete") { beginDelete(document) }.tint(.red)
             Button("Rename") { beginRename(document) }.tint(.gray)
         }
         .modifier(dragSource(.document(document), siblings: siblings))
@@ -576,12 +593,32 @@ struct FilesView: View {
         catch { self.error = error.localizedDescription }
         loading = false
     }
-    private func delete(_ document: LibraryDocument) {
+    private func beginDelete(_ document: LibraryDocument) {
+        Task {
+            // If the check fails, plain delete still refuses to remove a file in use.
+            let uses = (try? await client.call("document_uses", LibraryDocumentArgs(id: document.id), as: [DocumentUse].self)) ?? []
+            deleting = PendingDeletion(document: document, uses: uses)
+        }
+    }
+    private func deletionMessage(_ deletion: PendingDeletion) -> String {
+        let path = [folderPath(deletion.document), deletion.document.name].compactMap { $0 }.joined(separator: " / ")
+        var lines = ["“\(path)” will be removed from every device. This cannot be undone."]
+        guard !deletion.uses.isEmpty else { return lines[0] }
+        lines += ["", "It is still used here:"] + deletion.uses.map(\.summary)
+        if deletion.uses.contains(where: { $0.reason == "questions" || $0.reason == "history" }) {
+            lines += ["", "Questions keep their pictures, but can no longer open the source page."]
+        }
+        if deletion.uses.contains(where: { $0.reason == "link" }) { lines += ["", "Links to it will stop working."] }
+        return lines.joined(separator: "\n")
+    }
+    private func delete(_ deletion: PendingDeletion) {
+        let document = deletion.document
+        let command = deletion.uses.isEmpty ? "delete_document" : "force_delete_document"
         let args = LibraryDocumentArgs(id: document.id)
-        guard document.kind == "handwriting" else { return mutate("delete_document", args) }
+        guard document.kind == "handwriting" else { return mutate(command, args) }
         mutate {
             try await HandwritingRecovery.deletingDraft(of: document, in: directory) {
-                try await client.write("delete_document", args)
+                try await client.write(command, args)
             }
         }
     }
