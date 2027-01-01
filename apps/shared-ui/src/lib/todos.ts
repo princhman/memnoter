@@ -2,6 +2,7 @@ import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
 import { createStore } from "@tanstack/react-store";
 import { useEffect, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import type { MentionRef } from "./agent/mention-parts.ts";
 import { call } from "./backend.ts";
 import { subscribeDay } from "./day-clock.ts";
 import { queryClient } from "./query-client.ts";
@@ -16,6 +17,8 @@ export type TodoSource =
 export type Todo = {
   id: string;
   title: string;
+  // What the "@Label" words in the title point to.
+  mentions?: MentionRef[];
   moduleId?: string;
   source?: TodoSource;
   // The day it is planned for, which moves on when it passes.
@@ -27,13 +30,14 @@ export type Todo = {
   deleted: boolean;
 };
 
-type TodoInput = Pick<Todo, "title" | "moduleId" | "dueOn" | "deadlineOn" | "source">;
+type TodoInput = Pick<Todo, "title" | "mentions" | "moduleId" | "dueOn" | "deadlineOn" | "source">;
 type GroupId = "overdue" | "today" | "upcoming" | "none" | "done";
 type WireSource =
   | { type: "heading"; module_id: string; heading_id: string; label: string }
   | { type: "pdf"; document_id: string; page: number; label: string; module_id?: string }
   | { type: "question"; module_id: string; question_id: string; label: string };
 type WireTodo = Pick<Todo, "id" | "title" | "deleted"> & {
+  mentions?: MentionRef[] | null;
   module_id?: string;
   source?: WireSource;
   due_on?: string;
@@ -89,8 +93,8 @@ export const todosQuery = {
     while (saving) await saving;
     signal.throwIfAborted();
     const records = await call<WireTodo[]>("todos");
-    return records.map(({ id, title, module_id, source, due_on, deadline_on, created_at, completed_at, deleted }) => ({
-      id, title, moduleId: module_id, source: toSource(source), dueOn: due_on, deadlineOn: deadline_on,
+    return records.map(({ id, title, mentions, module_id, source, due_on, deadline_on, created_at, completed_at, deleted }) => ({
+      id, title, mentions: mentions ?? undefined, moduleId: module_id, source: toSource(source), dueOn: due_on, deadlineOn: deadline_on,
       createdAt: created_at, completedAt: completed_at, deleted,
     }));
   },
@@ -158,6 +162,7 @@ type Patch = Partial<TodoInput & Pick<Todo, "deleted" | "completedAt">>;
 function toWirePatch(patch: Patch) {
   return {
     title: patch.title,
+    mentions: "mentions" in patch ? patch.mentions ?? null : undefined,
     deleted: patch.deleted,
     module_id: "moduleId" in patch ? patch.moduleId ?? null : undefined,
     source: "source" in patch ? toWireSource(patch.source) ?? null : undefined,
@@ -216,7 +221,7 @@ function apply(todos: Todo[], previous: History, { kind, edit, record }: Action)
 
   const write = before ? { patch: { id: edit.id, change: toWirePatch(patch), expected: expected && toWirePatch(expected) } } : {
     todo: {
-      id: todo.id, title: todo.title, module_id: todo.moduleId, source: toWireSource(todo.source),
+      id: todo.id, title: todo.title, mentions: todo.mentions, module_id: todo.moduleId, source: toWireSource(todo.source),
       due_on: todo.dueOn, deadline_on: todo.deadlineOn, created_at: todo.createdAt, completed_at: todo.completedAt, deleted: todo.deleted,
     } satisfies WireTodo,
   };

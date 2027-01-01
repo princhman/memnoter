@@ -25,7 +25,7 @@ function call(command, args = {}) {
 
 const saved = async title => (await call("todos")).find(todo => todo.title === title);
 const row = title => page.locator(`[data-todo-row][aria-label="${title}"]`);
-const composer = () => page.getByPlaceholder("Add a todo");
+const composer = () => page.getByRole("textbox", { name: "Add a todo" });
 const rects = () => page.locator("[data-todo-row], [data-todo-composer], h2")
   .evaluateAll(elements => elements.map(element => { const box = element.getBoundingClientRect(); return [box.x, box.y, box.width, box.height]; }));
 
@@ -134,7 +134,7 @@ test("a date typed at the end of a new todo becomes its due date", async () => {
   assert.deepEqual(await rects(), before);
   await composer().press("Enter");
   await row("Read chapter four").waitFor();
-  assert.equal(await composer().inputValue(), "");
+  assert.equal(await composer().textContent(), "");
   assert.equal(await composer().evaluate(input => input === document.activeElement), true);
   const todo = await until(() => saved("Read chapter four"));
   assert.equal(todo.due_on, dateKey(1));
@@ -219,7 +219,7 @@ test("a dead key or an input method's Enter keeps the draft in the composer", as
   await composer().dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)));
   assert.equal(new URL(page.url()).pathname, "/todo");
-  assert.equal(await composer().inputValue(), "Half a thought");
+  assert.equal(await composer().textContent(), "Half a thought");
 });
 
 test("the end of a long new todo stays in view after a module is picked", async () => {
@@ -230,10 +230,8 @@ test("the end of a long new todo stays in view after a module is picked", async 
   await page.getByRole("menuitemradio", { name: "Logic" }).click();
   await page.waitForFunction(() => {
     const input = document.activeElement;
-    const mirror = input?.nextElementSibling;
     return input?.getAttribute("aria-label") === "Add a todo" && input.scrollLeft > 0
-      && input.scrollWidth - input.clientWidth - input.scrollLeft < 2
-      && Math.abs(input.scrollLeft - mirror.scrollLeft) < 2;
+      && input.scrollWidth - input.clientWidth - input.scrollLeft < 2;
   });
 });
 
@@ -267,6 +265,61 @@ test("checked rows stay where they are, then settle together", async () => {
   assert.ok((await saved("Second")).completed_at);
   await page.getByRole("button", { name: "Done" }).click();
   await row("Second").getByRole("checkbox", { checked: true }).waitFor();
+});
+
+test("@ mentions a section in a new todo, which links to it and survives a rename", async () => {
+  await open("/todo");
+  await page.getByText("Nothing to do").waitFor();
+  await composer().pressSequentially("Revise @Proo");
+  await page.getByRole("option", { name: /Proofs/ }).waitFor();
+  // Enter picks from the menu; it does not add the todo.
+  await composer().press("Enter");
+  await composer().locator(".mention-chip", { hasText: "Logic › Proofs" }).waitFor();
+  await composer().pressSequentially("tomorrow");
+  await composer().press("Enter");
+  const title = "Revise @Logic › Proofs";
+  await row(title).waitFor();
+  const todo = await until(() => saved(title));
+  const mention = { label: "Logic › Proofs", target: { kind: "heading", id: moduleId, nodeId: "proofs", locator: null } };
+  assert.deepEqual([todo.mentions, todo.due_on], [[mention], dateKey(1)]);
+
+  // Renaming around the mention keeps it, and dropping it forgets the link.
+  await row(title).press("Enter");
+  const field = page.getByRole("textbox", { name: "Title" });
+  await field.locator(".mention-chip").waitFor();
+  await field.press("End");
+  await field.pressSequentially(" again");
+  await field.press("Enter");
+  assert.deepEqual((await until(() => saved(`${title} again`))).mentions, [mention]);
+  await row(`${title} again`).locator(".mention-chip [role=button]").click();
+  await page.waitForURL(`**/${moduleId}`);
+
+  await page.goBack();
+  await row(`${title} again`).press("Enter");
+  await field.fill("Revise");
+  await field.press("Enter");
+  assert.equal((await until(() => saved("Revise"))).mentions ?? null, null);
+});
+
+test("quick capture keeps its draft while a mention is picked or dismissed", async () => {
+  await open("/files");
+  await page.getByRole("button", { name: /^Todo/ }).waitFor();
+  await page.keyboard.press("Control+Shift+A");
+  const input = page.getByRole("dialog").getByRole("textbox", { name: "Add a todo" });
+  await input.pressSequentially("Read @Log");
+  const option = page.getByRole("option", { name: /^Logic/ }).first();
+  await option.waitFor();
+  await input.press("Escape");
+  await option.waitFor({ state: "detached" });
+  assert.equal(await input.textContent(), "Read @Log");
+
+  // A dismissed @ stays text, as in a note; the next one asks again.
+  await input.pressSequentially("ic @Log");
+  await option.click();
+  await input.locator(".mention-chip", { hasText: "Logic" }).waitFor();
+  await input.press("Enter");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal((await until(() => saved("Read @Logic @Logic"))).mentions[0].target.kind, "module");
 });
 
 test("a title is edited where it stands", async () => {
@@ -326,7 +379,7 @@ test("a title being typed stays put through a sync and settling, and is kept on 
   await elsewhere("Moved", { due_on: dateKey(3) });
   await row("Moved").getByRole("button", { name: /^Date: / }).and(page.locator(":not([aria-label*='Today'])")).waitFor();
   await page.waitForTimeout(300);
-  assert.equal(await field.inputValue(), "Moved along");
+  assert.equal(await field.textContent(), "Moved along");
   assert.deepEqual(await rects(), before);
   await field.press("Enter");
   await page.getByRole("heading", { name: "Upcoming" }).waitFor();
@@ -337,7 +390,7 @@ test("a title being typed stays put through a sync and settling, and is kept on 
   await field.fill("Checked twice");
   // Longer than a checked row waits before it moves.
   await page.waitForTimeout(2200);
-  assert.equal(await field.inputValue(), "Checked twice");
+  assert.equal(await field.textContent(), "Checked twice");
   await page.goBack();
   await field.waitFor({ state: "detached" });
   await until(() => saved("Checked twice"));
@@ -508,7 +561,7 @@ test("a new todo that could not be saved is offered again with everything it had
   await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
   await page.evaluate(() => { window.refuseSaves = true; });
   await page.keyboard.press("Control+Shift+A");
-  const input = page.getByRole("dialog").getByPlaceholder("Add a todo");
+  const input = page.getByRole("dialog").getByRole("textbox", { name: "Add a todo" });
   await input.fill("Check the proof tomorrow");
   await input.press("Enter");
   const again = page.getByRole("button", { name: "Try again" });
@@ -532,7 +585,7 @@ test("quick capture from a note links the heading and gives the caret back", asy
     return view.hasFocus() && state.selection.$from.parentOffset === "Assume the negation.".length;
   });
   await page.keyboard.press("Control+Shift+A");
-  const input = page.getByRole("dialog").getByPlaceholder("Add a todo");
+  const input = page.getByRole("dialog").getByRole("textbox", { name: "Add a todo" });
   await input.waitFor();
   await page.locator("[data-todo-place]", { hasText: "Logic > Proofs" }).waitFor();
   await input.pressSequentially("Check the base case");
@@ -568,7 +621,7 @@ test("undo after adding from the slash menu never brings the command back", asyn
   await page.getByRole("option", { name: /Add to Todo/ }).waitFor();
   await pause();
   await page.keyboard.press("Enter");
-  await page.getByRole("dialog").getByPlaceholder("Add a todo").waitFor();
+  await page.getByRole("dialog").getByRole("textbox", { name: "Add a todo" }).waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("dialog").waitFor({ state: "detached" });
   await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
@@ -608,7 +661,7 @@ test("adding to Todo keeps what another device typed on the command's line", asy
   const other = await until(async () => { const doc = await savedNote(); return commandText(doc) && doc; });
   commandText(other).insert("/remind".length, " the milk");
   await page.keyboard.press("Enter");
-  await page.getByRole("dialog").getByPlaceholder("Add a todo").waitFor();
+  await page.getByRole("dialog").getByRole("textbox", { name: "Add a todo" }).waitFor();
   await until(async () => !commandText(await savedNote()));
   const merged = await savedNote();
   Y.applyUpdate(merged, Y.encodeStateAsUpdate(other));
@@ -621,7 +674,7 @@ test("quick capture from the palette returns to the note, and a backward selecti
   const paragraph = page.locator(".tiptap[contenteditable=true] p", { hasText: "Assume the negation." });
   await paragraph.click();
   await page.waitForFunction(() => document.querySelector(".tiptap").editor.view.hasFocus());
-  const dialog = page.getByRole("dialog").filter({ has: page.getByPlaceholder("Add a todo") });
+  const dialog = page.getByRole("dialog").filter({ has: page.getByRole("textbox", { name: "Add a todo" }) });
   await page.keyboard.press("Control+K");
   await page.getByRole("combobox").fill("Add todo");
   await page.getByRole("option", { name: /Add todo/ }).click();
@@ -650,7 +703,7 @@ test("quick capture from the palette returns to the note, and a backward selecti
 test("adding from the note's menus leaves nothing in the note", async () => {
   await open(`/${moduleId}`);
   const paragraph = page.locator(".tiptap[contenteditable=true] p", { hasText: "Assume the negation." });
-  const input = page.getByRole("dialog").getByPlaceholder("Add a todo");
+  const input = page.getByRole("dialog").getByRole("textbox", { name: "Add a todo" });
   const note = () => page.evaluate(() => {
     const { state } = document.querySelector(".tiptap").editor;
     return { doc: state.doc.toJSON(), from: state.selection.from, to: state.selection.to };
@@ -683,7 +736,7 @@ test("adding from the note's menus leaves nothing in the note", async () => {
   assert.equal(await page.getByRole("option", { name: /Todo/ }).count(), 1);
   await page.getByRole("option", { name: /Add to Todo/ }).click();
   await input.waitFor();
-  assert.match(await input.inputValue(), /^Assume the negation\./);
+  assert.match(await input.textContent(), /^Assume the negation\./);
   await closed();
   assert.deepEqual(await note(), selected);
 });
