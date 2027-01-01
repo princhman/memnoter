@@ -174,10 +174,13 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await shown(false);
 
   await composer().pressSequentially("Read the appendix");
-  // Where each control starts must not change once it takes a value, so the two icons stay put.
-  const starts = async () => Promise.all([/^Module/, /^Date/].map(async name =>
-    (await controls.getByRole("button", { name }).boundingBox()).x));
-  const places = await starts();
+  // The edges the two controls share must not move once they take values, so the gap between
+  // the module and the date stays put. A picked module grows leftwards with its name.
+  const edges = async () => {
+    const [module, date] = await Promise.all([/^Module/, /^Date/].map(name => controls.getByRole("button", { name }).boundingBox()));
+    return [module.x + module.width, date.x];
+  };
+  const places = await edges();
   // WebKit hands focus back a moment after the menu closes; a date menu opened
   // before then would lose it and close again.
   const pickModule = async () => {
@@ -190,7 +193,7 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await page.getByRole("button", { name: /^Tomorrow/ }).click();
   await controls.getByRole("button", { name: "Module: Logic" }).waitFor();
   await controls.getByRole("button", { name: /^Date: / }).waitFor();
-  assert.deepEqual(await starts(), places);
+  assert.deepEqual(await edges(), places);
   assert.deepEqual(await rects(), empty[0]);
   await composer().press("Enter");
   await shown(false);
