@@ -292,6 +292,7 @@ const AppSidebar = () => {
   const [contactOpen, setContactOpen] = useState(false);
   const [messagesOpen, setMessagesOpen] = useState(false);
   const hasAnswer = useSelector(feedbackMessages, state => state.unread);
+  const feedbackAccount = useSelector(feedbackMessages, state => state.account);
   useEffect(() => isTauri() && !isOnboardingSandbox() ? watchForAnswers() : undefined, []);
   const helpTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -356,7 +357,7 @@ const AppSidebar = () => {
     </Sidebar>
     {isTauri() && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} helpTrigger={helpTrigger} />}
     {isTauri() && <FeedbackDialog open={contactOpen} onClose={() => setContactOpen(false)} version={version} helpTrigger={helpTrigger} />}
-    {isTauri() && <MessagesDialog open={messagesOpen} onClose={() => setMessagesOpen(false)} helpTrigger={helpTrigger} />}
+    {isTauri() && <MessagesDialog key={feedbackAccount} open={messagesOpen} onClose={() => setMessagesOpen(false)} helpTrigger={helpTrigger} />}
     </>
   );
 };

@@ -1,7 +1,6 @@
-// "Conversations": what this device sent and the answers to it. The feedback
-// server knows the device by a random key that is kept here and nowhere else:
-// not in synced data, logs or anything shown.
+// "Conversations": feedback for the signed-in account and this install.
 import { Store } from "@tanstack/react-store";
+import { feedbackAccountAssertion, syncStatusStore, verifyFeedbackAccount } from "./sync/manager";
 
 export const feedbackEndpoint = import.meta.env.VITE_FEEDBACK_URL || "https://feedback.memnoter.com/api/feedback";
 const messagesEndpoint = new URL("messages", feedbackEndpoint).href;
@@ -38,6 +37,8 @@ function store(key: string, value: string) {
 }
 
 export const feedbackMessages = new Store({
+  account: null as string | null,
+  needsEmailVerification: false,
   /** A message has left this device, so there is something to show. */
   sent: stored(sentKey) === "1",
   /** An answer has not been opened. */
@@ -69,18 +70,32 @@ export function markSent() {
 
 const failed = "Something went wrong. Try again later.";
 const reason = (error: unknown) => error instanceof Error ? error.message : failed;
+let inbox = new AbortController();
 
 /** Rejects with a sentence that can be shown. */
-async function request(url: string, body?: unknown, timeout = 20_000) {
+async function request(url: string, body?: unknown, timeout = 20_000, scope = inbox.signal) {
   let response: Response;
   try {
+    const { assertion, needsEmailVerification } = feedbackMessages.state.account ? await feedbackAccountAssertion(scope) : {};
+    scope.throwIfAborted();
+    if (assertion || needsEmailVerification) {
+      const needsVerification = !!needsEmailVerification;
+      feedbackMessages.setState(state => state.needsEmailVerification === needsVerification ? state : { ...state, needsEmailVerification: needsVerification });
+    }
+    const deadline = AbortSignal.timeout(timeout);
+    const signal = AbortSignal.any?.([scope, deadline]) ?? deadline;
     const upload = body instanceof File;
     response = await fetch(url, {
       method: upload ? "PUT" : body === undefined ? "GET" : "POST",
       credentials: "omit",
-      headers: { ...deviceAuthorization(), ...(upload || body === undefined ? {} : { "Content-Type": "application/json" }) },
+      redirect: "error",
+      headers: {
+        ...deviceAuthorization(),
+        ...(assertion ? { "X-Memnoter-Account": assertion } : {}),
+        ...(upload || body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
       body: upload ? body : body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout),
+      signal,
     });
   } catch {
     throw new Error(navigator.onLine ? "Could not connect. Check your connection." : "You are offline.");
@@ -91,11 +106,11 @@ async function request(url: string, body?: unknown, timeout = 20_000) {
 }
 
 // Anything that is not the expected JSON, such as a sign-in page on public Wi-Fi, reads as null.
-const json = async (url: string, body?: unknown) => (await request(url, body)).json().catch(() => null);
+const json = async (url: string, scope: AbortSignal, body?: unknown) => (await request(url, body, 20_000, scope)).json().catch(() => null);
 
 function setList(list: Summary[]) {
   const unread = list.some(message => message.unread);
-  store(unreadKey, unread ? "1" : "0");
+  if (!feedbackMessages.state.account) store(unreadKey, unread ? "1" : "0");
   feedbackMessages.setState(state => ({ ...state, unread, list: { data: list } }));
 }
 
@@ -104,21 +119,49 @@ let checked = -Infinity;
 let loadingList: Promise<void> | undefined;
 
 export function loadMessages() {
+  const scope = inbox.signal;
   return loadingList ??= (async () => {
     checked = Date.now();
     feedbackMessages.setState(state => ({ ...state, list: { ...state.list, loading: true } }));
     try {
-      const answer = await json(messagesEndpoint);
+      const answer = await json(messagesEndpoint, scope);
+      if (scope.aborted) return;
       if (!Array.isArray(answer?.messages)) throw new Error(failed);
       setList([...answer.messages as Summary[]].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)));
     } catch (error) {
-      feedbackMessages.setState(state => ({ ...state, list: { data: state.list.data, error: reason(error) } }));
+      if (scope.aborted) return;
+      feedbackMessages.setState(state => ({ ...state, list: { data: state.list.data?.length ? state.list.data : undefined, error: reason(error) } }));
     }
-  })().finally(() => { loadingList = undefined; });
+  })().finally(() => { if (!scope.aborted) loadingList = undefined; });
+}
+
+export async function verifyFeedbackEmail(code?: string) {
+  const scope = inbox.signal;
+  await verifyFeedbackAccount(code, scope);
+  if (code === undefined) return;
+  await loadingList;
+  scope.throwIfAborted();
+  await loadMessages();
 }
 
 function checkForAnswers() {
-  if (feedbackMessages.state.sent && Date.now() - checked >= checkInterval) void loadMessages();
+  const { sent, account } = feedbackMessages.state;
+  if ((sent || account) && Date.now() - checked >= checkInterval) void loadMessages();
+}
+
+function followAccount() {
+  const { account, signOutFailed } = syncStatusStore.state;
+  const identity = account && !signOutFailed ? JSON.stringify([account.server, account.userId]) : null;
+  if (identity === feedbackMessages.state.account) return;
+  inbox.abort();
+  inbox = new AbortController();
+  loadingList = undefined;
+  checked = -Infinity;
+  requested.clear();
+  feedbackMessages.setState(state => ({
+    ...state, account: identity, needsEmailVerification: false, unread: !identity && stored(unreadKey) === "1", list: {}, conversations: {}, replies: {},
+  }));
+  checkForAnswers();
 }
 
 /** Looks for answers now and whenever the window regains focus, never on a timer. */
@@ -126,12 +169,15 @@ export function watchForAnswers() {
   // Another window may have sent a message or read an answer.
   const follow = (event: StorageEvent) => {
     if (event.key !== sentKey && event.key !== unreadKey) return;
-    feedbackMessages.setState(state => ({ ...state, sent: stored(sentKey) === "1", unread: stored(unreadKey) === "1" }));
+    feedbackMessages.setState(state => ({ ...state, sent: stored(sentKey) === "1", unread: state.account ? state.unread : stored(unreadKey) === "1" }));
   };
+  const subscription = syncStatusStore.subscribe(followAccount);
+  followAccount();
   window.addEventListener("storage", follow);
   window.addEventListener("focus", checkForAnswers);
   checkForAnswers();
   return () => {
+    subscription.unsubscribe();
     window.removeEventListener("storage", follow);
     window.removeEventListener("focus", checkForAnswers);
   };
@@ -157,18 +203,19 @@ function markRead(id: string, conversation: Conversation) {
 
 /** Fetches a conversation that is on screen, which makes its answers read. */
 export async function loadConversation(id: string) {
+  const scope = inbox.signal;
   const turn = (requested.get(id) ?? 0) + 1;
   requested.set(id, turn);
   setConversation(id, { data: feedbackMessages.state.conversations[id]?.data, loading: true });
   try {
-    const answer = await json(conversationUrl(id));
+    const answer = await json(conversationUrl(id), scope);
     if (!Array.isArray(answer?.entries)) throw new Error(failed);
-    if (requested.get(id) !== turn) return;
+    if (scope.aborted || requested.get(id) !== turn) return;
     const conversation = answer as Conversation;
     setConversation(id, { data: conversation });
     markRead(id, conversation);
   } catch (error) {
-    if (requested.get(id) !== turn) return;
+    if (scope.aborted || requested.get(id) !== turn) return;
     setConversation(id, { data: feedbackMessages.state.conversations[id]?.data, error: reason(error) });
   }
 }
@@ -200,6 +247,7 @@ export function removeReplyFile(id: string, fileId: string) {
 }
 
 export async function sendReply(id: string) {
+  const scope = inbox.signal;
   const reply = feedbackMessages.state.replies[id];
   const text = reply?.text.trim() ?? "";
   if (!reply || (!text && !reply.files?.length) || reply.sending) return;
@@ -216,15 +264,17 @@ export async function sendReply(id: string) {
     for (const item of reply.files ?? []) {
       const url = new URL(`${conversationUrl(id)}/files/${item.id}`);
       url.searchParams.set("name", item.file.name);
-      const uploaded = await request(url.href, item.file, 120_000);
+      const uploaded = await request(url.href, item.file, 120_000, scope);
       if ((await uploaded.json().catch(() => null))?.ok !== true) throw new Error(failed);
     }
-    const answer = await json(`${conversationUrl(id)}/replies`, attempt);
+    const answer = await json(`${conversationUrl(id)}/replies`, scope, attempt);
     if (answer?.ok !== true) throw new Error(failed);
   } catch (error) {
+    if (scope.aborted) return;
     setReply(id, { ...reply, attempt, sending: false, error: reason(error) });
     return;
   }
+  if (scope.aborted) return;
   setReply(id, undefined);
   // Shown at once. The server's copy replaces it when it arrives.
   const conversation = feedbackMessages.state.conversations[id]?.data;
@@ -237,8 +287,11 @@ export async function sendReply(id: string) {
 
 /** A file of a conversation. The server wants the key for it too. */
 export async function fetchFile(file: Attachment) {
+  const scope = inbox.signal;
   const url = new URL(file.url, feedbackEndpoint);
   // The key goes to the feedback server alone, whatever the address says.
   if (url.origin !== new URL(feedbackEndpoint).origin) throw new Error(failed);
-  return (await request(url.href, undefined, 120_000)).blob();
+  const blob = await (await request(url.href, undefined, 120_000, scope)).blob();
+  scope.throwIfAborted();
+  return blob;
 }
