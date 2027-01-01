@@ -12,7 +12,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuTrigger } from "./ui/context-menu";
 import { editorFragment, liveSidebarSections, resolveSidebarSection, type SidebarSection } from "@/lib/sidebar-section-data";
 import { getFoldedIds, getFoldedRanges } from "@/lib/heading-fold";
-import { outline } from "@/lib/outline";
+import { headingId, outline } from "@/lib/outline";
+import { placeChapter } from "@/lib/section-order";
 import { sectionNumberingSwitch, shownNumber } from "@/lib/heading-numbering";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { editorHost } from "@/lib/editor-host";
@@ -193,8 +194,17 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     // Its own Undo step, apart from typing just before or after.
     undo?.stopCapturing();
     const tr = editor.state.tr.delete(moved.pos, moved.end);
-    tr.insert(tr.mapping.map(at), blocks).setMeta("heading-outline-adjustment", true);
+    const to = tr.mapping.map(at);
+    tr.insert(to, blocks).setMeta("heading-outline-adjustment", true);
     editor.view.dispatch(tr);
+    const root = editorFragment(editor.state);
+    const chapters = level === 1 && root ? outline(editor.state.doc).filter(item => item.level === 1) : [];
+    const index = chapters.findIndex(item => item.pos === to);
+    const neighbour = chapters[index + 1] ?? chapters[index - 1];
+    if (root && index !== -1 && neighbour) {
+      placeChapter(root, headingId(editor.state.doc.nodeAt(chapters[index].pos)) ?? "",
+        headingId(editor.state.doc.nodeAt(neighbour.pos)) ?? "", neighbour === chapters[index + 1] ? "before" : "after", undo);
+    }
     undo?.stopCapturing();
     // The row stays in sight where it was put.
     if (edge === "inside") reveal(target.key);

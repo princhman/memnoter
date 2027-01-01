@@ -256,6 +256,36 @@ test("Contents drags a subsection into a folded section, and switches to text", 
   } finally { await browser?.close(); await server.close(); }
 });
 
+test("a chapter put inside another and back out keeps its place after reopening", async () => {
+  const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen(); browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await openNote(server, page, [[1, "A", "a"], [1, "B", "b"], [1, "C", "c"]]);
+    const contents = page.getByRole("navigation", { name: "Contents" });
+    const row = id => contents.locator(`[data-contents-row="${id}"]`);
+    const shows = expected => page.waitForFunction(expected => [...document.querySelectorAll("[data-contents-section]")].map(element => element.title).join() === expected,
+      expected, { timeout: 5000 });
+    const drag = async (source, target, part) => {
+      const from = await row(source).boundingBox(), to = await row(target).boundingBox();
+      await page.mouse.move(from.x + 40, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 40, to.y + to.height * part, { steps: 10 });
+      await page.mouse.up();
+    };
+    await row("a").waitFor();
+    // Reordering chapters saves an order apart from the text.
+    await drag("c", "a", 0.1); await shows("C,A,B");
+    await drag("a", "b", 0.5); await shows("C,B,A");
+    await drag("a", "c", 0.1); await shows("A,C,B");
+    await page.getByRole("button", { name: "Undo", exact: true }).click(); await shows("C,B,A");
+    await page.getByRole("button", { name: "Redo", exact: true }).click(); await shows("A,C,B");
+    await page.waitForTimeout(1000);
+    await page.reload(); await row("a").waitFor(); await shows("A,C,B");
+  } finally { await browser?.close(); await server.close(); }
+});
+
 test("the Contents menu follows the switch for a section with nothing inside", async () => {
   const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
