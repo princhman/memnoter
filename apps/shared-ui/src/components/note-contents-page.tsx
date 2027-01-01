@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
@@ -17,7 +17,8 @@ import { sectionNumberingSwitch, shownNumber } from "@/lib/heading-numbering";
 import { reorderSidebarSection } from "@/lib/section-reorder";
 import { editorHost } from "@/lib/editor-host";
 
-type Drop = { key: string; edge: "before" | "after"; level: number; top: number; left: number; width: number };
+// `over` is the row under the pointer, if any.
+type Drop = { key: string; edge: "before" | "after" | "inside"; level: number; over?: string; top: number; left: number; width: number };
 type Drag = { key: string; title: string; number?: string; startX: number; startY: number; x: number; y: number; width: number; moved: boolean };
 
 const DRAG_THRESHOLD = 4;
@@ -63,12 +64,14 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
   // The press that became a drag, so its click does not also open the row.
   const pressed = useRef(false);
 
-  const toggle = (key: string) => setOpen(previous => {
+  const fold = (key: string, unfold?: boolean) => setOpen(previous => {
     const next = new Set(previous);
-    if (!next.delete(key)) next.add(key);
+    if (unfold ?? !next.has(key)) next.add(key);
+    else next.delete(key);
     openSections.set(moduleId, next);
     return next;
   });
+  const reveal = (key: string) => fold(key, true);
 
   // Each row sits under the listed rows above it with a lower level.
   const rows: { section: SidebarSection; parents: string[]; foldable: boolean }[] = [];
@@ -125,41 +128,59 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     toast(`Removed ${section.title}`, { action: { label: "Undo", onClick: () => { yUndo(editor.state); } } });
   };
 
-  // Where a dragged section would land: above or below the row under the
-  // pointer, as its sibling. Below an unfolded section is above its first child.
+  // Where a dragged section would land, as in Files: in the row under the
+  // pointer from its middle, beside it from its top or bottom quarter. Below an
+  // unfolded section is above its first child.
   const dropAt = (y: number, source: string): Drop | null => {
     const items = [...list.current?.querySelectorAll<HTMLElement>("[data-contents-row]") ?? []];
     if (items.length !== visible.length || !items.length) return null;
     const rects = items.map(item => item.getBoundingClientRect());
+    const end = rects[rects.length - 1].bottom;
     let index = rects.findIndex(rect => y < rect.bottom);
-    let below = false;
-    if (index === -1) {
-      // Past the list: after the last chapter.
-      index = visible.map(row => row.parents.length).lastIndexOf(0);
-      below = true;
-    } else {
-      below = y > rects[index].top + rects[index].height / 2;
+    let edge: Drop["edge"] = "after";
+    let over: string | undefined;
+    // Past the list: after the last chapter.
+    if (index === -1) index = visible.map(row => row.parents.length).lastIndexOf(0);
+    else {
+      const part = (y - rects[index].top) / rects[index].height;
+      // A heading has no level below 6 to go in at.
+      const margin = visible[index].section.level < 6 ? 0.25 : 0.5;
+      edge = part < margin ? "before" : part >= 1 - margin ? "after" : "inside";
+      over = visible[index].section.key;
     }
     const inSource = (row: typeof visible[number]) => row.section.key === source || row.parents.includes(source);
     if (inSource(visible[index])) return null;
     const child = visible[index + 1]?.parents.includes(visible[index].section.key);
-    if (below && child && y < rects[rects.length - 1].bottom) { index += 1; below = false; }
+    if (edge === "after" && child && y < end) { index += 1; edge = "before"; }
     const row = visible[index];
     const rect = rects[index];
     const indent = 16 * row.parents.length;
     // After the last chapter, the line goes below everything listed under it.
-    const top = !below ? rect.top : y < rects[rects.length - 1].bottom ? rect.bottom : rects[rects.length - 1].bottom;
-    return { key: row.section.key, edge: below ? "after" : "before", level: row.section.level,
+    const top = edge !== "after" ? rect.top : y < end ? rect.bottom : end;
+    return { key: row.section.key, edge, level: row.section.level + (edge === "inside" ? 1 : 0), over,
       top, left: rect.left + indent, width: rect.width - indent };
   };
 
+  // A folded section opens after the pointer rests on it.
+  const hovered = drag?.moved && drop?.over && !open.has(drop.over) &&
+    rows.some(row => row.foldable && row.section.key === drop.over) ? drop.over : null;
+  useEffect(() => {
+    if (!hovered) return;
+    const timer = window.setTimeout(() => reveal(hovered), 2000);
+    return () => window.clearTimeout(timer);
+  }, [hovered]);
+  // The rows under a still pointer are different once a section has opened.
+  useLayoutEffect(() => {
+    if (drag?.moved) setDrop(dropAt(drag.y, drag.key));
+  }, [open]);
+
   // Moves a heading and everything under it, at the level of where it lands.
-  const moveSection = (source: SidebarSection, target: SidebarSection, edge: Drop["edge"]) => {
+  const moveSection = (source: SidebarSection, target: SidebarSection, { edge, level }: Drop) => {
     const moved = headingOf(source);
     const anchor = headingOf(target);
     if (!moved || !anchor || !editor.isEditable) return;
     const at = edge === "before" ? anchor.pos : anchor.end;
-    const shift = target.level - source.level;
+    const shift = level - source.level;
     if (at > moved.pos && at < moved.end) return;
     if (!shift && (at === moved.pos || at === moved.end)) return;
     const blocks: Node[] = [];
@@ -175,6 +196,8 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     tr.insert(tr.mapping.map(at), blocks).setMeta("heading-outline-adjustment", true);
     editor.view.dispatch(tr);
     undo?.stopCapturing();
+    // The row stays in sight where it was put.
+    if (edge === "inside") reveal(target.key);
   };
 
   const startDrag = (event: ReactPointerEvent<HTMLButtonElement>, section: SidebarSection) => {
@@ -207,11 +230,11 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
     const anchor = sections.find(item => item.key === target?.key);
     if (!target || !anchor) return;
     if (section.level !== 1 || target.level !== 1) {
-      moveSection(section, anchor, target.edge);
+      moveSection(section, anchor, target);
       return;
     }
     setMoving(true);
-    reorderSidebarSection({ moduleId, headingId: current.key, anchorId: target.key, edge: target.edge }, { moduleId, editor, isReady: true })
+    reorderSidebarSection({ moduleId, headingId: current.key, anchorId: target.key, edge: target.edge === "before" ? "before" : "after" }, { moduleId, editor, isReady: true })
       .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "The section could not be moved."))
       .finally(() => setMoving(false));
   };
@@ -234,11 +257,12 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
               const isOpen = open.has(section.key);
               return (
                 <li key={section.key} data-contents-row={section.key} data-contents-chapter={section.level === 1 ? section.key : undefined}
-                  className={cn("group/contents-row relative flex", drag?.moved && drag.key === section.key && "opacity-40")}
+                  className={cn("group/contents-row relative flex", drag?.moved && drag.key === section.key && "opacity-40",
+                    drag?.moved && drop?.edge === "inside" && drop.key === section.key && "rounded-md bg-primary/15")}
                   style={{ paddingInlineStart: 16 * parents.length }}>
                   <div className={foldable ? foldRowClass : "flex min-w-0 flex-1"}>
                     {foldable && <button type="button" className={foldClass} aria-expanded={isOpen}
-                      aria-label={`${isOpen ? "Hide" : "Show"} sections in ${section.title}`} onClick={() => toggle(section.key)}>
+                      aria-label={`${isOpen ? "Hide" : "Show"} sections in ${section.title}`} onClick={() => fold(section.key)}>
                       {isOpen ? <ChevronDown /> : <ChevronRight />}
                     </button>}
                     <button type="button" data-contents-section={section.key}
@@ -280,7 +304,7 @@ export function NoteContentsPage({ editor, moduleId, numbered }: { editor: Edito
         </ContextMenuGroup>
       </ContextMenuContent>}
       {drag?.moved && createPortal(<>
-        {drop && <span aria-hidden className="pointer-events-none fixed z-[998] h-0.5 bg-primary"
+        {drop && drop.edge !== "inside" && <span aria-hidden className="pointer-events-none fixed z-[998] h-0.5 bg-primary"
           style={{ left: drop.left + 4, width: drop.width - 8, top: drop.top - 1 }} />}
         <div aria-hidden inert style={{ left: drag.x + 8, top: drag.y - 14, width: Math.min(drag.width, 320) }}
           className="floating-surface pointer-events-none fixed z-[999] flex min-h-8 cursor-grabbing items-center gap-2.5 rounded-md px-2 text-sm">
