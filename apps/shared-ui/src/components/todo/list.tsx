@@ -59,7 +59,7 @@ export function TodoList({ todos, moduleId, onlyToday = false, day, composer }: 
   // Only what is due today, overdue included, as one group.
   onlyToday?: boolean;
   day: number;
-  composer: RefObject<HTMLInputElement | null>;
+  composer: RefObject<HTMLElement | null>;
 }) {
   const router = useRouter();
   const [visit] = useState(() => visitKey(router.history.location));

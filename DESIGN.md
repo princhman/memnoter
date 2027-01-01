@@ -9,6 +9,10 @@ Each rule records the user's words and the date in a comment.
 - **On Mac, put Back and Forward next to the sidebar fold button.** This keeps
   page navigation with the sidebar controls when the sidebar is open or folded.
   <!-- 2026-12-04: "these buttons should be on the sidebar next to the fold sidebar button" -->
+- **Undo and Redo sit in the same place on Mac, Windows and Linux**, as in the
+  Mac app: on the right of the note's header, and in the formatting toolbar of a
+  fullscreen Word document. `tests/desktop-navigation.test.mjs` checks the header.
+  <!-- 2027-01-01: "not consistent wiht Mac version, fix that and make sure that does not happen again" -->
 - **A new control that does the same job as an existing one reuses that
   component, its size and its states.** Saved images and crops use
   `ImageActionsMenu`; desktop popups use `DropdownMenuItem` density; create and

@@ -30,7 +30,7 @@ import { connectImageTransactions } from "./image-transactions";
 import { connectTouchSelection } from "./touch-selection";
 import { folioComponents } from "./folio-components";
 import { ReviewTools } from "./review";
-import { IS_IOS, IS_MAC } from "@/lib/platform";
+import { IS_IOS } from "@/lib/platform";
 import { WordHistory } from "./toolbar/document-controls";
 import { WordToolbar, WordDocumentControls, type WordControlsProps } from "./toolbar";
 const engineMessages = await loadFolioMessages("en");
@@ -69,12 +69,10 @@ function Chrome({ store, controls, header, tools, beside, fullscreen, title }: {
   const props = { ...controls, ...snapshot };
   const [zoomInMenu, setZoomInMenu] = useState(false);
   const documentControls = <WordDocumentControls {...props} zoomInMenu={zoomInMenu} beside={beside} paneHistory={!fullscreen || IS_IOS} />;
-  const historyHost = fullscreen && !IS_MAC && !IS_IOS ? document.getElementById("history-actions") : null;
   const readerTools = <>{tools}{title && <span className="word-reader-title">{title}</span>}{documentControls}</>;
   // Two rows everywhere: the document's controls, then the formatting tools.
-  const leading = fullscreen && IS_MAC && <WordHistory {...props} />;
+  const leading = fullscreen && !IS_IOS && <WordHistory {...props} />;
   return <>
-    {historyHost && createPortal(<WordHistory {...props} />, historyHost)}
     {fullscreen && header
       ? createPortal(<>{tools}{documentControls}</>, header)
       : <div className="word-reader-tools">{readerTools}</div>}

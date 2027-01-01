@@ -90,12 +90,14 @@ function readPhrase(prefix: string | undefined, phrase: string, now: Date) {
 export function parseTrailingDate(
   text: string,
   now: Date,
+  // What the title is cut from, when `text` has parts blanked out.
+  original = text,
 ): { start: number; end: number; dueOn: string; title: string } | null {
   const trimmedEnd = text.trimEnd();
   const match = dateSuffix.exec(trimmedEnd);
   if (match) {
     const start = trimmedEnd.length - match[1].length;
-    const title = text.slice(0, start).trim();
+    const title = original.slice(0, start).trim();
     const dueOn = title ? readPhrase(match[2]?.toLowerCase(), match[3], now) : null;
     if (dueOn) return { start, end: trimmedEnd.length, dueOn, title };
   }
@@ -105,7 +107,7 @@ export function parseTrailingDate(
     if (!prefix && ambiguousInside.test(found[3])) continue;
     const end = found.index + found[0].length;
     const start = end - found[1].length;
-    const title = `${text.slice(0, start)} ${text.slice(end)}`.replace(/\s+/g, " ").trim();
+    const title = `${original.slice(0, start)} ${original.slice(end)}`.replace(/\s+/g, " ").trim();
     const dueOn = title ? readPhrase(prefix, found[3], now) : null;
     if (dueOn) return { start, end, dueOn, title };
   }

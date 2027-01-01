@@ -1154,7 +1154,7 @@ struct RootView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("Open beside")
+        .accessibilityLabel(isPhone ? "Open beside" : "Show or hide files")
     }
 
     @ToolbarContentBuilder private func tabletPaneToolbar(_ session: WebSession) -> some ToolbarContent {

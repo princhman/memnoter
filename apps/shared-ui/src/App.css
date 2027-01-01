@@ -2883,3 +2883,19 @@ body:has(> [data-resizing-table]) [data-table-controls] .table-edge { visibility
 .agent-reply hr { display: none; }
 
 ::highlight(agent-source) { background-color: rgb(250 204 21 / 55%); }
+
+/* A todo title field, which is a line of the row and not a page of text. */
+.tiptap.todo-field {
+  display: block;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  overflow-x: auto;
+  white-space: pre;
+  scrollbar-width: none;
+}
+.tiptap.todo-field p { margin: 0; line-height: inherit; }
+.tiptap.todo-field.todo-field-multiline { white-space: pre-wrap; overflow-wrap: anywhere; }

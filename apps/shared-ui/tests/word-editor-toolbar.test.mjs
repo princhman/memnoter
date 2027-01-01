@@ -46,6 +46,8 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
     const toolbar = page.getByRole('toolbar', { name: 'Document formatting' });
     const geometry = await toolbar.evaluate(element => ({ width: element.clientWidth, content: element.scrollWidth }));
     assert.ok(geometry.content <= geometry.width, `toolbar fits: ${JSON.stringify(geometry)}`);
+    // Fullscreen Word keeps these in the formatting toolbar on every desktop.
+    for (const name of ['Undo', 'Redo']) assert.equal(await toolbar.getByRole('button', { name, exact: true }).count(), 1, name);
     const line = page.locator('.word-editor .layout-page').getByText('Original paragraph', { exact: true }).last();
     const savedXml = async () => {
       const zip = await JSZip.loadAsync(await page.evaluate(() => window.wordFixture.base64), { base64: true });
@@ -78,7 +80,6 @@ test('Word toolbar preserves selection, saves formatting and stays in one row', 
       name: new RegExp('^' + RegExp.escape(label) + '(?: |$)'),
     });
     const clickTool = async name => {
-      if (['Undo', 'Redo'].includes(name)) return page.getByRole('button', { name, exact: true }).click();
       if (['Increase font size', 'Decrease font size'].includes(name)) { await toolbar.getByRole('button', { name: 'Font size', exact: true }).click(); return menuItem(name).click(); }
       if (['Strikethrough', 'Subscript', 'Superscript'].includes(name)) {
         await toolbar.getByRole('button', { name: 'More formatting', exact: true }).click();

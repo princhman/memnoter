@@ -173,7 +173,7 @@ export function MentionNavigation({ editor, moduleId, ready }: { editor: Editor 
   return null;
 }
 /** A mention outside a note keeps `fallback` as text once its target is gone. */
-export function MentionLink({ target, fallback, inline }: { target: Target | null; fallback?: string; inline?: boolean }) {
+export function MentionLink({ target, fallback, inline, tabIndex = 0 }: { target: Target | null; fallback?: string; inline?: boolean; tabIndex?: number }) {
   const catalog = useCatalog();
   const open = useOpenReference();
   const { isNative } = useEditorHost();
@@ -191,7 +191,7 @@ export function MentionLink({ target, fallback, inline }: { target: Target | nul
     "data-mention": isNative ? "" : undefined, "data-target": isNative ? JSON.stringify(target) : undefined,
     onMouseDown: (event: React.MouseEvent) => event.preventDefault(), onClick: follow, title: shown,
   };
-  if (inline) return <span {...props} role="button" tabIndex={label ? 0 : -1} aria-disabled={label ? undefined : true} onKeyDown={event => {
+  if (inline) return <span {...props} role="button" tabIndex={label ? tabIndex : -1} aria-disabled={label ? undefined : true} onKeyDown={event => {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     event.stopPropagation();
@@ -466,6 +466,7 @@ const MentionMenu = forwardRef<InsertMenuHandle, MentionMenuProps>((props, ref) 
       } else props.command(item);
     }} />;
 });
+export const mentionMenuOpen = (editor: Editor) => !!mentionSuggestKey.getState(editor.state)?.active;
 export const MentionSuggest = Extension.create<{ moduleId: string | (() => string) }>({
   name: "mention-suggest", priority: 201,
   addOptions: () => ({ moduleId: "" }),
@@ -490,7 +491,7 @@ export const MentionSuggest = Extension.create<{ moduleId: string | (() => strin
       render: () => {
         let unmount: (() => void) | null = null;
         return {
-          onStart: props => { renderer = new ReactRenderer(MentionMenu, { props: { ...props, moduleId: typeof moduleId === "function" ? moduleId() : moduleId }, editor: props.editor, className: "z-50" }); unmount = props.mount?.(renderer.element) ?? null; },
+          onStart: props => { renderer = new ReactRenderer(MentionMenu, { props: { ...props, moduleId: typeof moduleId === "function" ? moduleId() : moduleId }, editor: props.editor, className: "z-50" }); renderer.element.setAttribute("data-mention-menu", ""); unmount = props.mount?.(renderer.element) ?? null; },
           onUpdate: props => renderer?.updateProps(props),
           onKeyDown: props => renderer?.ref?.onKeyDown(props) ?? false,
           onExit: () => { unmount?.(); renderer?.destroy(); renderer = null; unmount = null; },
