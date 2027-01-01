@@ -1,9 +1,9 @@
 import { Kbd } from "@/components/ui/kbd";
-import { useRef, type ReactElement, type RefObject } from "react";
+import { useRef, type ReactElement, type ReactNode, type RefObject } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 // A tooltip naming an icon-only button, with its shortcut if it has one. The
-// button still needs its own aria-label.
+// button still needs its own aria-label. File rows also use it for their details.
 export function IconTooltip({
   label,
   hint,
@@ -12,7 +12,7 @@ export function IconTooltip({
   container,
   disabled = false,
 }: {
-  label: string;
+  label: ReactNode;
   disabled?: boolean;
   hint?: string;
   side?: "top" | "bottom" | "left" | "right";
