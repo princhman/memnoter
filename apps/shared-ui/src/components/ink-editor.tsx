@@ -1,7 +1,7 @@
 // Portable ink tools shared by a note's drawing editor and handwriting
 // documents: pens, erasers, lasso, undo and the floating ink toolbar.
 import { COLORS, InkDot, InkChoices, toolButtonClass } from "./ink-choices";
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { hitInk, eraseInkPixels, insideLasso, lassoInk, translateInk, type InkPosition, type InkDocument, type InkStroke } from "@/lib/portable-ink";
 import { Popover } from "@base-ui/react/popover";
 import { Check, Eraser, Highlighter, Lasso, Pencil, PenLine, Redo2, Undo2 } from "lucide-react";
@@ -189,7 +189,8 @@ export function paintLasso(canvas: HTMLCanvasElement, editor: InkEditor, toCanva
   ctx.restore();
 }
 
-export function InkToolbar({ editor, container, annotation = false }: { editor: InkEditor; container: RefObject<HTMLElement | null>; annotation?: boolean }) {
+export function InkToolbar({ editor, container, annotationActions }: { editor: InkEditor; container: RefObject<HTMLElement | null>; annotationActions?: ReactNode }) {
+  const annotation = !!annotationActions;
   const [penMenuOpen, setPenMenuOpen] = useState(false);
   const [eraserMenuOpen, setEraserMenuOpen] = useState(false);
   const { tool, pen, chooseTool, disabled } = editor;
@@ -202,7 +203,7 @@ export function InkToolbar({ editor, container, annotation = false }: { editor: 
     }
     chooseTool(variant);
   };
-  return <div role="toolbar" aria-label="Ink" className="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-full floating-surface bg-popover/80 px-1.5 py-1 shadow-md backdrop-blur-md">
+  return <div role="toolbar" aria-label="Ink" className={`${annotation ? "" : "absolute bottom-4 left-1/2 z-10 max-w-[calc(100%-1rem)] -translate-x-1/2"} flex items-center gap-0.5 overflow-x-auto rounded-full floating-surface bg-popover/80 px-1.5 py-1 shadow-md backdrop-blur-md`}>
     <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Undo" title="Undo" disabled={!editor.canUndo || disabled} onClick={editor.undo}><Undo2 /></Button>
     <Button variant="ghost" size="icon-lg" className={toolButtonClass} aria-label="Redo" title="Redo" disabled={!editor.canRedo || disabled} onClick={editor.redo}><Redo2 /></Button>
     {annotation ? <>
@@ -278,5 +279,6 @@ export function InkToolbar({ editor, container, annotation = false }: { editor: 
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+    {annotationActions}
   </div>;
 }

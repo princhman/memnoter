@@ -131,7 +131,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
   };
   // Registered once per editor; always calls the latest runDrawing closure.
   const runDrawingRef = useRef<(current: import("@tiptap/core").Editor) => Promise<void>>(async () => {});
-  const runDrawing = async (current: import("@tiptap/core").Editor, target?: PendingDrawing, retry = false, append = false) => {
+  const runDrawing = async (current: import("@tiptap/core").Editor, target?: PendingDrawing, retry = false, append = false, inline?: { anchor: HTMLElement; signal: AbortSignal }) => {
     if (busy.current || current.isDestroyed || !current.isEditable) return;
     if (pendingRef.current && pendingRef.current.imageId !== target?.imageId) {
       setDrawingError("Save or reopen the retained local drawing before opening another drawing."); return;
@@ -160,8 +160,9 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
           current.view.dom.closest("section")?.scrollIntoView({ block: "start", behavior: "instant" });
           await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         }
+        if (draft.backgroundFileId && !inline) throw new Error("Select the image to edit its annotation.");
         const result = draft.backgroundFileId
-          ? await (await import("./portable-drawing")).openPortableDrawing({ ...drawingArgs(draft), backgroundFileId: draft.backgroundFileId })
+          ? await (await import("./portable-drawing")).openPortableDrawing({ ...drawingArgs(draft), backgroundFileId: draft.backgroundFileId, inline })
           : await call<DrawingResult>(isNativeHost() ? "worksheet_drawing_open" : "edit_drawing", drawingArgs(draft));
         assertWritable(permit);
         const latest = mountedEditor.current;
@@ -279,8 +280,8 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
       <FilesContext.Provider value={{ moduleId: owner.moduleId, files, flashcards: false, worksheet: true, saveImage,
         readImage: async fileId => { const read = await call<{ bytes: number[]; file_type: string }>("read_file", { moduleId: owner.moduleId, fileId }); return new Blob([new Uint8Array(read.bytes)], { type: read.file_type }); },
         editDrawing: !owner.readOnly && capabilities.worksheetDrawing ? (imageId, sourceId) => { if (editor) void runDrawing(editor, { imageId, sourceId }); } : undefined,
-        annotateImage: !owner.readOnly && !isNativeHost() ? (imageId, backgroundFileId, sourceId) => {
-          if (editor) void runDrawing(editor, { imageId, backgroundFileId, sourceId });
+        annotateImage: !owner.readOnly && !isNativeHost() ? async (imageId, backgroundFileId, sourceId, inline) => {
+          if (editor) await runDrawing(editor, { imageId, backgroundFileId, sourceId }, false, false, inline);
         } : undefined,
         unsavedDrawingId: pending && !drawingBusy && (!isNativeHost() || recoverable) ? pending.anchorId ?? pending.imageId : null }}>
         <div className="worksheet-answer-field">

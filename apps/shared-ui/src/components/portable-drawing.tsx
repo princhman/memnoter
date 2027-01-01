@@ -1,5 +1,6 @@
 import { InkToolbar, paintLasso, useInkEditor } from "./ink-editor";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { call } from "@/lib/backend";
 import { openDraft, withDrawingLock } from "@/lib/portable-draft";
@@ -15,7 +16,7 @@ import { DialogOverlay, DialogHeader, DialogFooter } from "./ui/dialog";
 import { surfaceClass } from "./ui/surface";
 
 const PAPER_STYLES = { blank: "Blank", lined: "Lined", grid: "Grid" } as const;
-type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string; backgroundFileId?: string };
+type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string; backgroundFileId?: string; inline?: { anchor: HTMLElement; signal: AbortSignal } };
 export type DrawingResult = { draftId?: string | null; status: "save" | "cancel" | "discarded"; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId: string | null; asCopy: boolean; hasChanges: boolean };
 // Like the Mac editor: keep the page width, crop the height to the ink plus a
 // 24pt margin (240pt when empty). The source keeps the whole paper.
@@ -92,9 +93,23 @@ async function showPortableDrawing(request: Request, background?: HTMLImageEleme
     const file = await call<{ bytes: number[] }>("read_file", { moduleId: request.moduleId, fileId: request.sourceId });
     initial = parseInk(JSON.parse(new TextDecoder().decode(new Uint8Array(file.bytes))));
   }
+  if (request.inline?.signal.aborted) return { status: "cancel", hasChanges: !!retained, expectedSourceId: base, asCopy: false } satisfies DrawingResult;
   return await new Promise<DrawingResult>(resolve => {
-    const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
-    const finish = (result: DrawingResult) => { root.unmount(); host.remove(); resolve(result); };
+    const host = document.createElement("div");
+    (request.inline?.anchor ?? document.body).append(host);
+    if (request.inline) host.className = "absolute inset-0 z-10";
+    const root = createRoot(host);
+    let finished = false;
+    const finish = (result: DrawingResult) => {
+      if (finished) return;
+      finished = true;
+      root.unmount();
+      host.remove();
+      if (request.inline && !request.inline.signal.aborted && document.activeElement === document.body) {
+        request.inline.anchor.closest<HTMLElement>(".tiptap")?.focus({ preventScroll: true });
+      }
+      resolve(result);
+    };
     root.render(<PortableDrawing draft={session} request={request} initial={initial} background={background} base={base} recovered={!!retained} finish={finish} />);
   });
 }
@@ -107,16 +122,24 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
   const changed = useRef(recovered);
   const canvas = useRef<HTMLCanvasElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  const inline = request.inline;
   useEffect(() => {
+    if (inline) return;
     const previous = document.activeElement;
     const host = dialog.current?.parentElement;
     const siblings = Array.from(document.body.children).filter(el => el !== host && !el.hasAttribute("inert"));
     siblings.forEach(el => el.setAttribute("inert", ""));
     dialog.current?.focus();
     return () => { siblings.forEach(el => el.removeAttribute("inert")); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, []);
+  }, [inline]);
   const paint = useRef<() => void>(() => {});
-  useEffect(() => { paint.current(); });
+  useLayoutEffect(() => { paint.current(); });
+  useLayoutEffect(() => {
+    if (!inline) return;
+    inline.anchor.setAttribute("data-annotating", "");
+    canvas.current?.focus({ preventScroll: true });
+    return () => inline.anchor.removeAttribute("data-annotating");
+  }, [inline]);
 
   useEffect(() => {
     const resize = () => paint.current();
@@ -166,7 +189,12 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
     const size = inkCanvasSize(ink, rect.width * dpr / ink.width, rect.height * dpr / ink.height);
     if (c.width !== size.width) c.width = size.width;
     if (c.height !== size.height) c.height = size.height;
-    paintInk(c, ink, false, undefined, background && { underlay: ctx => ctx.drawImage(background, 0, 0, ink.width, ink.height) });
+    if (background) {
+      const ctx = c.getContext("2d")!;
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.drawImage(background, 0, 0, c.width, c.height);
+      paintInk(c, ink, false, undefined, { strokes: ink.portable.strokes });
+    } else paintInk(c, ink);
     paintLasso(c, editor, p => ({ x: p.x * c.width / ink.width, y: p.y * c.height / ink.height }));
   };
   const close = () => { cancel(); if (changed.current && !checkpoint(current.current)) return; finish({ status: "cancel", hasChanges: changed.current, expectedSourceId: base, asCopy: false }); };
@@ -174,11 +202,17 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
   // the latest sample, including a stroke in progress, before draining writes.
   useLayoutEffect(() => {
     if (saving) return;
-    return watchWindowClose(() => {
-      if (changed.current && !checkpoint(current.current)) return;
+    const retainAndClose = () => {
+      if (changed.current && !checkpoint(current.current) && !inline?.signal.aborted) return;
       finish({ status: "cancel", hasChanges: changed.current, expectedSourceId: base, asCopy: false });
-    });
-  }, [saving]);
+    };
+    const stop = watchWindowClose(retainAndClose);
+    const signal = inline?.signal;
+    const detach = () => queueMicrotask(retainAndClose);
+    if (signal?.aborted) detach();
+    else signal?.addEventListener("abort", detach, { once: true });
+    return () => { stop(); signal?.removeEventListener("abort", detach); };
+  }, [saving, inline]);
   const discard = () => {
     draft.discard();
     finish({ status: "discarded", hasChanges: false, expectedSourceId: base, asCopy: false });
@@ -197,82 +231,107 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
         expectedSourceId: base, asCopy: copy && (request.sourceId != null || requiresCopy), hasChanges: changed.current });
     } catch (e) { setError(String(e)); setSaving(false); }
   };
-  return <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={background ? "Annotate image" : "Drawing editor"} className="fixed inset-0 z-[100] flex flex-col bg-background text-foreground" onPointerDownCapture={e => {
+  const onKeyDown = (e: KeyboardEvent) => {
+    e.stopPropagation();
+    if ((e.target as HTMLElement).closest("[data-drawing-popup]")) return;
+    if (!inline && e.key === "Tab") {
+      const controls = dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)');
+      const first = controls?.[0], last = controls?.[controls.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) { e.preventDefault(); last?.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+    }
+    if (saving) return;
+    if (e.key === "Escape") {
+      if (editor.tool === "lasso" && (selection || editor.busy())) { cancel(); clearSelection(); }
+      else close();
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && editor.deleteSelection()) e.preventDefault();
+  };
+  const options = <DropdownMenu>
+    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" />} aria-label={inline ? "Annotation options" : "Drawing options"} disabled={saving}>
+      <Ellipsis />
+    </DropdownMenuTrigger>
+    <DropdownMenuContent container={dialog} align="end" className="w-max" data-drawing-popup>
+      <Menu.CheckboxItem role="switch" aria-label="Touch drawing" checked={editor.touch} onCheckedChange={editor.setTouch} closeOnClick
+        className="flex cursor-default items-center justify-between gap-3 rounded-md px-1.5 py-1 text-sm outline-none select-none focus:bg-accent focus:text-accent-foreground">
+        Touch drawing
+        <Menu.CheckboxItemIndicator><Check className="size-4" /></Menu.CheckboxItemIndicator>
+      </Menu.CheckboxItem>
+      {!background && <DropdownMenuRadioGroup aria-label="Paper style" value={ink.paperStyle}>
+        <Menu.GroupLabel className="px-1.5 py-1 text-xs text-muted-foreground">Paper style</Menu.GroupLabel>
+        {(Object.keys(PAPER_STYLES) as PaperStyle[]).map(style => (
+          <DropdownMenuRadioItem key={style} value={style} onClick={() => {
+            if (style !== ink.paperStyle) editor.edit({ ...ink, paperStyle: style });
+          }}>{PAPER_STYLES[style]}</DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>}
+      {(!background || request.sourceId) && <DropdownMenuItem onClick={() => void save(true)}>Save a copy</DropdownMenuItem>}
+      {changed.current && <><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => setConfirmingDiscard(true)}>Discard local changes</DropdownMenuItem></>}
+    </DropdownMenuContent>
+  </DropdownMenu>;
+  const discardDialog = <AlertDialog.Root open={confirmingDiscard} onOpenChange={setConfirmingDiscard}>
+    <AlertDialog.Portal container={dialog}>
+      <DialogOverlay />
+      <AlertDialog.Popup data-drawing-popup className={`fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 ${surfaceClass} p-4 text-sm outline-none`}>
+        <DialogHeader>
+          <AlertDialog.Title className="text-base font-medium">Discard local changes?</AlertDialog.Title>
+          <AlertDialog.Description className="text-muted-foreground">{background ? "Your last saved annotation is kept." : "This removes the local draft and returns to the note. The drawing saved in the note is kept."}</AlertDialog.Description>
+        </DialogHeader>
+        <DialogFooter>
+          <AlertDialog.Close render={<Button variant="ghost" />}>Cancel</AlertDialog.Close>
+          <Button variant="destructive" onClick={discard}>Discard local changes</Button>
+        </DialogFooter>
+      </AlertDialog.Popup>
+    </AlertDialog.Portal>
+  </AlertDialog.Root>;
+  const done = <Button size="sm" disabled={saving} onClick={() => void save(requiresCopy)}>{requiresCopy ? "Save a copy" : "Done"}</Button>;
+  const canvasElement = <canvas ref={canvas} aria-label={inline ? "Image annotation canvas" : "Drawing paper"}
+    tabIndex={inline ? 0 : undefined}
+    className={inline ? "block size-full cursor-crosshair outline-none" : "mx-auto block bg-white"}
+    style={inline ? { touchAction: editor.touch ? "none" : "pan-y" }
+      : { width: "min(100%, 1024px)", aspectRatio: `${ink.width} / ${ink.height}`, height: "auto", touchAction: editor.touch ? "none" : "pan-y" }}
+    onPointerEnter={e => { if (e.pointerType === "pen") e.currentTarget.style.touchAction = "none"; }}
+    {...editor.pointer}
+    onPointerDown={e => {
+      editor.pointer.onPointerDown(e);
+      if (editor.busy()) (inline ? e.currentTarget : dialog.current)?.focus({ preventScroll: true });
+    }} />;
+  if (inline) return <>
+    <div className="size-full" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
+      onDoubleClick={event => event.stopPropagation()} onKeyDown={onKeyDown}>
+      {canvasElement}
+    </div>
+    {createPortal(<div ref={dialog} aria-label="Image annotation" role="group"
+      className="fixed bottom-4 left-1/2 z-[100] max-w-[calc(100%-1rem)] -translate-x-1/2" onKeyDown={onKeyDown}>
+      {(error || requiresCopy) && <p role={error ? "alert" : "status"} className={`mb-2 rounded-md ${surfaceClass} px-3 py-1.5 text-sm`}>{error || "This annotation changed elsewhere."}</p>}
+      <InkToolbar editor={editor} container={dialog} annotationActions={<>
+        {options}
+        <Button variant="ghost" size="sm" disabled={saving} onClick={close}>Close</Button>
+        {done}
+      </>} />
+      {discardDialog}
+    </div>, document.body)}
+  </>;
+  return <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Drawing editor" className="fixed inset-0 z-[100] flex flex-col bg-background text-foreground" onPointerDownCapture={e => {
     if (selection && e.target !== canvas.current && !editor.busy()) clearSelection();
-  }} onKeyDown={e => {
-      e.stopPropagation();
-      if ((e.target as HTMLElement).closest("[data-drawing-popup]")) return;
-      if (e.key === "Tab") {
-        const controls = dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)');
-        const first = controls?.[0], last = controls?.[controls.length - 1];
-        if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) { e.preventDefault(); last?.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
-      }
-      if (saving) return;
-      if (e.key === "Escape") {
-        if (editor.tool === "lasso" && (selection || editor.busy())) { cancel(); clearSelection(); }
-        else close();
-      }
-      if ((e.key === "Delete" || e.key === "Backspace") && editor.deleteSelection()) e.preventDefault();
-    }}>
+  }} onKeyDown={onKeyDown}>
     <header className={`min-h-12 shrink-0 items-center gap-x-2 gap-y-1 px-3 py-1 ${requiresCopy ? "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] sm:flex" : "flex"}`}>
       <Button variant="ghost" size="sm" disabled={saving} onClick={close}>Close</Button>
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm font-medium">{background ? "Annotate image" : request.displayLabel ? `Question ${request.displayLabel}` : "Drawing"}</span>
+        <span className="truncate text-sm font-medium">{request.displayLabel ? `Question ${request.displayLabel}` : "Drawing"}</span>
         {requiresCopy ? <span className="text-xs text-muted-foreground">This drawing changed elsewhere.</span>
           : recovered && <span className="text-xs text-muted-foreground">Recovered local draft</span>}
       </div>
       {requiresCopy && <Button variant="ghost" size="sm" className="col-span-full row-start-2 justify-self-end text-destructive hover:text-destructive" disabled={saving} onClick={() => setConfirmingDiscard(true)}>Discard local changes</Button>}
-      <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" />} aria-label="Drawing options" disabled={saving}>
-          <Ellipsis />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent container={dialog} align="end" className="w-max" data-drawing-popup>
-          <Menu.CheckboxItem role="switch" aria-label="Touch drawing" checked={editor.touch} onCheckedChange={editor.setTouch} closeOnClick
-            className="flex cursor-default items-center justify-between gap-3 rounded-md px-1.5 py-1 text-sm outline-none select-none focus:bg-accent focus:text-accent-foreground">
-            Touch drawing
-            <Menu.CheckboxItemIndicator><Check className="size-4" /></Menu.CheckboxItemIndicator>
-          </Menu.CheckboxItem>
-          {!background && <DropdownMenuRadioGroup aria-label="Paper style" value={ink.paperStyle}>
-            <Menu.GroupLabel className="px-1.5 py-1 text-xs text-muted-foreground">Paper style</Menu.GroupLabel>
-            {(Object.keys(PAPER_STYLES) as PaperStyle[]).map(style => (
-              <DropdownMenuRadioItem key={style} value={style} onClick={() => {
-                if (style !== ink.paperStyle) editor.edit({ ...ink, paperStyle: style });
-              }}>{PAPER_STYLES[style]}</DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>}
-          {(!background || request.sourceId) && <DropdownMenuItem onClick={() => void save(true)}>Save a copy</DropdownMenuItem>}
-          {changed.current && <><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => setConfirmingDiscard(true)}>Discard local changes</DropdownMenuItem></>}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Button size="sm" disabled={saving} onClick={() => void save(requiresCopy)}>{requiresCopy ? "Save a copy" : "Done"}</Button>
+      {options}
+      {done}
     </header>
-    <AlertDialog.Root open={confirmingDiscard} onOpenChange={setConfirmingDiscard}>
-      <AlertDialog.Portal container={dialog}>
-        <DialogOverlay />
-        <AlertDialog.Popup data-drawing-popup className={`fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 ${surfaceClass} p-4 text-sm outline-none`}>
-          <DialogHeader>
-            <AlertDialog.Title className="text-base font-medium">Discard local changes?</AlertDialog.Title>
-            <AlertDialog.Description className="text-muted-foreground">{background ? "Your last saved annotation is kept." : "This removes the local draft and returns to the note. The drawing saved in the note is kept."}</AlertDialog.Description>
-          </DialogHeader>
-          <DialogFooter>
-            <AlertDialog.Close render={<Button variant="ghost" />}>Cancel</AlertDialog.Close>
-            <Button variant="destructive" onClick={discard}>Discard local changes</Button>
-          </DialogFooter>
-        </AlertDialog.Popup>
-      </AlertDialog.Portal>
-    </AlertDialog.Root>
+    {discardDialog}
     <div className="relative flex-1 overflow-auto bg-muted p-4 pb-20">
       {error && <p role="alert" className={`sticky top-0 z-10 mx-auto mb-3 w-fit max-w-full wrap-anywhere ${surfaceClass} px-3 py-1.5 text-sm text-destructive`}>{error}</p>}
-      <canvas ref={canvas} aria-label={background ? "Image annotation canvas" : "Drawing paper"} className="mx-auto block bg-white" style={{ width: "min(100%, 1024px)", aspectRatio: `${ink.width} / ${ink.height}`, height: "auto", touchAction: editor.touch ? "none" : "pan-y" }}
-        onPointerEnter={e => { if (e.pointerType === "pen") e.currentTarget.style.touchAction = "none"; }}
-        {...editor.pointer}
-        onPointerDown={e => {
-          editor.pointer.onPointerDown(e);
-          if (editor.busy()) dialog.current?.focus({ preventScroll: true });
-        }} />
-      {!background && <Button className="mx-auto mt-3 block" variant="ghost" disabled={ink.height >= 8192 || saving} onClick={() => editor.edit({ ...ink, height: ink.height + 1440 })}>Add paper</Button>}
+      {canvasElement}
+      <Button className="mx-auto mt-3 block" variant="ghost" disabled={ink.height >= 8192 || saving} onClick={() => editor.edit({ ...ink, height: ink.height + 1440 })}>Add paper</Button>
     </div>
-    <InkToolbar editor={editor} container={dialog} annotation={!!background} />
+    <InkToolbar editor={editor} container={dialog} />
   </div>;
 }

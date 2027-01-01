@@ -20,6 +20,12 @@
 .note-image-host [data-resize-handle$="left"] { left: 0; }
 .note-image-host [data-resize-handle$="right"] { right: 0; }
 
+.note-image-host [data-annotating] > img { visibility: hidden; }
+.note-image-host [data-annotating] canvas {
+  border-radius: 0.4rem;
+  outline: 2px solid var(--control-accent);
+}
+
 .note-image-controls {
   top: 8px;
   right: 8px;

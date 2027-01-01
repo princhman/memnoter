@@ -46,7 +46,7 @@ type FilesContextValue = {
   resolveImageSrc?: (src: string) => string | null;
   worksheet?: boolean;
   editDrawing?: (imageId: string, sourceId: string | null) => void;
-  annotateImage?: (imageId: string, backgroundFileId: string, sourceId: string | null) => void;
+  annotateImage?: (imageId: string, backgroundFileId: string, sourceId: string | null, inline: { anchor: HTMLElement; signal: AbortSignal }) => Promise<void>;
   /** Drawing whose newer strokes are only in a local draft; shown with an "Unsaved" badge. */
   unsavedDrawingId?: string | null;
   moduleId?: string;
@@ -172,6 +172,9 @@ export function SavedImageView(props: NodeViewProps) {
   };
   const image = useRef<HTMLImageElement | null>(null);
   const [controlsAnchor, setControlsAnchor] = useState<HTMLElement | null>(null);
+  const annotationSession = useRef<AbortController | null>(null);
+  const [annotating, setAnnotating] = useState(false);
+  useLayoutEffect(() => () => annotationSession.current?.abort(), [controlsAnchor]);
   const mounted = useRef(true);
   // Ends an image drag still in progress if this view goes away (editor destroyed).
   const cancelMove = useRef<(() => void) | null>(null);
@@ -201,7 +204,15 @@ export function SavedImageView(props: NodeViewProps) {
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
   const openDrawing = () => {
     if (!moduleId || !editor.isEditable) return;
-    if (canAnnotate) annotateImage?.(node.attrs.imageId, node.attrs.fileId, drawing?.sourceId ?? null);
+    if (canAnnotate && annotateImage && controlsAnchor && image.current?.naturalWidth && !annotationSession.current) {
+      const session = new AbortController();
+      annotationSession.current = session;
+      setAnnotating(true);
+      void annotateImage(node.attrs.imageId, node.attrs.fileId, drawing?.sourceId ?? null, { anchor: controlsAnchor, signal: session.signal }).finally(() => {
+        annotationSession.current = null;
+        if (mounted.current) setAnnotating(false);
+      });
+    }
     else if (drawing && !annotation) {
       if (editDrawing) editDrawing(node.attrs.imageId, drawing.sourceId);
       else if (environment.isNative) postNativeEvent("editDrawing", { moduleId, imageId: node.attrs.imageId, sourceId: drawing.sourceId });
@@ -620,12 +631,12 @@ export function SavedImageView(props: NodeViewProps) {
             : <>Figure {figureNumber}: {caption}</>}
         </span>
       ) : null}
-      {selected && editor.isEditable && hasImage && controlsAnchor && image.current &&
+      {selected && !annotating && editor.isEditable && hasImage && controlsAnchor && image.current &&
         <ImageResizeHandles anchor={controlsAnchor} image={image.current} availableWidth={getAvailableWidth} onCommit={commitResize} />}
-      {selected && editor.isEditable && (
+      {selected && !annotating && editor.isEditable && (
         <ImageControlsLayer anchor={controlsAnchor}>
           <ImageActionsMenu label="Image actions" finalFocus={environment.isNative || captionFromMenu.current || describing ? false : () => editor.isDestroyed ? null : editor.view.dom}>
-              {canAnnotate && <DropdownMenuItem onClick={openDrawing}><Pencil />{annotation ? "Edit annotation" : "Annotate image"}</DropdownMenuItem>}
+              {canAnnotate && <DropdownMenuItem disabled={!hasImage || !controlsAnchor} onClick={openDrawing}><Pencil />{annotation ? "Edit annotation" : "Annotate image"}</DropdownMenuItem>}
               {isNativeTablet && canEditDrawing && !annotation && <DropdownMenuItem onClick={openDrawing}><Pencil />Edit drawing</DropdownMenuItem>}
               {(!isNativeTablet || hasImage) && <DropdownMenuItem disabled={!hasImage} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => { captionFromMenu.current = true; setEditingCaption(true); }}><Subtitles />{caption ? "Edit caption" : "Add caption"}</DropdownMenuItem>
