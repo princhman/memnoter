@@ -15,6 +15,7 @@ import {
 } from "@/lib/feedback";
 import { formatKeys, isComposingKey } from "@/lib/shortcuts";
 import { syncStatusStore } from "@/lib/sync/manager";
+import { fileSize } from "@/lib/document-kinds";
 
 const videoFailedText = "Your message was sent, but the video didn't upload.";
 
@@ -27,8 +28,6 @@ function emailInstead(version: string | undefined, draft: FeedbackDraft) {
 
 const attachmentTypes = "image/png,image/jpeg,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm";
 
-const fileSize = (bytes: number) => bytes < 1024 * 1024
-  ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 // A frame of the video where the webview can decode it, else its name and size.
 function VideoThumbnail({ file }: { file: File }) {
