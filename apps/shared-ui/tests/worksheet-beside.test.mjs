@@ -304,6 +304,38 @@ test("native Files opens a same-module PDF while a worksheet is hidden in Questi
   }
 });
 
+test("an iPad worksheet's sidebar button shows and hides the module's Files pane", async () => {
+  const { createServer, webkit } = browserHarness(import.meta.url);
+  const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen();
+    browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true,
+      userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15" });
+    page.setDefaultTimeout(10000);
+    await openNativeBank(page, server, algebraBank());
+    await page.evaluate(async () => {
+      document.documentElement.classList.add("native-tablet", "native-worksheet-beside-toolbar");
+      await window.memnoterEditor.open("algebra");
+      await window.memnoterEditor.openQuestions("algebra");
+    });
+    await page.getByRole("button", { name: "Resume Algebra practice" }).click();
+    await page.getByRole("region", { name: "Algebra practice" }).waitFor();
+    const toggle = () => page.evaluate(() => window.dispatchEvent(new Event("worksheet-open-beside")));
+
+    await toggle();
+    const pane = page.getByRole("complementary", { name: "Worksheet side pane" });
+    await pane.getByRole("button", { name: "Notes" }).waitFor();
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    await toggle();
+    await pane.waitFor({ state: "hidden" });
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
 test("phone LaTeX commands use the space above the keyboard and stay tappable in a worksheet", async () => {
   const { createServer, webkit } = browserHarness(import.meta.url);
   const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
