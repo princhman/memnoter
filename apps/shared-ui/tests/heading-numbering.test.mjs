@@ -210,6 +210,52 @@ test("dragging a section keeps each section's numbering, through Undo and reopen
   } finally { await browser?.close(); await server.close(); }
 });
 
+test("Contents drags a subsection into a folded section, and switches to text", async () => {
+  const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { port: 0, strictPort: false }, logLevel: "error" });
+  let browser;
+  try {
+    await server.listen(); browser = await webkit.launch();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await openNote(server, page, [[1, "First", "a"], [2, "Threads", "a1"], [2, "Locks", "a2"], [1, "Second", "b"], [2, "Pipelines", "b1"]]);
+    const contents = page.getByRole("navigation", { name: "Contents" });
+    const row = id => contents.locator(`[data-contents-row="${id}"]`);
+    const shows = async expected => {
+      const titles = () => page.locator("[data-contents-section]").evaluateAll(all => all.map(element => element.title));
+      await page.waitForFunction(expected => [...document.querySelectorAll("[data-contents-section]")].map(element => element.title).join() === expected,
+        expected.join(), { timeout: 5000 }).catch(async () => assert.deepEqual(await titles(), expected));
+    };
+    const drag = async (source, target, part) => {
+      const from = await row(source).boundingBox();
+      await page.mouse.move(from.x + 40, from.y + from.height / 2);
+      await page.mouse.down();
+      const to = await row(target).boundingBox();
+      await page.mouse.move(to.x + 40, to.y + to.height * part, { steps: 20 });
+    };
+    await row("a").getByRole("button", { name: /^Show sections/ }).click();
+
+    // A subsection moves among its siblings, from the top of a row.
+    await drag("a2", "a1", 0.1); await page.mouse.up();
+    await shows(["First", "Locks", "Threads", "Second"]);
+
+    // The folded chapter opens under the resting pointer; its child takes the row inside.
+    await drag("a1", "b", 0.5);
+    await row("b1").waitFor({ timeout: 10000 });
+    const child = await row("b1").boundingBox();
+    await page.mouse.move(child.x + 40, child.y + child.height / 2, { steps: 10 });
+    await page.mouse.up();
+    await row("b1").getByRole("button", { name: /^(Show|Hide) sections/ }).waitFor();
+    if (!await row("a1").count()) await row("b1").getByRole("button", { name: /^Show sections/ }).click();
+    await shows(["First", "Locks", "Second", "Pipelines", "Threads"]);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await shows(["First", "Locks", "Threads", "Second", "Pipelines"]);
+
+    await page.getByRole("button", { name: "Show as text" }).click();
+    await contents.locator("[data-contents-section]").first().waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Show as contents" }).click();
+    await row("a").waitFor();
+  } finally { await browser?.close(); await server.close(); }
+});
+
 test("the Contents menu follows the switch for a section with nothing inside", async () => {
   const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { port: 0, strictPort: false }, logLevel: "error" });
   let browser;
