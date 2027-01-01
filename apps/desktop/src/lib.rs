@@ -14,6 +14,8 @@ mod onboarding_sandbox;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
+mod event_exceptions;
+#[cfg(target_os = "macos")]
 mod navigation_swipe;
 #[cfg(target_os = "macos")]
 mod selection_limit;
@@ -117,6 +119,8 @@ async fn core(
 }
 
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    event_exceptions::install();
     let context = tauri::generate_context!();
     // Elevated Windows runners ignore WebView2 environment overrides. Pass
     // the harness arguments through the native options in the test build only.
