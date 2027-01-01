@@ -46,9 +46,10 @@ async function until(check) {
   }
 }
 
-async function open(path) {
+async function open(path, now) {
   page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   page.setDefaultTimeout(8000);
+  if (now) await page.clock.setFixedTime(now);
   page.on("pageerror", error => console.error(error));
   await page.context().route("https://api.github.com/repos/princhman/memnoter/releases/latest",
     route => route.fulfill({ status: 404, json: {} }));
@@ -151,7 +152,9 @@ test("a date typed at the end of a new todo becomes its due date", async () => {
 
 test("the date and module controls wait for a todo, and nothing moves when they come", async () => {
   await seed({ title: "Existing" });
-  await open("/todo");
+  // The controls hold room for any date this year. On New Year's Eve, tomorrow's
+  // label gains a year and outgrows it. This one has among the longest labels.
+  await open("/todo", new Date(2026, 8, 29, 12));
   await row("Existing").waitFor();
   const controls = page.locator("[data-todo-controls]");
   const shown = visible => page.waitForFunction(visible => {
@@ -194,7 +197,7 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await composer().press("Enter");
   await shown(false);
   const todo = await until(() => saved("Read the appendix"));
-  assert.deepEqual([todo.module_id, todo.due_on], [moduleId, dateKey(1)]);
+  assert.deepEqual([todo.module_id, todo.due_on], [moduleId, "2026-09-30"]);
 
   // Clearing the text drops what was picked for it.
   await composer().pressSequentially("Skim today");

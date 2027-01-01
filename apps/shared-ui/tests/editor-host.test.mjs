@@ -1629,6 +1629,8 @@ test('iPad divider resizes a PDF beside a note and remembers the split through r
       await page.setViewportSize({ width: 1180, height: 820 });
       await pane.waitFor();
       assert.equal((await pane.boundingBox()).width, expanded);
+      // The sheet keeps its full-screen width until it refits, and zooming would start from that.
+      await page.waitForFunction(width => Math.abs(document.querySelector('.native-pdf-beside .pdf-page').getBoundingClientRect().width - width) < 1, expanded);
       await page.evaluate(() => window.memnoterEditor.pdfCommand('zoomIn'));
       await page.waitForFunction(width => document.querySelector('.pdf-page').clientWidth > width, expanded);
       const manual = (await page.locator('.pdf-page').first().boundingBox()).width;

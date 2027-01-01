@@ -57,3 +57,4 @@ export function forget() {
 
 export const isConversations = (path: string) => /^\/conversations(\/|$)/.test(path);
 export const apiPath = (path: string) => (isConversations(path) ? "/api" + path.replace(/\/$/, "") : BOARD);
+export const isConversationDetail = (path: string) => isConversations(path) && apiPath(path) !== LIST;

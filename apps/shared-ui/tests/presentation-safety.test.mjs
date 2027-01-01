@@ -550,7 +550,7 @@ test('resizing beyond the slide keeps its viewport position and zoom', async()=>
     await page.addStyleTag({content:'.presentation-canvas::-webkit-scrollbar{width:15px;height:15px}'});
     const stage=page.locator('.presentation-canvas .pptx-surface__stage');const before=await stage.boundingBox();
     const handle=page.locator('.presentation-canvas [data-handle="se"]');
-    await handle.waitFor({state:'visible'});const box=await handle.boundingBox();assert.ok(box);const outline=page.locator('.pptx-surface__outline').last();const shapeBefore=await outline.boundingBox();
+    await handle.waitFor({state:'visible'});const box=await handle.boundingBox();assert.ok(box);const outline=page.locator('.pptx-surface__outline').last();await outline.waitFor();const shapeBefore=await outline.boundingBox();
     await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
     const positions=[];
     for(let step=1;step<=12;step++){
