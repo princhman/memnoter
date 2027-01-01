@@ -99,9 +99,10 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
             {view.deadlineOn ? <><Flag className="size-3.5" />{dueShort(view.deadlineOn, today)}</> : undefined}
           </DateControl>
         )}
-        {/* Wide enough for any date, so the module beside it stays put. With deadlines
-            on, the deadline stays right beside the date instead. */}
-        <div className={cn("flex", deadlines ? !large && "-ml-1.5" : cn("justify-end", large ? "min-w-22" : "min-w-26"))}>
+        {/* Wide enough for any date, so the module beside it stays put. On the page the date
+            starts at the left of that room, so the two icons keep one gap. With deadlines on,
+            the deadline stays right beside the date instead. */}
+        <div className={cn("flex", deadlines ? !large && "-ml-1.5" : large ? "min-w-22 justify-end" : "min-w-26")}>
           <DateControl value={view.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} onChange={setPicked} finalFocus={input}
             className={cn(view.typed && "text-control-accent")}>
             {view.dueOn ? <><Calendar className="size-3.5" />

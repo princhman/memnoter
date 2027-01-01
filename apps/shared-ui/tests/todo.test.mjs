@@ -174,12 +174,10 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await shown(false);
 
   await composer().pressSequentially("Read the appendix");
-  // Where each control ends must not change once it takes a value.
-  const ends = async () => Promise.all([/^Module/, /^Date/].map(async name => {
-    const box = await controls.getByRole("button", { name }).boundingBox();
-    return box.x + box.width;
-  }));
-  const places = await ends();
+  // Where each control starts must not change once it takes a value, so the two icons stay put.
+  const starts = async () => Promise.all([/^Module/, /^Date/].map(async name =>
+    (await controls.getByRole("button", { name }).boundingBox()).x));
+  const places = await starts();
   // WebKit hands focus back a moment after the menu closes; a date menu opened
   // before then would lose it and close again.
   const pickModule = async () => {
@@ -192,7 +190,7 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await page.getByRole("button", { name: /^Tomorrow/ }).click();
   await controls.getByRole("button", { name: "Module: Logic" }).waitFor();
   await controls.getByRole("button", { name: /^Date: / }).waitFor();
-  assert.deepEqual(await ends(), places);
+  assert.deepEqual(await starts(), places);
   assert.deepEqual(await rects(), empty[0]);
   await composer().press("Enter");
   await shown(false);
