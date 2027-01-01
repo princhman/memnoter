@@ -35,6 +35,14 @@ function dateKey(days = 0) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, "0")).join("-");
 }
 
+// Replaces a title being renamed by keyboard. `fill` selects in the page alone,
+// which an editor that has only just taken focus can put back before it types.
+async function retype(field, text) {
+  await field.press("Control+a");
+  if (text) await field.pressSequentially(text);
+  else await field.press("Backspace");
+}
+
 // Waits until the core holds what the page shows.
 async function until(check) {
   const deadline = Date.now() + 8000;
@@ -206,7 +214,7 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await page.getByRole("button", { name: "No date" }).click();
   // Emptying the field needs it focused, and the picker is still handing that back.
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Add a todo");
-  await composer().fill("");
+  await retype(composer(), "");
   await shown(false);
   await composer().pressSequentially("Skim today");
   await controls.getByRole("button", { name: "Module", exact: true }).waitFor();
@@ -298,7 +306,7 @@ test("@ mentions a section in a new todo, which links to it and survives a renam
 
   await page.goBack();
   await row(`${title} again`).press("Enter");
-  await field.fill("Revise");
+  await retype(field, "Revise");
   await field.press("Enter");
   assert.equal((await until(() => saved("Revise"))).mentions ?? null, null);
 });
@@ -337,16 +345,16 @@ test("a title is edited where it stands", async () => {
   assert.deepEqual(await rects(), before);
   assert.deepEqual(await field.evaluate(element => { const box = element.getBoundingClientRect(); return { x: box.x, y: box.y, width: box.width, height: box.height }; }), text);
 
-  await field.fill("Abandoned");
+  await retype(field, "Abandoned");
   await field.press("Escape");
   await field.waitFor({ state: "detached" });
   await row("Draft the proof").locator("[data-todo-title]").click();
-  await field.fill("");
+  await retype(field, "");
   await field.press("Enter");
   await row("Draft the proof").locator("[data-todo-title]").waitFor();
 
   await row("Draft the proof").press("Enter");
-  await field.fill("Write the proof today");
+  await retype(field, "Write the proof today");
   await field.press("Enter");
   await row("Write the proof").waitFor();
   assert.equal((await until(() => saved("Write the proof"))).due_on, dateKey());
@@ -376,7 +384,7 @@ test("a title being typed stays put through a sync and settling, and is kept on 
   const field = page.getByRole("textbox", { name: "Title" });
 
   await row("Moved").locator("[data-todo-title]").click();
-  await field.fill("Moved along");
+  await retype(field, "Moved along");
   const before = await rects();
   await elsewhere("Moved", { due_on: dateKey(3) });
   await row("Moved").getByRole("button", { name: /^Date: / }).and(page.locator(":not([aria-label*='Today'])")).waitFor();
@@ -389,7 +397,7 @@ test("a title being typed stays put through a sync and settling, and is kept on 
 
   await row("Checked").getByRole("checkbox").click();
   await row("Checked").locator("[data-todo-title]").click();
-  await field.fill("Checked twice");
+  await retype(field, "Checked twice");
   // Longer than a checked row waits before it moves.
   await page.waitForTimeout(2200);
   assert.equal(await field.textContent(), "Checked twice");
