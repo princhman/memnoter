@@ -1,9 +1,9 @@
 import { DocumentIcon, documentKinds, documentDownloadName } from "@/lib/document-kinds";
 import { useState, type ReactNode } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Ellipsis, FolderInput, FolderOpen, Maximize2, PanelRight, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { deleteDocument, renameDocument, revealDocument, revealDocumentLabel, type DocumentRecord } from "@/lib/documents";
+import { deleteDocument, documentUses, forceDeleteDocument, renameDocument, revealDocument, revealDocumentLabel, type DocumentRecord, type DocumentUse } from "@/lib/documents";
 import { documentName } from "@/lib/pdf-state";
 import { canRecordLectures, copyRecording } from "@/lib/lecture";
 import { isNativeHost, isTauri } from "@/lib/backend";
@@ -39,6 +39,43 @@ export function RenameDocumentDialog({ doc, onClose }: { doc: DocumentRecord; on
       if (name === original) return onClose();
       mutation.mutate(documentDownloadName(name.trim(), doc.kind));
     }} />;
+}
+
+function describeUse({ reason, questions }: DocumentUse) {
+  if (reason === "questions") return questions.length === 1 ? `Question ${questions[0]} was cropped from it.` : `Questions ${questions.join(", ")} were cropped from it.`;
+  if (reason === "history") return "Deleted or earlier versions of questions were cropped from it.";
+  if (reason === "link") return "Its notes mention or link to it.";
+  return "It can’t be fully read (incomplete, or saved by a newer version), so it may need this file.";
+}
+
+// Mounted only while open, so it always asks about the current notes.
+function DeleteDocumentDialog({ doc, onClose }: { doc: DocumentRecord; onClose: () => void }) {
+  const client = useQueryClient();
+  const usage = useQuery({ queryKey: ["document-uses", doc.id], queryFn: () => documentUses(doc.id), staleTime: 0, gcTime: 0, retry: false });
+  // If the check fails, plain Delete still refuses to remove a file in use.
+  const uses = usage.data ?? [];
+  const used = uses.length > 0;
+  const mutation = useMutation({ mutationFn: () => (used ? forceDeleteDocument : deleteDocument)({ id: doc.id }),
+    onSuccess: () => { void client.invalidateQueries({ queryKey: documentsKey }); onClose(); } });
+  const has = (reason: DocumentUse["reason"]) => uses.some(use => use.reason === reason);
+  const busy = mutation.isPending || usage.isLoading;
+  return <Dialog open onOpenChange={open => { if (!open && !mutation.isPending) onClose(); }}><DialogContent showCloseButton={!mutation.isPending}>
+    <form onSubmit={event => { event.preventDefault(); if (!busy) mutation.mutate(); }}>
+      <DialogHeader><DialogTitle>Delete {documentKinds[doc.kind].subject}?</DialogTitle>
+        <DialogDescription>“{doc.name}” will be removed from every device. This cannot be undone.</DialogDescription>
+      </DialogHeader>
+      {used && <div className="space-y-2 py-2 text-sm [overflow-wrap:anywhere]">
+        <p className="font-medium">It is still used here:</p>
+        <ul className="max-h-40 space-y-1 overflow-y-auto">
+          {uses.map((use, index) => <li key={index}><span className="font-medium">{use.moduleName}</span>: {describeUse(use)}</li>)}
+        </ul>
+        {(has("questions") || has("history")) && <p className="text-muted-foreground">Questions keep their pictures, but can no longer open the source page.</p>}
+        {has("link") && <p className="text-muted-foreground">Links to it will stop working.</p>}
+      </div>}
+      {mutation.error && <p role="alert" className="py-2 text-sm text-destructive">{mutation.error.message}</p>}
+      <DialogFooter><DialogClose render={<Button variant="outline" disabled={mutation.isPending}>Cancel</Button>} /><Button type="submit" variant="destructive" disabled={busy}>{mutation.isPending ? "Deleting…" : used ? "Delete anyway" : doc.kind === "pdf" ? "Delete PDF" : "Delete document"}</Button></DialogFooter>
+    </form>
+  </DialogContent></Dialog>;
 }
 
 type RowMenuItems = (
@@ -80,10 +117,7 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
   doc: DocumentRecord; children: ReactNode; disabled: boolean; highlight?: string; onOpen: () => void;
   alternateOpen?: { label: string; run: () => void }; onMove?: () => void;
 }) {
-  const client = useQueryClient();
   const [action, setAction] = useState<"rename" | "delete" | null>(null);
-  const mutation = useMutation({ mutationFn: () => deleteDocument({ id: doc.id }),
-    onSuccess: () => { void client.invalidateQueries({ queryKey: documentsKey }); setAction(null); } });
   return <>
     <FileRowActions name={documentName(doc.name)} disabled={disabled} highlight={highlight} items={(Item, Separator, context) => <>
       {/* Groups: opening, the file on disk, organising, then Delete. */}
@@ -102,17 +136,9 @@ export function DocumentActions({ doc, children, disabled, highlight, onOpen, al
       <Item onClick={() => setAction("rename")}><Pencil />Rename</Item>
       {onMove && <Item onClick={onMove}><FolderInput />Move to…</Item>}
       <Separator />
-      <Item variant="destructive" onClick={() => { mutation.reset(); setAction("delete"); }}><Trash2 />Delete</Item>
+      <Item variant="destructive" onClick={() => setAction("delete")}><Trash2 />Delete</Item>
     </>}>{children}</FileRowActions>
     {action === "rename" && <RenameDocumentDialog doc={doc} onClose={() => setAction(null)} />}
-    <Dialog open={action === "delete"} onOpenChange={open => { if (!open && !mutation.isPending) setAction(null); }}><DialogContent showCloseButton={!mutation.isPending}>
-      <form onSubmit={event => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }}>
-        <DialogHeader><DialogTitle>Delete {documentKinds[doc.kind].subject}?</DialogTitle>
-          <DialogDescription>“{doc.name}” will be removed from every device. This cannot be undone.</DialogDescription>
-        </DialogHeader>
-        {mutation.error && <p role="alert" className="py-2 text-sm text-destructive">{mutation.error.message}</p>}
-        <DialogFooter><DialogClose render={<Button variant="outline" disabled={mutation.isPending}>Cancel</Button>} /><Button type="submit" variant="destructive" disabled={mutation.isPending}>{mutation.isPending ? "Deleting…" : doc.kind === "pdf" ? "Delete PDF" : "Delete document"}</Button></DialogFooter>
-      </form>
-    </DialogContent></Dialog>
+    {action === "delete" && <DeleteDocumentDialog doc={doc} onClose={() => setAction(null)} />}
   </>;
 }

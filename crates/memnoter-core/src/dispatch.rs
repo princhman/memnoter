@@ -115,6 +115,8 @@ commands! { core;
     rename_document(id: String, name: String) => crate::rename_document(&core.db, id, name);
     set_document_page_count(id: String, page_count: i64) => crate::set_document_page_count(&core.db, id, page_count);
     delete_document(id: String) => crate::delete_document(core.data_dir(), &core.db, id);
+    document_uses(id: String) => crate::documents::document_uses(&core.db, id);
+    force_delete_document(id: String) => crate::documents::force_delete_document(core.data_dir(), &core.db, id);
     document_path(id: String) => crate::document_path(core.data_dir(), &core.db, id);
     save_file(module_id: String, bytes: Vec<u8>, mime_type: String) => crate::save_file(core.data_dir(), &core.db, module_id, bytes, mime_type);
     read_file(module_id: String, file_id: String) => crate::read_file(core.data_dir(), &core.db, module_id, file_id);

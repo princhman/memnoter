@@ -273,6 +273,7 @@ pub fn announce(
         | "publish_dirty_documents"
         | "rename_document"
         | "delete_document"
+        | "force_delete_document"
         | "delete_file_folder_contents"
         | "save_file_folder_item"
         | "place_documents"

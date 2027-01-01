@@ -608,6 +608,46 @@ fn future_roots_survive_sync_backup_and_refuse_cleanup_even_from_old_ui() {
 }
 
 #[test]
+fn pdf_with_cropped_questions_says_why_and_can_be_deleted_anyway() {
+    let (_dir, core, module) = core();
+    let pdf = crate::add_document_bytes(
+        core.data_dir(),
+        &core.db,
+        Some(module.clone()),
+        "Source.pdf".into(),
+        b"%PDF-1.7".to_vec(),
+    )
+    .unwrap();
+    let mut value = fixture();
+    for revision in value["revisions"].as_object_mut().unwrap().values_mut() {
+        for crop in revision["crops"].as_object_mut().unwrap().values_mut() {
+            crop["sourcePdfFileId"] = json!(pdf.id);
+        }
+    }
+    let bank: Bank = serde_json::from_value(value.clone()).unwrap();
+    assets(&core, &module, &bank);
+    content::add_update(&core.db, module.clone(), bytes(&document(&value))).unwrap();
+
+    assert!(crate::delete_document(core.data_dir(), &core.db, pdf.id.clone()).is_err());
+    let uses = crate::document_uses(&core.db, pdf.id.clone()).unwrap();
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0].module_name, "Worksheet");
+    assert_eq!(uses[0].reason, crate::UseReason::Questions);
+    assert!(!uses[0].questions.is_empty());
+
+    crate::force_delete_document(core.data_dir(), &core.db, pdf.id.clone()).unwrap();
+    assert!(crate::list_documents(core.data_dir(), &core.db, None).unwrap().is_empty());
+    assert!(!files::assets::path(core.data_dir(), &pdf.id).unwrap().exists());
+    // The questions and their pictures are untouched.
+    assert_eq!(read(&load(&core.db.lock().unwrap(), &module).unwrap()).unwrap(), Some(bank.clone()));
+    for revision in bank.revisions.values() {
+        for crop in revision.crops.values() {
+            assert!(files::assets::path(core.data_dir(), &crop.asset_id).unwrap().exists());
+        }
+    }
+}
+
+#[test]
 fn future_survivor_retains_assets_when_the_uploader_module_is_deleted() {
     let (_dir, core, module) = core();
     let pdf = crate::add_document_bytes(

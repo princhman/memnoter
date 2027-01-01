@@ -6413,6 +6413,67 @@ mod tests {
         std::fs::remove_dir_all(b_dir).unwrap();
     }
 
+    #[test]
+    fn forced_pdf_deletion_reaches_a_device_that_still_uses_it() {
+        let a_dir = std::env::temp_dir().join(format!("pdf-sync-{}", uuid::Uuid::new_v4()));
+        let a = crate::Core::open(&a_dir).unwrap();
+        let module = crate::create_module(&a.db, "PDFs".into()).unwrap();
+        let pdf = crate::add_document_bytes(
+            &a_dir,
+            &a.db,
+            Some(module),
+            "Book.pdf".into(),
+            b"%PDF-1.7".to_vec(),
+        )
+        .unwrap();
+        enable(&mut a.db.lock().unwrap(), "{}").unwrap();
+        let (b_dir, mut b) = db();
+        enable(&mut b, "{}").unwrap();
+        let mut seq = 0;
+        transfer(&a.db.lock().unwrap(), &mut b, &mut seq);
+        let download = missing_files(&b).unwrap().remove(0);
+        store_file(
+            &b,
+            &b_dir.join("files"),
+            &pdf.id,
+            &download.module_id,
+            "application/pdf",
+            b"%PDF-1.7",
+        )
+        .unwrap();
+        set_value(&b, OWNERSHIP_FENCE, "test-fence").unwrap();
+        // Another module on b holds data from a newer version that names the PDF.
+        let newer = Doc::new();
+        newer.get_or_insert_map("futureRoot").insert(
+            &mut newer.transact_mut(),
+            "source",
+            pdf.id.clone(),
+        );
+        let state = newer
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        b.execute("insert into modules(id,name) values ('other','Other')", [])
+            .unwrap();
+        b.execute(
+            "insert into contents(module_id,state) values ('other',?1)",
+            [state],
+        )
+        .unwrap();
+        assert!(crate::asset_refs::is_leased(&b, &pdf.id).unwrap());
+
+        crate::force_delete_document(&a_dir, &a.db, pdf.id.clone()).unwrap();
+        transfer(&a.db.lock().unwrap(), &mut b, &mut seq);
+        assert_eq!(
+            b.query_row("select count(*) from documents", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(a);
+        drop(b);
+        std::fs::remove_dir_all(a_dir).unwrap();
+        std::fs::remove_dir_all(b_dir).unwrap();
+    }
+
     fn pdf_metadata_round_trip(assigned: bool) {
         let a_dir = std::env::temp_dir().join(format!("pdf-sync-{}", uuid::Uuid::new_v4()));
         let a = crate::Core::open(&a_dir).unwrap();

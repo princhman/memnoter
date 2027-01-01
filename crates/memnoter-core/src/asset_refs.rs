@@ -204,6 +204,95 @@ pub(crate) fn retain_for_deletion(conn: &Connection, deleted: &str) -> CommandRe
     Ok(())
 }
 
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UseReason {
+    /// Live questions were cropped from the file.
+    Questions,
+    /// Only deleted or earlier versions of questions were.
+    History,
+    /// A module with questions mentions or has linked to it.
+    Link,
+    /// The module can't be read, so it might use the file.
+    Unreadable,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentUse {
+    pub module_name: String,
+    pub reason: UseReason,
+    pub questions: Vec<String>,
+}
+
+/// Why `is_leased` keeps a document: empty exactly when deletion is allowed.
+pub(crate) fn uses(conn: &Connection, id: &str) -> CommandResult<Vec<DocumentUse>> {
+    if !is_leased(conn, id)? {
+        return Ok(Vec::new());
+    }
+    let modules = conn
+        .prepare(
+            "select m.id, m.name, exists(select 1 from shared_image_refs r
+             where r.module_id=m.id and r.file_id=?1)
+             from contents c join modules m on m.id=c.module_id order by m.name, m.id",
+        )
+        .map_err(db_err)?
+        .query_map([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+        })
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    let mut uses = Vec::new();
+    for (module_id, module_name, refers) in modules {
+        let mut questions = Vec::new();
+        let reason = if retain_module(conn, &module_id).is_err() {
+            UseReason::Unreadable
+        } else if !refers {
+            continue;
+        } else {
+            match crate::worksheets::load(conn, &module_id)
+                .and_then(|doc| crate::worksheets::read(&doc))
+            {
+                Ok(None) => continue,
+                Err(_) => UseReason::Unreadable,
+                Ok(Some(bank)) => {
+                    let cropped = |revision: &crate::worksheets::Revision| {
+                        revision
+                            .crops
+                            .values()
+                            .any(|c| c.source_pdf_file_id == id || c.asset_id == id)
+                    };
+                    let mut live: Vec<_> =
+                        bank.questions.iter().filter(|(_, q)| !q.deleted).collect();
+                    live.sort_by_key(|(qid, q)| (q.order, *qid));
+                    for (index, (_, question)) in live.iter().enumerate() {
+                        if bank.revisions.get(&question.revision_id).is_some_and(cropped) {
+                            questions.push(match question.title.trim() {
+                                "" => (index + 1).to_string(),
+                                title => title.to_owned(),
+                            });
+                        }
+                    }
+                    if !questions.is_empty() {
+                        UseReason::Questions
+                    } else if bank.revisions.values().any(cropped) {
+                        UseReason::History
+                    } else {
+                        UseReason::Link
+                    }
+                }
+            }
+        };
+        uses.push(DocumentUse {
+            module_name,
+            reason,
+            questions,
+        });
+    }
+    Ok(uses)
+}
+
 // PDFs can be source provenance for worksheets or unknown future roots.
 pub(crate) fn is_leased(conn: &Connection, id: &str) -> CommandResult<bool> {
     // A recording pasted into a note only points at it; deleting it in Files
