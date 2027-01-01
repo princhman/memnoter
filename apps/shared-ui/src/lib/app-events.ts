@@ -1,6 +1,6 @@
 import { openDesktopWindow } from "./desktop-windows";
 import { capabilities, listen } from "./backend.ts";
-import { action, SHORTCUTS, bindsInJS, matchesShortcut } from "./shortcuts.ts";
+import { action, SHORTCUTS, bindsInJS, matchesShortcut, shortcutsHeld } from "./shortcuts.ts";
 
 // AppKit owns unmodified accelerators in the native macOS app.
 export function usesNativeMenuShortcuts() {
@@ -37,8 +37,8 @@ const APP_ACTIONS: Record<string, () => void> = {
 export function listenToMenu() {
   // Native macOS owns these accelerators; other hosts need JS fallbacks.
   window.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.repeat || event.isComposing) return;
-    for (const id of ["module.new", "settings.open", ...(capabilities.windowControls ? ["window.new"] : [])]) {
+    if (event.defaultPrevented || event.repeat || event.isComposing || shortcutsHeld()) return;
+    for (const id of ["module.new", "settings.open", "navigation.back", "navigation.forward", ...(capabilities.windowControls ? ["window.new"] : [])]) {
       const entry = action(id);
       if (bindsInJS(entry, usesNativeMenuShortcuts()) && matchesShortcut(event, entry.keys)) {
         event.preventDefault();
@@ -49,7 +49,7 @@ export function listenToMenu() {
   });
   listen<string>("menu", ({ payload }) => {
     const entry = SHORTCUTS.find((entry) => entry.menuId === payload);
-    if (entry) APP_ACTIONS[entry.id]?.();
+    if (entry && !shortcutsHeld()) APP_ACTIONS[entry.id]?.();
   }).catch(
     // Outside Tauri, e.g. the plain Vite dev server, there is no menu.
     error => console.error("Failed to listen to app menu:", error),

@@ -165,16 +165,41 @@ pub fn retain_module(
 
 // Also bootstraps older notes that have never been opened by this version.
 // Caller holds the same DB lock used by saves/deletion for the entire operation.
-pub fn retain_all(conn: &Connection, excluded_module: Option<&str>) -> CommandResult<()> {
+pub fn retain_all(conn: &Connection) -> CommandResult<()> {
     let modules = conn
-        .prepare("select module_id from contents where ?1 is null or module_id <> ?1")
+        .prepare("select module_id from contents")
         .map_err(db_err)?
-        .query_map([excluded_module], |r| r.get::<_, String>(0))
+        .query_map([], |r| r.get::<_, String>(0))
         .map_err(db_err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
     for module in modules {
         retain_module(conn, &module)?;
+    }
+    Ok(())
+}
+
+/// Deleting a note must not depend on every other note being readable. A note
+/// whose history is damaged or incomplete might use any of the deleted note's
+/// files, so it keeps them all.
+pub(crate) fn retain_for_deletion(conn: &Connection, deleted: &str) -> CommandResult<()> {
+    let survivors = conn
+        .prepare("select module_id from contents where module_id <> ?1")
+        .map_err(db_err)?
+        .query_map([deleted], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_err)?;
+    for survivor in survivors {
+        if let Err(error) = retain_module(conn, &survivor) {
+            eprintln!("Keeping the files of deleted note {deleted}: {error}");
+            conn.execute(
+                "insert or ignore into shared_image_refs (module_id, file_id)
+                 select ?1, id from files where module_id = ?2",
+                params![survivor, deleted],
+            )
+            .map_err(db_err)?;
+        }
     }
     Ok(())
 }
@@ -193,7 +218,12 @@ pub(crate) fn is_leased(conn: &Connection, id: &str) -> CommandResult<bool> {
     if recording {
         return Ok(false);
     }
-    retain_all(conn, None)?;
+    // An unreadable note might use the file. Keep it rather than fail, or one
+    // incomplete note stops every document deletion and sync.
+    if let Err(error) = retain_all(conn) {
+        eprintln!("Keeping file {id}: {error}");
+        return Ok(true);
+    }
     let modules = conn
         .prepare("select module_id from shared_image_refs where file_id=?1")
         .map_err(db_err)?

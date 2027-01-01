@@ -240,7 +240,7 @@ fn captured(dir: &Path) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     let m4a = dir.join("audio.m4a");
     super::codec::encode(&captured(dir)?, &m4a)?;
     fs::read(m4a).map_err(text)
@@ -266,7 +266,7 @@ pub(super) fn wav_header(size: u32) -> Vec<u8> {
 }
 
 #[cfg(target_os = "macos")]
-fn encode(dir: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn encode(dir: &Path) -> Result<Vec<u8>, String> {
     let pcm = captured(dir)?;
     let wav = dir.join("audio.wav");
     let header = wav_header(pcm.len() as u32);

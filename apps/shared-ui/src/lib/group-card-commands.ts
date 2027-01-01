@@ -2,13 +2,13 @@ import type { Command, CommandProps } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import { yUndoPluginKey } from '@tiptap/y-tiptap';
 import { Selection, TextSelection } from '@tiptap/pm/state';
-import { cardGroupsOf, groupOpener, parseBlock } from './cards';
+import { type CardGroup, cardGroupsOf, groupOpener, parseBlock } from './cards';
 
 export type GroupKind = 'list' | 'block';
 
 // A menu action is one undo step, even when two actions happen within Yjs's
 // typing capture window. Keep subsequent typing out of that action as well.
-function separateGroupHistory(state: CommandProps['state'], tr: CommandProps['tr']) {
+export function separateCardHistory(state: CommandProps['state'], tr: CommandProps['tr']) {
   closeHistory(tr);
   const manager = yUndoPluginKey.getState(state)?.undoManager;
   manager?.stopCapturing();
@@ -19,7 +19,7 @@ export const insertGroupCard = (kind: GroupKind): Command => ({ state, tr, dispa
   const { $head } = tr.selection;
   if ($head.depth !== 1 || !['paragraph', 'heading'].includes($head.parent.type.name) || parseBlock($head.parent).cards.length || groupOpener($head.parent) || cardGroupsOf(tr.doc).some(g => $head.pos >= g.from && $head.pos < g.to)) return false;
   if (dispatch) {
-    separateGroupHistory(state, tr);
+    separateCardHistory(state, tr);
     const pos = $head.before(), node = $head.parent;
     const end = pos + node.nodeSize;
     const marker = ` ::${kind}`;
@@ -73,7 +73,7 @@ export const makeGroupCard = (kind: GroupKind): Command => ({ state, tr, dispatc
   if (kind === 'list' && Array.from({length: blocks[1].childCount}, (_, i) => blocks[1].child(i)).some(n => !n.textContent.trim())) invalid = true;
   if (invalid || !blocks.slice(1).some(n => n.textContent.trim())) return false;
   if (dispatch) {
-    separateGroupHistory(state, tr);
+    separateCardHistory(state, tr);
     tr.insert(lastPos, tr.doc.type.schema.nodes.paragraph.create(null, tr.doc.type.schema.text('::end')));
     const marker = ` ::${kind}`;
     tr.insertText(marker, firstPos + $from.parent.nodeSize - 1);
@@ -83,14 +83,30 @@ export const makeGroupCard = (kind: GroupKind): Command => ({ state, tr, dispatc
   return true;
 };
 
+// The parser skips inline images, so a delimiter can span non-text nodes.
+export function deleteMarkerText(tr: CommandProps['tr'], from: number, to: number) {
+  for (let i = to - 1; i >= from; i--) {
+    if (tr.doc.resolve(i).nodeAfter?.isText) tr.delete(i, i + 1);
+  }
+}
+
+export function stripGroupMarkers(tr: CommandProps['tr'], group: CardGroup) {
+  if (group.closer === null) return;
+  const closer = tr.doc.nodeAt(group.closer)!;
+  if (closer.content.size === "::end".length) tr.delete(group.closer, group.to);
+  else deleteMarkerText(tr, group.closer + 1, group.to - 1);
+  let start = group.marker.from;
+  while (start > group.from + 1 && !tr.doc.resolve(start).nodeBefore?.isText) start--;
+  deleteMarkerText(tr, Math.max(group.from + 1, start - 1), group.marker.to);
+  tr.setNodeAttribute(group.from, 'cardGroup', null);
+}
+
 export const removeGroupCard = (kind: GroupKind): Command => ({ state, tr, dispatch }) => {
   const group = cardGroupsOf(tr.doc).find(g => g.valid && g.kind === kind && tr.selection.from >= g.from && tr.selection.to <= g.to);
   if (!group || group.closer === null) return false;
   if (dispatch) {
-    separateGroupHistory(state, tr);
-    tr.delete(group.closer, group.to);
-    tr.delete(group.marker.from - 1, group.marker.to);
-    tr.setNodeAttribute(group.from, 'cardGroup', null);
+    separateCardHistory(state, tr);
+    stripGroupMarkers(tr, group);
   }
   return true;
 };

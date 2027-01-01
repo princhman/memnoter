@@ -1,3 +1,4 @@
+import { usePassage } from "@/lib/agent/citation";
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { isNativeHost } from "@/lib/backend";
 import { DocumentZoom } from "../document-zoom";
@@ -141,6 +142,18 @@ export default function LatexEditor({ project, documentId, initialName = "Untitl
   }, []);
   const narrow = width < 850, visible = narrow && layout === "both" ? "source" : availability.kind === "unavailable" && layout === "both" ? "source" : layout;
   const text = project.isText(path);
+  usePassage(documentId, passage => {
+    if (!passage.path || !project.isText(passage.path)) return false;
+    if (visible === "pdf") setLayout(narrow ? "source" : "both");
+    if (path !== passage.path) { setPath(passage.path); return false; }
+    const editor = view.current;
+    if (!editor || visible === "pdf") return false;
+    const anchor = editor.state.doc.toString().indexOf(passage.text);
+    if (anchor < 0) return false;
+    editor.dispatch({ selection: { anchor, head: anchor + passage.text.length }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+    editor.focus();
+    return true;
+  });
   const sourceNotice = project.textIssue(path) ?? (visible === "source" && availability.kind === "unavailable" ? availability.message : null);
   const jump = (line: number, y: "start" | "center" = "center") => { const editor = view.current; if (!editor) return; const target = editor.state.doc.line(Math.min(Math.max(line, 1), editor.state.doc.lines)); editor.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y }) }); editor.focus(); };
   useEffect(() => { if (!view.current) return; const editor = view.current; editor.dispatch(setDiagnostics(editor.state, diagnostics.filter(d => d.file === path && d.line > 0).map(d => { const line = editor.state.doc.line(Math.min(Math.max(1, d.line), editor.state.doc.lines)); return { from: line.from, to: line.to, severity: d.severity, message: d.message }; }))); }, [path, diagnostics]);

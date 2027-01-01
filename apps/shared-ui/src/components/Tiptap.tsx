@@ -33,8 +33,11 @@ import { redo as yRedo, undo as yUndo } from "@tiptap/y-tiptap";
 import { useNativeHistory } from "@/lib/native-history";
 import { HeadingActionOverlay } from "@/components/heading-action-overlay";
 import { TextBubbleMenu } from "@/components/text-bubble-menu";
+import { ClozeContextDialog, requestClozeContext } from "@/components/cloze-context-dialog";
 import { LinkMenu } from "@/components/link-menu";
 import { useActiveEditor } from "@/lib/active-editor-context";
+import { startClip } from "@/lib/audio-clip";
+import { canRecordLectures } from "@/lib/lecture";
 import { usePersistedView } from "@/lib/view-persistence";
 import { useSearchIndexing } from "@/lib/search-index";
 import { FilesContext } from "@/components/saved-image";
@@ -82,8 +85,10 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   const insertOptions = useMemo<InsertCommandOptions>(() => ({
     insertImages,
     insertAudio: (editor, files, position) => { void insertImages(editor, files, position, undefined, true); },
+    recordAudio: canRecordLectures() ? () => { void startClip(moduleId); } : undefined,
     insertDrawing: (current: Editor) => { void launchDrawing(current); },
     notesShortcuts: true,
+    sectionNumbering: true,
     reviewSection: host.isNative ? undefined : (section, heading) => requestSectionReview(moduleId, section, heading),
   }), [insertImages, launchDrawing, host.isNative, moduleId]);
 
@@ -127,18 +132,23 @@ const Tiptap = ({ moduleId, beside = false, sidebarSectionsEnabled = () => modul
   useCardSchedules(editor, moduleId, isSuccess, editFromCardDot);
   useCardReveal(editor, moduleId, isSuccess);
 
+  const latestInsert = useRef(insertImages);
+  useLayoutEffect(() => { latestInsert.current = insertImages; });
+  const insertAudio = useCallback((current: Editor, files: File[], position: number) =>
+    latestInsert.current(current, files, position, undefined, true), []);
+
   // pass editor into the context
   useEffect(() => {
     if (!editor) return;
 
-    setActiveEditor({ moduleId, editor, isReady: isSuccess, loadError, insertQuote, insertTextQuote });
+    setActiveEditor({ moduleId, editor, isReady: isSuccess, loadError, insertQuote, insertTextQuote, insertAudio });
 
     return () => {
       setActiveEditor((current) =>
         current?.editor === editor ? null : current,
       );
     };
-  }, [editor, moduleId, isSuccess, loadError, setActiveEditor, insertQuote, insertTextQuote]);
+  }, [editor, moduleId, isSuccess, loadError, setActiveEditor, insertQuote, insertTextQuote, insertAudio]);
 
   // Extension callbacks survive navigation. Capture only the comparison so
   // opening another note cannot link its editor back to the previous one.
@@ -223,6 +233,8 @@ export function useNoteEditor({
         markdown,
         sidebarSectionsEnabled,
         withCardTransfers,
+        // The picker is only mounted in the desktop editor.
+        onEditContext: host.isNative ? undefined : requestClozeContext,
         scrollContainer: () => element.current ? host.scrollContainer(element.current) : null,
         ui: {
           ...(mentionModuleId ? { mention: MentionView } : {}),
@@ -352,6 +364,7 @@ export function DesktopNoteEditor({ editor, tocStore, outlineKey, numbered, mark
     {wrapContent ? wrapContent(content) : content}
     <TextBubbleMenu editor={editor} notesShortcuts flashcards={!markdown} />
     <LinkMenu editor={editor} relativeLinks={markdown} />
+    {!markdown && <ClozeContextDialog editor={editor} />}
     {!hideOutline && <TableOfContents moduleId={outlineKey} editor={editor} store={tocStore} numbered={numbered} sectionFocus={!markdown} />}
   </>;
 }

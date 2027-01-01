@@ -92,7 +92,7 @@ test('desktop Help opens shortcuts and sends links to the external opener, and H
     await help(page).click();
     await menu.waitFor();
     assert.deepEqual((await menu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
-      ['Keyboard shortcuts ?', 'Take the tour', 'Help and support', "What's new", 'Report a bug', 'Send feedback', 'Get Memnoter for iPhone and iPad']);
+      ['Keyboard shortcuts ?', 'Take the tour', 'Help and support', "What's new", 'Contact us', 'Conversations', 'Feature requests', 'Get Memnoter for iPhone and iPad']);
     const [buttonBox, menuBox] = await Promise.all([help(page).boundingBox(), menu.boundingBox()]);
     assert.ok(menuBox.y + menuBox.height < buttonBox.y, 'Help opens above its button');
     await screenshot('help-menu-light');
@@ -117,7 +117,6 @@ test('desktop Help opens shortcuts and sends links to the external opener, and H
 
     for (const [name, url] of [
       ["What's new", 'https://memnoter.com/changelog#v0.2.0'],
-      ['Send feedback', 'mailto:hello@memnoter.com'],
       ['Get Memnoter for iPhone and iPad', 'https://memnoter.com/#download'],
     ]) {
       await help(page).click();

@@ -5,7 +5,7 @@ type ZoomAnchor = { page: number; x: number; y: number; clientX: number; clientY
 export const clampZoom = (value: number, minimum: number) => Math.max(minimum, Math.min(3, Math.round(value * 1e6) / 1e6));
 export const pinchRenderers = new WeakMap<HTMLCanvasElement, (scale: number) => void>();
 
-export function usePdfZoom({ container, content, zoom, minimumZoom = 0.25, fixedGap = 0, enabled, drawing = false, onZoom, measure }: {
+export function usePdfZoom({ container, content, zoom, minimumZoom = 0.25, fixedGap = 0, enabled, drawing = false, maxWheelStep = Infinity, onZoom, measure }: {
   container: RefObject<HTMLDivElement | null>;
   content: RefObject<HTMLDivElement | null>;
   zoom: number;
@@ -13,6 +13,8 @@ export function usePdfZoom({ container, content, zoom, minimumZoom = 0.25, fixed
   fixedGap?: number;
   enabled: boolean;
   drawing?: boolean;
+  /** Most one wheel event may change the zoom by. */
+  maxWheelStep?: number;
   onZoom: (zoom: number) => void;
   measure: () => void;
 }) {
@@ -160,7 +162,8 @@ export function usePdfZoom({ container, content, zoom, minimumZoom = 0.25, fixed
       event.preventDefault();
       if (touch || touchBlocked || native || performance.now() < ignoreWheelUntil) return;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportHeight() : 1);
-      show((anchor ? preview : zoomValue.current) * Math.exp(-delta * 0.01), event);
+      const from = anchor ? preview : zoomValue.current;
+      show(Math.max(from - maxWheelStep, Math.min(from + maxWheelStep, from * Math.exp(-delta * 0.01))), event);
     }
     function gesture(event: Event) {
       event.preventDefault();
@@ -264,6 +267,6 @@ export function usePdfZoom({ container, content, zoom, minimumZoom = 0.25, fixed
       element.removeEventListener("wheel", wheel);
       for (const type of ["gesturestart", "gesturechange", "gestureend"]) element.removeEventListener(type, gesture);
     };
-  }, [enabled, fixedGap]);
+  }, [enabled, fixedGap, maxWheelStep]);
   return { zoomValue, zoomFloor, zoomAnchor, anchorAt, changeZoom, pinching, pinchActive, finishPinch };
 }

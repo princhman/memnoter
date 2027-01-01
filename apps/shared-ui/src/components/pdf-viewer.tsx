@@ -1,18 +1,19 @@
 import type { DocumentViewerProps } from "@/lib/file-viewer";
 import { clampZoom, pinchRenderers, usePdfZoom } from "./use-pdf-zoom";
+import { highlight, usePassage } from "@/lib/agent/citation";
 import { DocumentZoom } from "./document-zoom";
 import { PdfPageFailure, usePdfPageRequests } from "./pdf-page-requests";
 import { PDF_CANVAS_MARGIN, PdfCanvasLayer, writingMargin, pdfTextBoxWidth, type PdfCanvasTool, type CanvasActions } from "./pdf-canvas-layer";
 import { Popover } from "@base-ui/react/popover";
 import { COLORS, InkChoices, InkDot } from "./ink-choices";
-import { type InkPoint, type PdfCanvasMark, type PdfCanvasMarkInput } from "@/lib/pdf-canvas-marks";
+import { type PdfCanvasMark, type PdfCanvasMarkInput, type PdfTextBoxPatch } from "@/lib/pdf-canvas-marks";
 import { toast } from "sonner";
 import { registerQuestionCrop, useBankGate, type CropDraft } from "@/lib/question-bank";
 import { QuestionCropDialog } from "./question-crop-dialog";
 import { QuestionDetectDialog } from "./question-detect-dialog";
 import { IconTooltip } from "@/components/ui/icon-tooltip";
 import { usePdfFind, PdfFindHighlights } from "./pdf-find";
-import { IS_IOS, IS_IPAD, IS_MAC } from "@/lib/platform";
+import { IS_IOS, IS_IPAD } from "@/lib/platform";
 import { pdfSelectionControls } from "@/lib/pdf-selection-controls";
 import { usePdfAnnotations } from "@/lib/pdf-annotation-store";
 import { parsePdfAnnotationColor, type PdfAnnotationColor, type PdfAnnotation, type PdfAnnotationAnchor } from "@/lib/pdf-annotations";
@@ -213,7 +214,7 @@ function ReaderTools({ children, fullscreen, leading, trailing }: { children: Re
 }
 
 function PdfToolGroup({ children, divided = false }: { children: ReactNode; divided?: boolean }) {
-  return <div className={!IS_MAC ? "contents" : `flex shrink-0 items-center gap-0.5 @max-[23rem]:[&>button]:size-6 ${
+  return <div className={IS_IOS ? "contents" : `flex shrink-0 items-center gap-0.5 @max-[23rem]:[&>button]:size-6 ${
     divided ? "before:mr-0.5 before:h-4 before:w-px before:bg-border/60" : ""
   }`}>{children}</div>;
 }
@@ -239,6 +240,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const quoteRegions = usePdfQuoteRegions(doc.moduleId, doc.id, paneModuleId);
   const navigateToQuote = usePdfQuoteNavigation(doc.moduleId);
   const root = useRef<HTMLDivElement>(null);
+  usePassage(doc.id, ({ page, text }) => highlight(root.current?.querySelector(`[data-pdf-page="${page}"] .textLayer`), text));
   const pageInput = useRef<HTMLInputElement>(null);
   const [selecting, setSelecting] = useState(false);
   const annotations = usePdfAnnotations(doc.id);
@@ -247,7 +249,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   const [inkColor, setInkColor] = useState(COLORS[0].value);
   const [inkWidth, setInkWidth] = useState(2.5);
   type CanvasEdit = { id: string; input: PdfCanvasMarkInput; kind: "create" | "remove" }
-    | { id: string; kind: "move"; before: InkPoint; after: InkPoint };
+    | { id: string; kind: "geometry"; before: PdfTextBoxPatch; after: PdfTextBoxPatch };
   const undo = useRef<CanvasEdit[]>([]);
   const redo = useRef<typeof undo.current>([]);
   const [, updateHistory] = useState(0);
@@ -256,12 +258,12 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     remove(mark) { const current = annotations.removeMark(mark.id); undo.current.push({ id: mark.id, input: current ?? mark, kind: "remove" }); redo.current = []; updateHistory(n => n + 1); },
     update(id, patch) {
       annotations.updateTextBox(id, patch);
-      for (const entry of undo.current) if (entry.id === id && entry.kind !== "move" && entry.input.kind === "text") entry.input = { ...entry.input, ...patch };
+      for (const entry of undo.current) if (entry.id === id && entry.kind !== "geometry" && entry.input.kind === "text") entry.input = { ...entry.input, ...patch };
     },
-    move(id, before, after) {
-      if (before.x === after.x && before.y === after.y) return;
+    reshape(id, before, after) {
+      if (before.x === after.x && before.y === after.y && before.width === after.width) return;
       annotations.updateTextBox(id, after);
-      undo.current.push({ kind: "move", id, before, after });
+      undo.current.push({ kind: "geometry", id, before, after });
       redo.current = [];
       updateHistory(n => n + 1);
     },
@@ -271,7 +273,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
     const to = back ? redo : undo;
     const entry = from.current.pop();
     if (!entry) return;
-    if (entry.kind === "move") {
+    if (entry.kind === "geometry") {
       annotations.updateTextBox(entry.id, back ? entry.before : entry.after);
     } else if ((entry.kind === "create") === back) {
       const current = annotations.removeMark(entry.id);
@@ -433,7 +435,7 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
       if (mark.kind === "text") {
         const x = (mark.x - 0.5) * width;
         left = Math.max(left, -x);
-        right = Math.max(right, x + pdfTextBoxWidth(zoom, canvasTool === "text"));
+        right = Math.max(right, x + pdfTextBoxWidth(zoom, canvasTool === "text", mark.width === undefined ? undefined : mark.width * width));
       } else {
         for (const point of mark.points) {
           left = Math.max(left, (0.5 - point.x + mark.width / 2) * width);
@@ -592,6 +594,8 @@ export function PdfViewer({ doc, fullscreen = false, filesPreview = false, noteP
   }, [doc.id, current, zoom, pdf]);
   const { zoomValue, zoomFloor, zoomAnchor, anchorAt, changeZoom, pinching, pinchActive, finishPinch } = usePdfZoom({
     container, content, zoom, minimumZoom, fixedGap: PAGE_GAP, enabled: doc.available && !error,
+    // A mouse notch is one large delta: cap each event at 10 percentage points.
+    maxWheelStep: .1,
     drawing: IS_IPAD && (canvasTool === "pen" || canvasTool === "eraser"),
     measure, onZoom(value) {
       followPane.current = fitting.current = false;

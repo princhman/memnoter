@@ -1,6 +1,6 @@
 import { Kbd } from "@/components/ui/kbd";
 import { menuItemClass } from "@/components/ui/surface";
-import { action, formatKeys, matchesShortcut } from "@/lib/shortcuts";
+import { action, formatKeys, matchesShortcut, shortcutsHeld } from "@/lib/shortcuts";
 import { useModules } from "@/lib/modules";
 import {
   Fragment,
@@ -24,7 +24,7 @@ import { MiddleTruncate } from "./middle-truncate";
 import { repeatsNoteLabel } from "./file-breadcrumb-parts";
 import { ToolButton } from "./ui/tool-button";
 import { useOpenModuleId } from "@/lib/open-module";
-import { headingNumbers } from "@/lib/heading-numbering";
+import { numberHeadings } from "@/lib/heading-numbering";
 import { headingTitleHtml } from "@/components/table-of-contents";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { cn } from "@/lib/utils";
@@ -268,7 +268,7 @@ const outlineQuery = (moduleId: string) => ({
     try {
       outlineSchema ??= getSchema(noteExtensions({ document: doc }));
       const node = outlineSchema.nodeFromJSON(orderedNoteJSON(doc));
-      return { headings: outline(node), numbers: headingNumbers(node), titles: mathTitles(node) };
+      return { headings: outline(node), titles: mathTitles(node) };
     } finally { doc.destroy(); }
   },
 });
@@ -312,7 +312,7 @@ export function CommandPalette({ cardScope }: { cardScope?: string }) {
   // Captured on window, so the editor's own key handling never sees it.
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!matchesShortcut(event, action("palette.open").keys)) return;
+      if (!matchesShortcut(event, action("palette.open").keys) || shortcutsHeld()) return;
       if (event.target instanceof Element && event.target.closest(".presentation-editor")) return;
       event.preventDefault();
       event.stopPropagation();
@@ -356,7 +356,7 @@ export function CommandPalette({ cardScope }: { cardScope?: string }) {
   const headings = live && liveDoc ? outline(liveDoc) : storedOutline.data?.headings ?? [];
   // Section numbers replace the row icon when the module numbers its headings.
   const numbered = !!scope && (modules.data ?? []).some(module => module.id === scope.moduleId && module.heading_numbering);
-  const headingNumberMap = numbered ? (live && liveDoc ? headingNumbers(liveDoc) : storedOutline.data?.numbers) : undefined;
+  const headingNumberMap = numberHeadings(headings, numbered);
   const liveTitles = useMemo(() => live && liveDoc ? mathTitles(liveDoc) : null, [live, liveDoc]);
   const titleHtml = liveTitles ?? storedOutline.data?.titles;
   const parent = headings.find(heading => heading.pos === scope?.parent);

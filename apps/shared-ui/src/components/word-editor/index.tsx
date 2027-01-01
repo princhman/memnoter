@@ -1,4 +1,5 @@
 import type { DocumentViewerProps } from "@/lib/file-viewer";
+import { usePassage } from "@/lib/agent/citation";
 import { readDocumentZoom, saveDocumentZoom } from "@/lib/document-zoom";
 import { previewMetafiles, preparePrintImages } from "./metafiles";
 import { wordKeys, matchesWordShortcut } from "./shortcuts";
@@ -184,6 +185,11 @@ function WordEditorSession({ doc, fullscreen, nativeTools, leading, trailing }: 
     if (viewport.current?.isConnected && editor.current) setOwned(session.attach(serializer, hasPendingChanges, loadedBytes.current, isComposing));
   }, [session, serializer, hasPendingChanges, isComposing]);
   const { openFind, openReplace, isFindInput, onResult: onFindResultChange, bar: findBar, navigation: findNavigation } = useWordFind(editor, blocked || !owned || state.downloading || mode === "viewing");
+  usePassage(doc.id, ({ text }) => {
+    if (!ready || !editor.current) return false;
+    const result = editor.current.find(text, { matchCase: true });
+    return !!result?.matches.length;
+  });
   const attach = useCallback((instance: DocxEditorRef | null) => {
     if (instance) { loadedBytes.current = buffer; editor.current = { ...instance, openFind, openReplace }; claim(); }
   }, [claim, openFind, openReplace, buffer]);

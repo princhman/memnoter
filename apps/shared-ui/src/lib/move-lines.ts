@@ -22,9 +22,22 @@ function moveBlocks(
   let start = range.startIndex;
   let end = range.endIndex;
 
+  // The first line of a bullet with a nested list stands for the whole subtree.
+  if (start === 0 && end === 1 && depth > 0 && $from.node(depth - 1).type.name === "bulletList") {
+    const { content } = $from.node(depth);
+    if (content.content.some(child => ["bulletList", "orderedList"].includes(child.type.name))) {
+      start = $from.index(depth - 1);
+      end = start + 1;
+      depth -= 1;
+    }
+  }
+
   for (;;) {
     const parent = $from.node(depth);
     const coversParent = start === 0 && end === parent.childCount;
+    // All of a nested list's items have no sibling to pass, and must not drag their parent.
+    if (parent.type.name === "bulletList" && coversParent &&
+      $from.node(depth - 1).type.name === "listItem") return true;
     const sibling = direction === "up" ? start - 1 : end;
 
     if (!coversParent && sibling >= 0 && sibling < parent.childCount) {

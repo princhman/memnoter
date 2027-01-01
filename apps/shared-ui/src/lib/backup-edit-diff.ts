@@ -21,15 +21,23 @@ const protectedChange = "This change touches a card, attachment or block that Ma
 const safeBlocks = new Set(["paragraph", "heading", "bulletList", "orderedList", "listItem", "blockquote", "codeBlock", "horizontalRule", "text", "hardBreak"]);
 const safeMarks = new Set(["bold", "italic", "strike", "code", "link"]);
 
-function canReplace(node: JSONContent): boolean {
+// Blocks a cloze shows as context, which Markdown would cut loose from it.
+function contextIds(node: JSONContent): string[] {
+  return [...Object.values((node.attrs?.clozeContext ?? {}) as Record<string, string[]>).flat(), ...(node.content ?? []).flatMap(contextIds)];
+}
+
+function canReplace(node: JSONContent, linked: ReadonlySet<string>): boolean {
   return safeBlocks.has(node.type ?? "") &&
+    !node.attrs?.clozeContext &&
+    !linked.has(node.attrs?.cardId) &&
     !node.attrs?.clozeNote &&
     !node.attrs?.cardGroup &&
     !node.attrs?.clozeIds?.length &&
     !node.attrs?.clozeGroups?.length &&
     !node.attrs?.pdfSource &&
+    !node.attrs?.bulletStyle &&
     (node.marks ?? []).every(mark => safeMarks.has(mark.type) && !/^(?:\.\.\/)?attachments\//.test(String(mark.attrs?.href ?? ""))) &&
-    (node.content ?? []).every(canReplace);
+    (node.content ?? []).every(child => canReplace(child, linked));
 }
 
 function isCardBoundary(node: JSONContent) {
@@ -54,6 +62,7 @@ export function diffBackupNote({
   }
 
   const original = current.content ?? [];
+  const linked = new Set(contextIds(current));
   const before = original.flatMap((content, index) =>
     parse(render(content)).map(block => ({ ...block, index })));
   const normalized = edited.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
@@ -128,7 +137,7 @@ export function diffBackupNote({
         before: before.slice(start, end).map(block => block.markdown).join("\n\n"),
         after: afterBlocks.map(block => block.markdown).join("\n\n"),
         reason: partialBlock || hiddenBlock
-          || [...old, ...blocks].some(node => !canReplace(node) || isCardBoundary(node))
+          || [...old, ...blocks].some(node => !canReplace(node, linked) || isCardBoundary(node))
           || (start === end && !before[start] && original.slice(previousIndex + 1).some(node => render(node) !== ""))
           || (old.some(node => node.type === "heading") &&
             !(old.length === 1 && blocks.length === 1 && blocks[0].type === "heading" &&

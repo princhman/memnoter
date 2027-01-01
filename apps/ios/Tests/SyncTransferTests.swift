@@ -49,14 +49,13 @@ final class SyncFileTransferTests: XCTestCase {
                 case "sync_pending_deletes": return [String]()
                 case "sync_pending_uploads": return upload && pending ? ["image"] : [String]()
                 case "sync_missing_files": return !upload && pending ? [["fileId": "image", "moduleId": "note"]] : [[String: String]]()
-                case "read_file": return ["bytes": [UInt8](arrayLiteral: 42)]
                 case "sync_file_gone":
                     XCTAssertEqual(args["fileId"] as? String, "image")
                     XCTAssertEqual(args["generation"] as? String, "epoch")
                     pending = false; gone += 1; return NSNull()
                 default: XCTFail("Unexpected command: \(name)"); return NSNull()
                 }
-            }, object: { _, _, _ in
+            }, readFile: { _ in Data([42]) }, storeFile: { _, _, _, _, _ in XCTFail("Unexpected store"); return "" }, object: { _, _, _ in
                 attempts += 1
                 throw SyncHTTPFailure(status: 410, message: "Gone")
             }, deleteObject: { _, _ in XCTFail("Unexpected deletion") }, isCurrent: { _ in true }, onFile: { _, _ in XCTFail("Gone image stored") }, onError: { XCTFail("Unexpected error: \($0)") })
@@ -78,11 +77,10 @@ final class SyncFileTransferTests: XCTestCase {
             case "sync_pending_deletes": return [String]()
             case "sync_pending_uploads": return ["image"]
             case "sync_missing_files": return [[String: String]]()
-            case "read_file": return ["bytes": [UInt8](arrayLiteral: 42)]
             case "sync_upload_done": completionEpoch = args["generation"] as? String; return NSNull()
             default: XCTFail("Unexpected command: \(name)"); return NSNull()
             }
-        }, object: { _, _, _ in
+        }, readFile: { _ in Data([42]) }, storeFile: { _, _, _, _, _ in XCTFail("Unexpected store"); return "" }, object: { _, _, _ in
             epoch = "after-restore"
             return Data()
         }, deleteObject: { _, _ in XCTFail("Unexpected deletion") }, isCurrent: { _ in true }, onFile: { _, _ in }, onError: { XCTFail("Unexpected error: \($0)") })
@@ -101,10 +99,9 @@ final class SyncFileTransferTests: XCTestCase {
             case "sync_pending_deletes": return [String]()
             case "sync_pending_uploads": return pending
             case "sync_missing_files": return pending.map { ["fileId": $0, "moduleId": "note"] }
-            case "read_file": return ["bytes": [UInt8](arrayLiteral: 42)]
             default: XCTFail("Unexpected command: \(name)"); return NSNull()
             }
-        }, object: { id, _, _ in
+        }, readFile: { _ in Data([42]) }, storeFile: { _, _, _, _, _ in XCTFail("Unexpected store"); return "" }, object: { id, _, _ in
             attempted.insert(id)
             throw SyncHTTPFailure(status: 404, message: "Missing image")
         }, deleteObject: { _, _ in XCTFail("Unexpected deletion") }, isCurrent: { _ in true }, onFile: { _, _ in XCTFail("Failed download was stored") }, onError: { XCTFail("Unexpected error: \($0)") })
@@ -141,6 +138,8 @@ final class SyncFileTransferTests: XCTestCase {
             }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
             return try JSONSerialization.jsonObject(with: Data(try await core.raw(name, json: json).utf8))
+        }, readFile: { try await core.readSyncFile($0) }, storeFile: {
+            try await core.storeSyncFile($0, moduleId: $1, fileType: $2, bytes: $3, generation: $4)
         }, object: { id, account, _ in
             requests.append(id)
             if id == missing { throw SyncHTTPFailure(status: 404, message: "Not uploaded yet") }

@@ -278,3 +278,24 @@ test('PRI-500: right-click Parent section splits prose at its caret and is unava
   await filter().fill('parent');
   assert.equal(await page.getByRole('option', { name: /^Parent section(?:\s|$)/ }).count(), 0);
 });
+
+test("removal keeps inline images inside delimiters and cleans grouped answers", async () => {
+  await fresh();
+  const result = await page.evaluate(async () => {
+    const { convertCardToText } = await import("/src/lib/convert-card.ts");
+    const text = text => ({ type: "text", text });
+    const image = { type: "inlineImage", attrs: { imageId: "pic", fileId: "file" } };
+    const paragraph = (...content) => ({ type: "paragraph", content });
+    return [
+      [paragraph(text("Q :"), image, text(": A"))],
+      [paragraph(text("{"), image, text("{answer}}"))],
+      [paragraph(text("Q "), image, text("::bl"), image, text("ock"), image), paragraph(text("A")), paragraph(text("::end"), image)],
+      [paragraph(text("Q ::block")), paragraph(text("{{answer}}")), paragraph(text("::end"))],
+    ].map(content => {
+      editor.commands.setContent({ type: "doc", content });
+      const { doc } = convertCardToText(editor.state, 1);
+      return doc.textBetween(0, doc.content.size, "|", "[image]");
+    });
+  });
+  assert.deepEqual(result, ["Q [image] A", "[image]answer", "Q[image][image][image]|A|[image]", "Q|answer"]);
+});

@@ -10,7 +10,7 @@ import { createStore } from "@tanstack/react-store";
 import * as Y from "yjs";
 import { exclusiveWrite, assertWritable } from "@/lib/write-lifecycle";
 import { saveQueue } from "@/lib/saves";
-import { deleteSyncAccount, getObject, getVaultCapabilities, isTokenValid, putObject, requestOwnershipFence, wipeCloudData, SyncApiError, type SyncAccount } from "./account";
+import { deleteSyncAccount, getFeedbackAssertion, getObject, getVaultCapabilities, isTokenValid, putObject, requestFeedbackVerification, requestOwnershipFence, wipeCloudData, SyncApiError, type SyncAccount } from "./account";
 import { queryClient } from "@/lib/query-client";
 import { documentOwnershipMovesKey } from "@/lib/use-documents";
 import { importKey } from "./crypto";
@@ -69,6 +69,21 @@ let unlisten: (() => void) | null = null;
 let transitions: Promise<unknown> = Promise.resolve();
 let started: Promise<void> | null = null;
 let draining: Promise<unknown> = Promise.resolve();
+
+export async function feedbackAccountAssertion(signal: AbortSignal) {
+  const account = activeAccount;
+  if (!account || syncStatusStore.state.signOutFailed) return {};
+  const assertion = await getFeedbackAssertion(account, signal);
+  if (activeAccount !== account || syncStatusStore.state.signOutFailed) throw new Error("The sync account changed.");
+  return assertion;
+}
+
+export async function verifyFeedbackAccount(code: string | undefined, signal: AbortSignal) {
+  const account = activeAccount;
+  if (!account || syncStatusStore.state.signOutFailed) throw new Error("Open Conversations again when Sync is connected.");
+  await requestFeedbackVerification(account, code, signal);
+  if (activeAccount !== account || syncStatusStore.state.signOutFailed) throw new Error("The sync account changed.");
+}
 
 function serially<T>(task: () => Promise<T>): Promise<T> {
   const next = transitions.then(task, task);

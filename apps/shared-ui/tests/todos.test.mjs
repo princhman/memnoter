@@ -66,6 +66,25 @@ test("groups by date or completion, respects scope, and caps done", () => {
   assert.equal(groups[4].todos[99].id, "done 4");
 });
 
+test("a deadline that has come groups an open todo under today", () => {
+  const today = "2026-12-21";
+  const todos = [
+    row("missed", { deadlineOn: "2026-12-20", createdAt: 1 }),
+    row("due, planned later", { deadlineOn: today, dueOn: "2026-12-24", createdAt: 2 }),
+    row("overdue", { deadlineOn: "2026-12-20", dueOn: "2026-12-20" }),
+    row("later, planned", { deadlineOn: "2026-12-23", dueOn: "2026-12-22" }),
+    row("later", { deadlineOn: "2026-12-23" }),
+    row("done", { deadlineOn: "2026-12-20", completedAt: 1 }),
+  ];
+  const ids = options => Object.fromEntries(groupTodos(todos, { today, ...options }).map(group => [group.id, group.todos.map(todo => todo.id)]));
+  assert.deepEqual(ids({ deadlines: true }), {
+    overdue: ["overdue"], today: ["missed", "due, planned later"], upcoming: ["later, planned"], none: ["later"], done: ["done"],
+  });
+  assert.deepEqual(ids({}), {
+    overdue: ["overdue"], upcoming: ["later, planned", "due, planned later"], none: ["missed", "later"], done: ["done"],
+  });
+});
+
 test("failed optimistic edits roll back without losing later changes, and delete has durable undo and redo", async context => {
   const writes = [];
   const failure = Promise.withResolvers();

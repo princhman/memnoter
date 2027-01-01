@@ -2,35 +2,38 @@ import type { Node } from "@tiptap/pm/model";
 import { headingNumbers } from "./heading-numbering";
 import { outline } from "./outline";
 
-const cache = new WeakMap<Node, { continuous: Map<number, string>; byChapter: Map<number, string> }>();
+// Indexed by whether the whole note is numbered.
+const caches = [new WeakMap<Node, Map<number, string>>(), new WeakMap<Node, Map<number, string>>()];
 
-export function figureNumbers(doc: Node, numbered: boolean) {
+export function figureNumbers(doc: Node, wholeNote: boolean) {
+  const cache = caches[Number(wholeNote)];
   let figures = cache.get(doc);
-  if (!figures) {
-    const chapters = new Map(outline(doc).filter(heading => heading.ancestors.length === 0).map(heading => [heading.pos, heading]));
-    const numbers = chapters.size ? headingNumbers(doc) : new Map<number, string>();
-    const continuous = new Map<number, string>();
-    const byChapter = new Map<number, string>();
-    let chapter: string | undefined;
-    let withinChapter = 0;
-    let total = 0;
+  if (figures) return figures;
+  const numbers = headingNumbers(doc, wholeNote);
+  // A figure's chapter is the nearest heading numbered without a dot. Outside
+  // numbered headings, figures keep the note's running count.
+  const chapters = new Map(outline(doc).map(heading => [heading.pos, numbers.has(heading.pos)
+    ? [...heading.ancestors, heading].reverse().find(item => numbers.get(item.pos)?.includes(".") === false)?.pos
+    : undefined]));
+  const result = figures = new Map<number, string>();
+  let chapter: number | undefined;
+  let withinChapter = 0;
+  let total = 0;
 
-    doc.descendants((node, pos) => {
-      if (chapters.has(pos)) {
-        chapter = numbers.get(pos);
-        withinChapter = 0;
-      }
-      if (node.type.name !== "image" && node.type.name !== "inlineImage") return;
-      continuous.set(pos, String(total + 1));
-      byChapter.set(pos, chapter ? `${chapter}.${withinChapter + 1}` : String(total + 1));
-      if (typeof node.attrs.caption === "string" && node.attrs.caption.trim()) {
-        total++;
-        withinChapter++;
-      }
-    });
+  doc.descendants((node, pos) => {
+    if (chapters.has(pos)) {
+      const next = chapters.get(pos);
+      if (next !== chapter) withinChapter = 0;
+      chapter = next;
+    }
+    if (node.type.name !== "image" && node.type.name !== "inlineImage") return;
+    result.set(pos, chapter === undefined ? String(total + 1) : `${numbers.get(chapter)}.${withinChapter + 1}`);
+    if (typeof node.attrs.caption === "string" && node.attrs.caption.trim()) {
+      total++;
+      withinChapter++;
+    }
+  });
 
-    figures = { continuous, byChapter };
-    cache.set(doc, figures);
-  }
-  return numbered ? figures.byChapter : figures.continuous;
+  cache.set(doc, figures);
+  return figures;
 }

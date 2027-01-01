@@ -1,6 +1,6 @@
-import { PDF_CHUNK_BYTES, PDF_CHUNK_COMMAND } from "../editor-host/protocol";
+import { PDF_CHUNK_BYTES, PDF_CHUNK_COMMAND, PDF_READER_MAX_BYTES } from "../editor-host/protocol";
 import { call } from "./backend";
-import { fromBase64, SYNC_CONTRACT } from "./sync/protocol";
+import { fromBase64 } from "./sync/protocol";
 
 // WK's custom asset scheme supports image elements but cannot reliably serve
 // PDF.js XHR. Bound each local bridge reply without expanding bytes into JSON
@@ -13,7 +13,7 @@ export async function readNativePdf(documentId: string, signal: AbortSignal): Pr
     const result = await call<unknown>(PDF_CHUNK_COMMAND, { documentId, offset, length: PDF_CHUNK_BYTES });
     signal.throwIfAborted();
     if (typeof result !== "object" || result === null || !("total" in result) ||
-      typeof result.total !== "number" || !Number.isSafeInteger(result.total) || result.total <= 0 || result.total > SYNC_CONTRACT.MAX_FILE_BYTES ||
+      typeof result.total !== "number" || !Number.isSafeInteger(result.total) || result.total <= 0 || result.total > PDF_READER_MAX_BYTES ||
       !("offset" in result) || result.offset !== offset || !("data" in result) || typeof result.data !== "string" ||
       result.data.length > 4 * Math.ceil(PDF_CHUNK_BYTES / 3) || (bytes && bytes.length !== result.total)) {
       throw new Error("The native PDF response is invalid. Reopen the PDF to try again.");

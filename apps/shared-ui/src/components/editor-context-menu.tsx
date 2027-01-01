@@ -4,11 +4,14 @@ import { Plugin, Selection, type EditorState, type PluginKey } from "@tiptap/pm/
 import type { EditorView } from "@tiptap/pm/view";
 import { exitSuggestion } from "@tiptap/suggestion";
 import { useRef, useState } from "react";
-import { BookPlus, Layers } from "lucide-react";
+import { BookPlus, Layers, ListOrdered, Text } from "lucide-react";
 import { toast } from "sonner";
 import { call, capabilities } from "../lib/backend.ts";
+import { convertCardToText } from "@/lib/convert-card";
+import { separateCardHistory } from "@/lib/group-card-commands";
 import { extractCards } from "@/lib/cards";
 import { outline } from "@/lib/outline";
+import { sectionNumberingSwitch } from "@/lib/heading-numbering";
 import { menuRowClass } from "./ui/surface";
 import { EditorContextSurface, pasteClipboard } from "./editor-context-surface";
 import { InsertMenu, filterItems, clozeSelectionActions, groupCardActions, type InsertMenuHandle, type InsertCommandOptions } from "./insert-menu";
@@ -22,7 +25,9 @@ type ContextMenuProps = {
   x: number;
   y: number;
   close: () => void;
+  convert?: () => void;
   reviewSection?: () => void;
+  numberSection?: { title: string; run: () => void };
 };
 
 const WORD_CHARACTER = /[\p{L}\p{M}'’]/u;
@@ -101,14 +106,22 @@ function SpellingSection({ editor, misspelling, dismiss }: { editor: Editor; mis
   );
 }
 
-function EditorContextMenu({ editor, options, misspelling, x, y, close, reviewSection }: ContextMenuProps) {
+function EditorContextMenu({ editor, options, misspelling, x, y, close, convert, reviewSection, numberSection }: ContextMenuProps) {
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<InsertMenuHandle>(null);
   const items = [...(options.flashcards === false ? [] : [...clozeSelectionActions, ...groupCardActions]).filter(item => item.when?.(editor) && item.title.toLowerCase().includes(query.toLowerCase())), ...filterItems(query, editor, options)];
+  if (numberSection && numberSection.title.toLowerCase().includes(query.trim().toLowerCase())) items.unshift({
+    group: "Section actions", icon: ListOrdered, title: numberSection.title, hint: "", keywords: [],
+    retainSelection: true, run: numberSection.run,
+  });
   if (reviewSection && "review section".includes(query.trim().toLowerCase())) items.unshift({
     group: "Card actions", icon: Layers, title: "Review section", hint: "", keywords: [],
     retainSelection: true, run: reviewSection,
+  });
+  if (convert && "remove flashcard".includes(query.trim().toLowerCase())) items.unshift({
+    group: "Card actions", icon: Text, title: "Remove flashcard", hint: "", keywords: [],
+    retainSelection: true, run: convert,
   });
   const dismiss = () => {
     close();
@@ -121,7 +134,7 @@ function EditorContextMenu({ editor, options, misspelling, x, y, close, reviewSe
     else editor.view.dom.ownerDocument.execCommand(command);
   };
   return (
-    <EditorContextSurface x={x} y={y} query={query} setQuery={setQuery} input={input} hasSelection={!editor.state.selection.empty} clipboard={clipboard} before={misspelling && <SpellingSection editor={editor} misspelling={misspelling} dismiss={dismiss} />}
+    <EditorContextSurface linkedList x={x} y={y} query={query} setQuery={setQuery} input={input} hasSelection={!editor.state.selection.empty} clipboard={clipboard} before={misspelling && <SpellingSection editor={editor} misspelling={misspelling} dismiss={dismiss} />}
       onKeyDown={event => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -216,8 +229,21 @@ export function editorContextMenu(editor: Editor, options: InsertCommandOptions,
     const reviewSection = review && path && extractCards(doc).some(card => path.every((title, i) => card.section[i] === title))
       ? () => review(path, heading?.id ?? undefined) : undefined;
 
+    const headingPos = options.sectionNumbering && hit.depth === 1 && hit.parent.type.name === "heading" ? hit.before(1) : null;
+    const numbering = headingPos === null ? null : sectionNumberingSwitch(view.state, headingPos);
+    const numberSection = numbering ? { title: numbering.title, run: () => {
+      numbering.run(view);
+      view.focus();
+    } } : undefined;
+
+    const conversion = options.flashcards !== false && convertCardToText(view.state, pos);
+    const convert = conversion ? () => {
+      separateCardHistory(view.state, conversion);
+      view.dispatch(conversion);
+      view.focus();
+    } : undefined;
     renderer = new ReactRenderer(EditorContextMenu, {
-      editor, props: { editor, options, misspelling, x: event.clientX, y: event.clientY, close, reviewSection },
+      editor, props: { editor, options, misspelling, x: event.clientX, y: event.clientY, close, convert, reviewSection, numberSection },
     });
     const element = renderer.element;
     const document = view.dom.ownerDocument;

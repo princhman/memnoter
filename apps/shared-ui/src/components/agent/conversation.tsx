@@ -11,6 +11,7 @@ import { setup } from "@/lib/agent/setup";
 import { signIn } from "@/lib/agent/sign-in";
 import { MentionLink } from "@/components/mentions";
 import { openTarget } from "./host";
+import { ChangeDiff } from "./change-diff";
 import { ReplyMarkdown } from "./markdown";
 import { SignInControls } from "./sign-in";
 import { SetupControls, useProbe } from "./setup";
@@ -67,6 +68,7 @@ function Change({ step }: { step: StepEntry }) {
         {line}<ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground group-hover/change:text-foreground" />
       </button>
       : line}
+    {step.diff && <ChangeDiff {...step.diff} />}
   </Trace>;
 }
 
@@ -130,7 +132,8 @@ function Failed({ entry, again }: { entry: Extract<Entry, { type: "error" }>; ag
 
 /** `retryFrom` is the id of the chat's last message while nothing is running. */
 function Reply({ entries, live, waiting, retryFrom }: { entries: Entry[]; live: boolean; waiting: string; retryFrom?: number }) {
-  const reads = entries.filter((entry): entry is StepEntry => entry.type === "step" && entry.kind === "read" && entry.state !== "failed");
+  const reads = entries.filter((entry): entry is StepEntry => entry.type === "step" && entry.kind === "read" && !entry.citation && entry.state !== "failed");
+  const changes = entries.filter((entry): entry is StepEntry => entry.type === "step" && entry.kind !== "read" && entry.state === "done");
   const last = entries[entries.length - 1];
   // Something in the list already moves while it works.
   const busy = last && (last.type === "assistant" || (last.type === "step" && last.state === "running") || (last.type === "approval" && last.state === "pending"));
@@ -140,7 +143,26 @@ function Reply({ entries, live, waiting, retryFrom }: { entries: Entry[]; live: 
         switch (entry.type) {
           case "assistant": return <ReplyMarkdown key={entry.id} text={entry.text} />;
           case "step":
-            if (entry.kind === "read" && entry.state !== "failed") return entry === reads[0] ? <Looked key={entry.id} steps={reads} live={live} /> : null;
+            if (entry.citation && entry.target) return <button key={entry.id} type="button"
+              className="flex w-full flex-col gap-1 rounded-lg bg-muted px-3 py-2 text-left text-sm hover:bg-accent"
+              onClick={() => void openTarget(entry.target!)}>
+              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground"><FileSearch className="size-3.5" />{entry.label}<ArrowUpRight className="size-3.5" /></span>
+              <span className="wrap-anywhere">“{entry.citation}”</span>
+            </button>;
+            if (entry.kind === "read" && !entry.citation && entry.state !== "failed") return entry === reads[0] ? <Looked key={entry.id} steps={reads} live={live} /> : null;
+            if (changes.length >= 3 && entry.state === "done") {
+              if (entry !== changes[0]) return null;
+              return <Trace key={entry.id}>
+                <TraceCollapsible>
+                  <TraceCollapsibleTrigger>
+                    <TraceLine><TraceIcon><Pencil /></TraceIcon><TraceTitle>{changes.length} changes</TraceTitle></TraceLine>
+                  </TraceCollapsibleTrigger>
+                  <TraceCollapsibleContent className="flex flex-col gap-3">
+                    {changes.map(step => <Change key={step.id} step={step} />)}
+                  </TraceCollapsibleContent>
+                </TraceCollapsible>
+              </Trace>;
+            }
             return <Change key={entry.id} step={entry} />;
           case "approval": return <Confirmation key={entry.id} entry={entry} />;
           case "error": return <Failed key={entry.id} entry={entry} again={entry.id === retryFrom} />;

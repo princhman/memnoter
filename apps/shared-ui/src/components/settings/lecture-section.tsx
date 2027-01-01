@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { isOnboardingSandbox } from "@/lib/backend";
 import { IS_LINUX } from "@/lib/platform";
 import { cn } from "@/lib/utils";
+import { isComposingKey } from "@/lib/shortcuts";
 import { lectureCommand, useLectureStatus, type LectureModel } from "@/lib/lecture";
 import { Input } from "@/components/ui/input";
 import { DEFAULT_LECTURE_NAME, LECTURE_FIELDS, lectureFolder, lectureName, lectureNames, setLectureNames } from "@/lib/lecture-names";
@@ -84,6 +85,7 @@ function TemplateField({ setting, value, placeholder, example, onSave }: {
           }}
           onChange={event => setDraft(event.target.value)} onBlur={save}
           onKeyDown={event => {
+            if (isComposingKey(event.nativeEvent)) return;
             if (event.key === "Enter") save();
             if (event.key === "Escape" && draft !== undefined) { event.stopPropagation(); setDraft(undefined); }
           }} />

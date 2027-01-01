@@ -279,3 +279,13 @@ test("Markdown file export keeps source separators for adjacent blocks and uses 
   const edited = { ...doc, content: doc.content.filter(node => node.content?.[0]?.text !== "First") };
   assert.equal(jsonToMarkdown(edited, () => "", options), "---\ntag: draft\n---\n \t\n\n# Title\n\nSecond\n\nThird");
 });
+
+test("a backup edit does not silently drop a list's bullet style", async () => {
+  const { diffBackupNote } = await import("../src/lib/backup-edit-diff.ts");
+  const list = bulletStyle => ({ type: "doc", content: [{ type: "bulletList", attrs: { bulletStyle }, content: [
+    { type: "listItem", content: [paragraph(text("One"))] }] }] });
+  const blocked = style => diffBackupNote({ current: list(style), edited: "- Two\n", imagePath: id => id, pdfAppendix: "" })
+    .map(hunk => Boolean(hunk.reason));
+  assert.deepEqual(blocked(null), [false]);
+  assert.deepEqual(blocked("dash"), [true]);
+});

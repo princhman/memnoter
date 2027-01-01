@@ -179,7 +179,7 @@ export function planNoteEdit(tr: Transaction, fragment: Y.XmlFragment, operation
     }
     // A plain line keeps being what it was: heading stays heading.
     if (first.type !== node.type && first.type.name !== "paragraph") {
-      tr.setNodeMarkup(pos, first.type, { ...node.attrs, ...first.attrs, cardId: node.attrs.cardId, clozeIds: node.attrs.clozeIds });
+      tr.setNodeMarkup(pos, first.type, { ...node.attrs, ...first.attrs, cardId: node.attrs.cardId, clozeIds: node.attrs.clozeIds, clozeContext: node.attrs.clozeContext });
     } else if (first.type.name === "heading" && first.attrs.level !== node.attrs.level) {
       tr.setNodeMarkup(pos, undefined, { ...node.attrs, level: first.attrs.level });
     }

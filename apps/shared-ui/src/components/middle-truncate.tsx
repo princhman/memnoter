@@ -1,8 +1,34 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 // Rows share a scratch canvas. Measuring a name never draws or retains its text.
 let context: CanvasRenderingContext2D | null = null;
 let segmenter: Intl.Segmenter | undefined;
+
+// Names mounted together are measured together, before paint but after every
+// layout effect. Measuring each in its own effect laid out the open note again.
+const fits = new Map<Element, () => void>();
+const mounted = new Set<Element>();
+let observer: ResizeObserver | undefined;
+
+function fitMounted() {
+  const elements = [...mounted];
+  mounted.clear();
+  flushSync(() => { for (const element of elements) fits.get(element)?.(); });
+}
+
+function observe(element: Element, fit: () => void) {
+  if (!observer) {
+    observer = new ResizeObserver(entries => { for (const { target } of entries) fits.get(target)?.(); });
+    // A font swap changes a name's width but not its box.
+    document.fonts.addEventListener("loadingdone", () => { for (const refit of fits.values()) refit(); });
+  }
+  fits.set(element, fit);
+  if (!mounted.size) queueMicrotask(fitMounted);
+  mounted.add(element);
+  observer.observe(element);
+  return () => { fits.delete(element); mounted.delete(element); observer?.unobserve(element); };
+}
 
 /** Preserve both ends of a name as its available width changes. */
 export const MiddleTruncate = memo(function MiddleTruncate({ text, title = text }: { text: string; title?: string }) {
@@ -13,9 +39,7 @@ export const MiddleTruncate = memo(function MiddleTruncate({ text, title = text 
     if (!element) return;
     let previousWidth = -1;
     let previousFull = -1;
-    let active = true;
     const fit = () => {
-      if (!active) return;
       // scrollWidth is the full name's laid-out width (from the ::after copy),
       // rounded like clientWidth, so a name that fits is never cut.
       const width = element.clientWidth;
@@ -45,11 +69,7 @@ export const MiddleTruncate = memo(function MiddleTruncate({ text, title = text 
       }
       setVisible(candidate(low));
     };
-    fit();
-    const observer = new ResizeObserver(fit);
-    observer.observe(element);
-    void document.fonts.ready.then(() => { previousWidth = -1; fit(); });
-    return () => { active = false; observer.disconnect(); };
+    return observe(element, fit);
   }, [text]);
   // The invisible ::after copy keeps the box as wide as the space allows, so it
   // grows back when the window widens instead of hugging the shortened text.

@@ -2,6 +2,8 @@ import contract from "../../../../sync/test/fixtures/protocol.json" with { type:
 import ownership from "./ownership-protocol.json" with { type: "json" };
 
 export const SYNC_CONTRACT = { ...contract, ...ownership, paths: { ...contract.paths, ...ownership.paths } };
+export const FEEDBACK_ASSERTION_PATH = "/v1/feedback/assertion";
+export const FEEDBACK_VERIFICATION_PATH = "/v1/feedback/verification";
 // Wire protocol between the app and the sync server, shared by both sides.
 //
 // The server stores an append-only log of opaque, end-to-end encrypted blobs,
@@ -14,9 +16,8 @@ export const SYNC_CONTRACT = { ...contract, ...ownership, paths: { ...contract.p
 
 export const PROTOCOL_VERSION = contract.version;
 // The server goes live on merge, before the matching app release reaches
-// users, so it keeps accepting every version from this one up. When
-// PROTOCOL_VERSION goes up, leave this alone; raise it only after a release
-// with the new version has shipped.
+// users. Keep the supported floor stable across app releases. Retiring a
+// protocol requires a separate decision and updated compatibility tests.
 export const OLDEST_PROTOCOL_VERSION = contract.oldestVersion;
 export const CAPABILITY_PDF_OWNERSHIP_MOVES = ownership.capabilities.pdfOwnershipMoves;
 export const OWNERSHIP_MOVES_PROTOCOL = ownership.ownershipMovesVersion;

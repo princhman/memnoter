@@ -1,6 +1,6 @@
 "use client";
 
-import { action, bindsInJS, matchesShortcut } from "@/lib/shortcuts";
+import { action, bindsInJS, matchesShortcut, shortcutsHeld } from "@/lib/shortcuts";
 
 import * as React from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
@@ -85,7 +85,7 @@ function SidebarProvider({
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!bindsInJS(action("sidebar.toggle"), usesNativeMenuShortcuts())) return;
+      if (!bindsInJS(action("sidebar.toggle"), usesNativeMenuShortcuts()) || shortcutsHeld()) return;
       if (
         matchesShortcut(event, action("sidebar.toggle").keys)
       ) {

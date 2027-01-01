@@ -1,3 +1,4 @@
+import { shownNumber } from "@/lib/heading-numbering";
 import { useBankGate } from "@/lib/question-bank";
 import { SectionTooltip, useModuleSectionNavigation, useModuleSectionScope } from "./module-section-menu";
 import { MiddleTruncate } from "./middle-truncate";
@@ -30,7 +31,7 @@ import { reorderSidebarSection } from "@/lib/section-reorder";
 import { SidebarSectionRow } from "./sidebar-section-row";
 import { addFilesLabel, pickPdfs } from "./add-pdf";
 import { openDesktopWindow } from "@/lib/desktop-windows";
-import { isSecondaryWindow, isTauri } from "@/lib/backend";
+import { isOnboardingSandbox, isSecondaryWindow, isTauri } from "@/lib/backend";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -53,6 +54,9 @@ import UpdateStatus from "./update-status";
 import { SyncNowButton } from "./sync-now-button";
 import { BetaBadge } from "./beta-notice";
 import { SidebarHelp, ShortcutsDialog, useReleaseNotice } from "./sidebar-help";
+import { FeedbackDialog } from "./feedback-dialog";
+import { MessagesDialog } from "./feedback-messages";
+import { feedbackMessages, watchForAnswers } from "@/lib/feedback-messages";
 import { useAppVersion } from "@/lib/app-version";
 import { buttonVariants } from "@/components/ui/button";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -238,7 +242,7 @@ function ModuleEntry({ module, isActive }: { module: Module; isActive: boolean }
           folded={foldable ? folded(section.key) : undefined} onToggleFold={() => toggleFold(section.key)}
           moduleId={module.id} headingId={section.key}
           title={section.title} level={section.level}
-          number={module.heading_numbering ? section.number : undefined}
+          number={shownNumber(section, module.heading_numbering)}
           selected={isActive && focusedKey === section.key} canReorder={canReorder && section.level === 1}
           onClick={() => openSidebarSection(module.id, section.target, router)}
         />)}
@@ -260,7 +264,7 @@ const AppSidebar = () => {
   const { isPending, error, data } = useModules();
   const matchRoute = useMatchRoute();
   const { total } = useDueCounts();
-  const todoCount = useTodoCount();
+  const todoCount = useTodoCount(useSelector(appStore, state => state.todoDeadlines));
   const { activeEditor } = useActiveEditor();
   const moduleNavigation = useSelector(appStore, state => state.moduleNavigation);
   const sidebarSectionsDefault = useSelector(appStore, state => state.sidebarSections);
@@ -285,6 +289,11 @@ const AppSidebar = () => {
   const version = useAppVersion();
   const { hasUpdate, acknowledge } = useReleaseNotice(version);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [messagesOpen, setMessagesOpen] = useState(false);
+  const hasAnswer = useSelector(feedbackMessages, state => state.unread);
+  const feedbackAccount = useSelector(feedbackMessages, state => state.account);
+  useEffect(() => isTauri() && !isOnboardingSandbox() ? watchForAnswers() : undefined, []);
   const helpTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
@@ -331,7 +340,9 @@ const AppSidebar = () => {
 
       <SidebarFooter className="flex-row items-center">
         {isTauri() && <SidebarHelp triggerRef={helpTrigger} version={version} hasUpdate={hasUpdate}
-          onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)} />}
+          hasAnswer={hasAnswer}
+          onMenuOpen={acknowledge} onShowShortcuts={() => setShortcutsOpen(true)}
+          onContact={() => setContactOpen(true)} onMessages={() => setMessagesOpen(true)} />}
         <div className="ml-auto">
           <UpdateStatus>
             <BetaBadge />
@@ -345,6 +356,8 @@ const AppSidebar = () => {
       </SidebarFooter>
     </Sidebar>
     {isTauri() && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} helpTrigger={helpTrigger} />}
+    {isTauri() && <FeedbackDialog open={contactOpen} onClose={() => setContactOpen(false)} version={version} helpTrigger={helpTrigger} />}
+    {isTauri() && <MessagesDialog key={feedbackAccount} open={messagesOpen} onClose={() => setMessagesOpen(false)} helpTrigger={helpTrigger} />}
     </>
   );
 };

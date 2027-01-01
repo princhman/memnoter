@@ -1293,6 +1293,44 @@ test('WK host opens shared editors, publishes state and outline, and persists ed
   }
 });
 
+test('the native card dot offers no context picker', async () => {
+  let browser;
+  try {
+    browser = await webkit.launch();
+    const page = await browser.newPage({ hasTouch: true, viewport: { width: 390, height: 844 } });
+    await page.addInitScript(() => {
+      window.installTestBridge({ native(message) {
+        if (message.kind !== 'call') return;
+        const { id, command, args } = message;
+        let result = [];
+        if (command === 'modules') result = [{ id: 'cloze', name: 'Cloze' }];
+        if (command === 'get_content') result = { state: [], updates: [], files: [] };
+        if (command === 'add_update') result = { id: 1, bytes: args.bytes };
+        queueMicrotask(() => window.__memnoterBridge.resolve(id, result));
+      } });
+    });
+    await page.goto(`http://localhost:${server.httpServer.address().port}/editor.html`);
+    await page.waitForFunction(() => window.memnoterEditor);
+    const offered = await page.evaluate(async () => {
+      await window.memnoterEditor.open('cloze');
+      const { flushCardSyncs } = await import('/src/lib/card-sync.ts');
+      const { editFromCardDot } = await import('/src/lib/card-dot-actions.ts');
+      const editor = document.querySelector('.tiptap').editor;
+      editor.commands.setContent('<p data-card-id="cloze-card">Capital is {{Paris}}.</p>');
+      await flushCardSyncs();
+      editor.commands.setCardSchedules([{ id: 'cloze-card:c1', state: 0, dueAt: 0, createdAt: 0, lastReviewAt: null }], Date.now(), editFromCardDot);
+      editor.commands.setTextSelection(16);
+      return editor.can().editClozeContext();
+    });
+    await page.locator('.card-info').tap();
+    await page.locator('.card-info-popup').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Edit context' }).count(), 0);
+    assert.equal(offered, false);
+  } finally {
+    await browser?.close();
+  }
+});
+
 test('the native card flag palette fits above the bottom inset without moving the note', async () => {
   let browser;
   try {
@@ -1591,6 +1629,8 @@ test('iPad divider resizes a PDF beside a note and remembers the split through r
       await page.setViewportSize({ width: 1180, height: 820 });
       await pane.waitFor();
       assert.equal((await pane.boundingBox()).width, expanded);
+      // The sheet keeps its full-screen width until it refits, and zooming would start from that.
+      await page.waitForFunction(width => Math.abs(document.querySelector('.native-pdf-beside .pdf-page').getBoundingClientRect().width - width) < 1, expanded);
       await page.evaluate(() => window.memnoterEditor.pdfCommand('zoomIn'));
       await page.waitForFunction(width => document.querySelector('.pdf-page').clientWidth > width, expanded);
       const manual = (await page.locator('.pdf-page').first().boundingBox()).width;

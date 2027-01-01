@@ -24,6 +24,8 @@ export type LectureStatus = {
   /** The speaker model, which comes with any speech model. */
   voices?: LectureModel;
   active: { id: string; moduleId: string; seconds: number; silent: boolean; unwritten?: boolean } | null;
+  /** A clip being recorded for a note. */
+  clip?: { name: string; seconds: number; silent: boolean; unwritten: boolean } | null;
   /** Recordings whose audio is still being filed or transcribed. */
   pending: string[];
   /** Captured recordings that could not be put in Files. */
@@ -43,7 +45,7 @@ export function useLectureStatus() {
     // The window is often behind others during a lecture.
     refetchIntervalInBackground: true,
     refetchInterval: ({ state: { data } }) =>
-      data && (data.active || data.pending.length || data.models.some(model => model.downloading)) ? 1000 : false,
+      data && (data.active || data.clip || data.pending.length || data.models.some(model => model.downloading)) ? 1000 : false,
   }).data;
 }
 

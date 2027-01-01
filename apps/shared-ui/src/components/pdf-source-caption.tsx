@@ -5,7 +5,7 @@ import { parsePdfSource, type PdfSource } from "@/lib/pdf-quote";
 import { listDocuments } from "@/lib/documents";
 import { openPdfPane, requestPdfPage } from "@/lib/pdf-pane";
 import { openPdfDestination, pdfDestinationActions, pdfDestinations, runPdfDestinationShortcut, type PdfDestination } from "@/lib/pdf-destinations";
-import { IS_MAC } from "@/lib/platform";
+import { IS_IOS } from "@/lib/platform";
 import { formatKeys } from "@/lib/shortcuts";
 import { documentsKey } from "@/lib/use-documents";
 import { documentName } from "@/lib/pdf-state";
@@ -23,11 +23,11 @@ export function PdfSourceCaption({ value }: { value: unknown }) {
   // Native editor hosts do not mount the desktop router.
   const router: ReturnType<typeof useRouter> | undefined = useRouter({ warn: false });
   if (!source) return null;
-  if (IS_MAC && router) return <MacPdfSourceCaption source={source} router={router} />;
+  if (!IS_IOS && router) return <DesktopPdfSourceCaption source={source} router={router} />;
   return <PdfSourceLink source={source} router={router} />;
 }
 
-function MacPdfSourceCaption({ source, router }: { source: PdfSource; router: ReturnType<typeof useRouter> }) {
+function DesktopPdfSourceCaption({ source, router }: { source: PdfSource; router: ReturnType<typeof useRouter> }) {
   // The desktop document catalog already invalidates this query when files change.
   const { data: documents } = useQuery({ queryKey: documentsKey, queryFn: () => listDocuments(), staleTime: Infinity });
   const doc = documents?.find(doc => doc.id === source.documentId);

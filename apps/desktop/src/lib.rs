@@ -14,6 +14,8 @@ mod onboarding_sandbox;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
+mod event_exceptions;
+#[cfg(target_os = "macos")]
 mod navigation_swipe;
 #[cfg(target_os = "macos")]
 mod selection_limit;
@@ -117,6 +119,8 @@ async fn core(
 }
 
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    event_exceptions::install();
     let context = tauri::generate_context!();
     // Elevated Windows runners ignore WebView2 environment overrides. Pass
     // the harness arguments through the native options in the test build only.
@@ -276,6 +280,14 @@ pub fn run() {
             recording::recording_progress,
             #[cfg(desktop)]
             recording::recording_retry,
+            #[cfg(desktop)]
+            recording::clip_start,
+            #[cfg(desktop)]
+            recording::clip_stop,
+            #[cfg(desktop)]
+            recording::clip_done,
+            #[cfg(any(target_os = "linux", windows))]
+            recording::clip_wav,
             windows::open_window,
             windows::show_main_settings,
             windows::request_desktop_file,
@@ -304,6 +316,7 @@ pub fn run() {
             export_cards::cancel_card_export,
             pdf_picker::pick_documents,
             pdf_picker::save_document_as,
+            pdf_picker::save_download,
             pdf_picker::print_document,
             latex::latex_fetch_archive,
             latex::latex_abort_archive,

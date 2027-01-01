@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" class="%portal.class%" data-brand="%portal.brand%" data-theme="%portal.theme%">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="text-scale" content="scale" />
+        <script>
+            // Runs before first paint, so a light or dark system never flashes the other.
+            (() => {
+                const root = document.documentElement;
+                if (root.dataset.theme !== "system") return;
+                const dark = matchMedia("(prefers-color-scheme: dark)");
+                const apply = () => root.classList.toggle("dark", dark.matches);
+                dark.addEventListener("change", apply);
+                apply();
+            })();
+        </script>
+        <title>Memnoter feedback</title><link rel="icon" href="/memnoter.png">
+    </head>
+    <body
+
+        class="bg-background text-foreground"
+    >
+        <div id="root">%portal.shell%</div><script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

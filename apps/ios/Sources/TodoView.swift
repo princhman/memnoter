@@ -12,14 +12,25 @@ struct TodoDraft: Equatable {
                 moduleId = nil
                 chosenDate = nil
                 overridesDate = false
+                deadline = nil
             }
         }
     }
     var moduleId: String?
     var chosenDate: String?
     var overridesDate = false
+    var deadline: String?
 
     var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    mutating func choose(_ date: String?, for kind: TodoDateKind) {
+        switch kind {
+        case .date:
+            chosenDate = date
+            overridesDate = true
+        case .deadline: deadline = date
+        }
+    }
 
     func parsed(_ now: Date) -> TodoDate.Match? { overridesDate ? nil : TodoDate().parse(text, now: now) }
 
@@ -54,7 +65,7 @@ final class TodoComposerState {
     }
 
     @discardableResult
-    func add(_ text: String, store: TodoStore, client: CoreClient) -> Task<Void, Never>? {
+    func add(_ text: String, store: TodoStore, client: CoreClient, deadlines: Bool = true) -> Task<Void, Never>? {
         guard !submitting else { return nil }
         let owner = store.availableComposerModule(scope ?? draft.moduleId)
         if let scope, owner != scope { return nil }
@@ -64,13 +75,14 @@ final class TodoComposerState {
         draft = submitted
         let title = draft.title(store.today)
         let due = draft.dueOn(store.today)
+        let deadline = deadlines ? draft.deadline : nil
         submitting = true
         return Task {
             defer {
                 submitting = false
                 becameAvailable()
             }
-            if await store.add(title, module: owner, date: due, source: nil, client: client) {
+            if await store.add(title, module: owner, date: due, deadline: deadline, source: nil, client: client) {
                 draft = TodoDraft()
             }
         }
@@ -128,6 +140,7 @@ struct TodoView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .body) private var titleLine: CGFloat = 21
+    @AppStorage("todoDeadlines") private var deadlines = false
     @State private var doneExpanded = false
     private var editing: TodoTitleEdit? { store.titleEdit }
     @State private var calendar: TodoCalendarRequest?
@@ -137,8 +150,10 @@ struct TodoView: View {
 
     var body: some View {
         let sections = TodoGroup.sections(store.items, moduleId: moduleId,
-                                          today: TodoDate().key(store.today), settling: store.settling, editing: editing?.placement)
-        let listInset: CGFloat = 16 + max(0, (availableWidth - 720) / 2)
+                                          today: TodoDate().key(store.today), settling: store.settling, editing: editing?.placement,
+                                          deadlines: deadlines)
+        let listInset: CGFloat = 16
+        let columnMargin = max(0, (availableWidth - 720) / 2)
         List {
             TodoListComposer(client: client, store: store, modules: modules,
                              focused: $composerFocused, state: store.composer(in: moduleId))
@@ -184,12 +199,15 @@ struct TodoView: View {
                             .font(.subheadline.weight(.semibold))
                             .textCase(nil)
                             .accessibilityAddTraits(.isHeader)
-                            .listRowInsets(EdgeInsets(top: 0, leading: listInset, bottom: 0, trailing: listInset))
+                            // Plain list headers ignore the content margins.
+                            .listRowInsets(EdgeInsets(top: 0, leading: listInset + columnMargin, bottom: 0, trailing: listInset + columnMargin))
                     }
                 }
             }
         }
         .listStyle(.plain)
+        // Narrow the rows themselves, so a long press lifts only the column, not the whole width.
+        .contentMargins(.horizontal, columnMargin, for: .scrollContent)
         .tint(todoAccent)
         .listSectionSpacing(12)
         .scrollDismissesKeyboard(.interactively)
@@ -216,9 +234,9 @@ struct TodoView: View {
             }
         }
         .sheet(item: $calendar) { target in
-            if case .row(let id, let date) = target {
-                TodoCalendarSheet(value: date, now: store.today) { date in
-                    store.update(id, [.dueOn(date)], client: client)
+            if let id = target.todo {
+                TodoCalendarSheet(kind: target.kind, value: target.value, now: store.today) { date in
+                    store.update(id, [target.kind.field(date)], client: client)
                 }
             }
         }
@@ -245,10 +263,31 @@ struct TodoView: View {
 
     private var firstLineHeight: CGFloat { max(44, titleLine + 16) }
 
+    // In Today for its deadline, a row still says which later day it is planned for.
+    private func hidesDate(_ item: TodoItem, group: TodoGroup) -> Bool {
+        let today = TodoDate().key(store.today)
+        let plannedLater = deadlines && item.deadlineReached(today) && item.dueOn.map { $0 > today } ?? false
+        return group == .today && !plannedLater
+    }
+
+    // What a date takes up, so a deadline can sit right beside it. Its touch area is wider
+    // and runs on into the margin.
+    private func dateWidth(_ date: String?) -> CGFloat {
+        let font = UIFont.preferredFont(forTextStyle: .footnote)
+        guard let date else {
+            return UIImage(systemName: "calendar", withConfiguration: UIImage.SymbolConfiguration(font: font))?.size.width.rounded(.up) ?? 18
+        }
+        let digits = UIFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular)
+        return (TodoDate().label(date, now: store.today) as NSString).size(withAttributes: [.font: digits]).width.rounded(.up)
+    }
+
     private func row(_ item: TodoItem, group: TodoGroup, inset: CGFloat) -> some View {
         let checked = store.isChecked(item)
         let inlineSource = availableWidth >= 600 && !typeSize.isAccessibilitySize
-        let belowTitle = !inlineSource && (item.source != nil || (moduleId == nil && modules.contains { $0.id == item.moduleId }))
+        let deadlineBeside = deadlines && inlineSource && item.deadlineOn != nil
+        let hidesDate = hidesDate(item, group: group)
+        let deadlineBelow = deadlines && !inlineSource && item.deadlineOn != nil
+        let belowTitle = deadlineBelow || !inlineSource && (item.source != nil || (moduleId == nil && modules.contains { $0.id == item.moduleId }))
         return HStack(alignment: .top, spacing: 6) {
             Button {
                 store.toggle(item, client: client)
@@ -275,12 +314,23 @@ struct TodoView: View {
                     title(item, group: group, checked: checked, hasSecondaryLine: belowTitle)
                     if inlineSource { metadata(item, inline: true) }
                 }
-                if !inlineSource { metadata(item, inline: false) }
+                if !inlineSource {
+                    let line = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+                    line {
+                        if deadlineBelow { deadlineMenu(item, checked: checked, inline: false) }
+                        metadata(item, inline: false)
+                    }
+                }
             }
-            TodoDateMenu(value: item.dueOn, now: store.today, overdue: group == .overdue && !checked, hideLabel: group == .today,
-                         height: firstLineHeight,
-                         choose: { store.update(item.id, [.dueOn($0)], client: client) },
-                         calendar: { calendar = .row(item.id, item.dueOn) })
+            if deadlineBeside { deadlineMenu(item, checked: checked, inline: true).padding(.horizontal, 6) }
+            TodoDateMenu(value: item.dueOn, now: store.today, overdue: group == .overdue && !checked,
+                         hideLabel: hidesDate, height: firstLineHeight,
+                         alignment: deadlineBeside ? .leading : .trailing,
+                         deadline: deadlines ? dateActions(item, .deadline) : nil,
+                         actions: dateActions(item, .date))
+                .frame(width: deadlineBeside ? dateWidth(hidesDate ? nil : item.dueOn) : nil, alignment: .leading)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 0, leading: inset - 8, bottom: 0, trailing: inset))
@@ -288,9 +338,10 @@ struct TodoView: View {
         .contextMenu {
             Button("Edit", systemImage: "pencil") { beginEditing(item, group: group) }
             Menu("Date", systemImage: "calendar") {
-                TodoDateActions(value: item.dueOn, now: store.today, choose: {
-                    store.update(item.id, [.dueOn($0)], client: client)
-                }, calendar: { calendar = .row(item.id, item.dueOn) })
+                dateActions(item, .date)
+            }
+            if deadlines {
+                Menu("Deadline", systemImage: "flag") { dateActions(item, .deadline) }
             }
             Menu("Module", systemImage: "book.closed") {
                 TodoModuleChoices(modules: modules, selection: item.moduleId) {
@@ -304,6 +355,36 @@ struct TodoView: View {
         }
         .swipeActions(edge: .trailing) {
             Button("Delete", systemImage: "trash", role: .destructive) { store.delete(item, client: client) }
+        }
+    }
+
+    private func dateActions(_ item: TodoItem, _ kind: TodoDateKind) -> TodoDateActions {
+        let value = kind == .date ? item.dueOn : item.deadlineOn
+        return TodoDateActions(kind: kind, value: value, now: store.today,
+                               choose: { store.update(item.id, [kind.field($0)], client: client) },
+                               calendar: { calendar = TodoCalendarRequest(todo: item.id, kind: kind, value: value) })
+    }
+
+    @ViewBuilder private func deadlineMenu(_ item: TodoItem, checked: Bool, inline: Bool) -> some View {
+        if let deadline = item.deadlineOn {
+            let label = TodoDate().label(deadline, now: store.today)
+            let missed = deadline < TodoDate().key(store.today) && !checked
+            Menu { dateActions(item, .deadline) } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "flag").font(.caption)
+                    Text(label).monospacedDigit().lineLimit(1)
+                }
+                .font(.footnote)
+                .foregroundStyle(missed ? Color.red : .secondary)
+                .frame(minWidth: 44, minHeight: inline ? firstLineHeight : 44, alignment: inline ? .trailing : .topLeading)
+                .contentShape(Rectangle())
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            // As for a source link, the next row may use the space under the label.
+            .padding(.bottom, inline || typeSize.isAccessibilitySize ? 0 : -22)
+            .accessibilityLabel("Deadline")
+            .accessibilityValue(label)
+            .accessibilityIdentifier("todo.deadline.\(item.title)")
         }
     }
 
@@ -484,6 +565,7 @@ private struct TodoListComposer: View {
     let state: TodoComposerState
     @State private var submission = TodoInputSubmission()
     @State private var calendar: TodoCalendarRequest?
+    @AppStorage("todoDeadlines") private var deadlines = false
 
     private var draft: Binding<TodoDraft> {
         Binding(get: { state.draft }, set: {
@@ -496,13 +578,12 @@ private struct TodoListComposer: View {
     var body: some View {
         TodoComposer(draft: draft, modules: state.scope == nil ? modules : nil, now: store.today,
                      focused: $focused, submission: submission, isSaving: { state.submitting },
-                     add: { state.add($0, store: store, client: client) },
-                     showCalendar: { if !state.submitting { calendar = .composer($0) } })
+                     add: { state.add($0, store: store, client: client, deadlines: deadlines) },
+                     showCalendar: { if !state.submitting { calendar = $0 } })
             .sheet(item: $calendar) { target in
-                TodoCalendarSheet(value: target.dueOn, now: store.today) {
+                TodoCalendarSheet(kind: target.kind, value: target.value, now: store.today) {
                     var updated = state.draft
-                    updated.chosenDate = $0
-                    updated.overridesDate = true
+                    updated.choose($0, for: target.kind)
                     state.setDraft(updated)
                 }
             }
@@ -559,6 +640,7 @@ private struct TodoCaptureSheet: View {
     @State private var draft: TodoDraft
     @State private var source: TodoSource?
     @State private var saving = false
+    @AppStorage("todoDeadlines") private var deadlines = false
     @State private var calendar: TodoCalendarRequest?
     @State private var submission = TodoInputSubmission()
 
@@ -593,7 +675,7 @@ private struct TodoCaptureSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     TodoComposer(draft: $draft, modules: nil, now: store.today, focused: $composerFocused,
                                  submission: submission, isSaving: { saving }, add: save, showsAddButton: false,
-                                 showCalendar: { calendar = .composer($0) })
+                                 showCalendar: { calendar = $0 })
                     if let source {
                         HStack(spacing: 8) {
                             TodoSourceLabel(source: source)
@@ -617,9 +699,8 @@ private struct TodoCaptureSheet: View {
             .scrollBounceBehavior(.basedOnSize)
             .fixedSize(horizontal: false, vertical: true)
             .sheet(item: $calendar) { target in
-                TodoCalendarSheet(value: target.dueOn, now: store.today) {
-                    draft.chosenDate = $0
-                    draft.overridesDate = true
+                TodoCalendarSheet(kind: target.kind, value: target.value, now: store.today) {
+                    draft.choose($0, for: target.kind)
                 }
             }
         }
@@ -654,11 +735,12 @@ private struct TodoCaptureSheet: View {
         guard draft.hasText else { return }
         let title = draft.title(store.today)
         let due = draft.dueOn(store.today)
+        let deadline = deadlines ? draft.deadline : nil
         let source = source
         saving = true
         store.error = nil
         Task {
-            if await store.add(title, module: capture.moduleId, date: due, source: source, client: client) {
+            if await store.add(title, module: capture.moduleId, date: due, deadline: deadline, source: source, client: client) {
                 dismiss()
             }
             saving = false
@@ -675,7 +757,8 @@ private struct TodoComposer: View {
     let isSaving: () -> Bool
     let add: (String) -> Void
     var showsAddButton = true
-    let showCalendar: (String?) -> Void
+    let showCalendar: (TodoCalendarRequest) -> Void
+    @AppStorage("todoDeadlines") private var deadlines = false
 
     var body: some View {
         let parsed = draft.parsed(now)
@@ -702,12 +785,23 @@ private struct TodoComposer: View {
             Group {
                 if draft.hasText {
                     TodoDateMenu(value: due, now: now, overdue: false, composer: true,
-                                 choose: { draft.chosenDate = $0; draft.overridesDate = true },
-                                 calendar: { showCalendar(due) })
+                                 deadline: deadlines ? dateActions(.deadline, value: draft.deadline) : nil,
+                                 actions: dateActions(.date, value: due))
                 } else { Color.clear.accessibilityHidden(true) }
             }
             .frame(width: 48, height: 44)
             .allowsHitTesting(!isSaving())
+            if deadlines, let deadline = draft.deadline {
+                Menu { dateActions(.deadline, value: deadline) } label: {
+                    Image(systemName: "flag.fill")
+                        .font(.footnote)
+                        .foregroundStyle(todoAccent)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Deadline")
+                .accessibilityValue(TodoDate().label(deadline, now: now))
+                .allowsHitTesting(!isSaving())
+            }
             if let modules {
                 Group {
                     if draft.hasText {
@@ -731,6 +825,12 @@ private struct TodoComposer: View {
         .padding(.trailing, modules == nil ? 4 : 0)
         .tint(todoAccent)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func dateActions(_ kind: TodoDateKind, value: String?) -> TodoDateActions {
+        TodoDateActions(kind: kind, value: value, now: now,
+                        choose: { draft.choose($0, for: kind) },
+                        calendar: { showCalendar(TodoCalendarRequest(todo: nil, kind: kind, value: value)) })
     }
 }
 
@@ -915,12 +1015,18 @@ private struct TodoDateMenu: View {
     var hideLabel = false
     var composer = false
     var height: CGFloat = 44
-    let choose: (String?) -> Void
-    let calendar: () -> Void
+    var alignment = Alignment.trailing
+    /// Offered under the date's own choices, so a deadline can be set without a long press.
+    var deadline: TodoDateActions?
+    let actions: TodoDateActions
 
     var body: some View {
         Menu {
-            TodoDateActions(value: value, now: now, choose: choose, calendar: calendar)
+            actions
+            if let deadline {
+                Divider()
+                Menu("Deadline", systemImage: "flag") { deadline }
+            }
         } label: {
             Group {
                 if let value, !hideLabel {
@@ -931,7 +1037,7 @@ private struct TodoDateMenu: View {
                 } else { Image(systemName: "calendar").font(.footnote) }
             }
             .multilineTextAlignment(.trailing)
-            .frame(minWidth: 44, minHeight: height, alignment: composer ? .center : .trailing)
+            .frame(minWidth: 44, minHeight: height, alignment: composer ? .center : alignment)
             .contentShape(Rectangle())
             .foregroundStyle(overdue ? Color.red : (composer && value != nil ? todoFeedback : .secondary))
         }
@@ -940,7 +1046,16 @@ private struct TodoDateMenu: View {
     }
 }
 
+enum TodoDateKind {
+    case date, deadline
+
+    var title: String { self == .date ? "Due date" : "Deadline" }
+
+    func field(_ value: String?) -> TodoField { self == .date ? .dueOn(value) : .deadlineOn(value) }
+}
+
 private struct TodoDateActions: View {
+    let kind: TodoDateKind
     let value: String?
     let now: Date
     let choose: (String?) -> Void
@@ -952,47 +1067,40 @@ private struct TodoDateActions: View {
         Button("Tomorrow", systemImage: "sunrise") { choose(dates.adding(1, to: now).map(dates.key)) }
         Button("Next week", systemImage: "calendar.badge.clock") { choose(dates.adding(7, to: now).map(dates.key)) }
         Button("Choose date", systemImage: "calendar", action: calendar)
-        Button("No date", systemImage: "calendar.badge.minus") { choose(nil) }
+        Button(kind == .date ? "No date" : "No deadline", systemImage: kind == .date ? "calendar.badge.minus" : "flag.slash") { choose(nil) }
             .disabled(value == nil)
     }
 }
 
-private enum TodoCalendarRequest: Identifiable {
-    case composer(String?)
-    case row(String, String?)
+private struct TodoCalendarRequest: Identifiable {
+    /// The todo to date, or nil for the one being composed.
+    let todo: String?
+    let kind: TodoDateKind
+    let value: String?
 
-    var id: String {
-        switch self {
-        case .composer: "composer"
-        case .row(let id, _): id
-        }
-    }
-
-    var dueOn: String? {
-        switch self {
-        case .composer(let date), .row(_, let date): date
-        }
-    }
+    var id: String { "\(kind) \(todo ?? "composer")" }
 }
 
 private struct TodoCalendarSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var date: Date
+    let kind: TodoDateKind
     let save: (String) -> Void
 
-    init(value: String?, now: Date, save: @escaping (String) -> Void) {
+    init(kind: TodoDateKind, value: String?, now: Date, save: @escaping (String) -> Void) {
         _date = State(initialValue: value.flatMap(TodoDate().date) ?? now)
+        self.kind = kind
         self.save = save
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                DatePicker("Due date", selection: $date, displayedComponents: .date)
+                DatePicker(kind.title, selection: $date, displayedComponents: .date)
                     .datePickerStyle(.graphical)
                     .padding()
             }
-            .navigationTitle("Due date")
+            .navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

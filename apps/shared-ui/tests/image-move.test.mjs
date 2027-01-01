@@ -201,7 +201,8 @@ test("pasting an image at the end of a note or quote leaves a typing line only w
     if (process.env.PROOF_DIR) await page.waitForTimeout(1100);
 
     await pasteImage("Paste before the quote.");
-    await editor.locator(":scope > .node-image + blockquote").waitFor();
+    await editor.locator(":scope > .node-image + p + blockquote").waitFor();
+    assert.equal(await editor.locator(":scope > blockquote").evaluate(quote => quote.previousElementSibling.textContent), "");
     if (process.env.PROOF_DIR) await page.waitForTimeout(1100);
 
     for (const [line, word, backward] of [

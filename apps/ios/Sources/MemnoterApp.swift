@@ -47,6 +47,8 @@ import Darwin
     var sidebarItems: [SidebarItem] { SidebarLayout.items(modules: modules, saved: savedSidebar) }
     var counts: [DueCount] = []
     let preferences: UserDefaults
+    /// The "Contact us" draft, which closing its sheet keeps.
+    let feedback: FeedbackModel
     fileprivate let uiTesting: Bool
     /// Native UI may use this to identify the disposable, offline bank session.
     let questionBankDevelopment: Bool
@@ -80,6 +82,8 @@ import Darwin
             startupFailure = "The isolated development vault requires a Debug app."
         }
         recentModuleIds = preferences.stringArray(forKey: "recentModuleIds") ?? []
+        FeedbackFiles.removeLeftovers()
+        feedback = FeedbackModel(preferences: preferences)
     }
     var recentModules: [NoteModule] {
         let byId = Dictionary(uniqueKeysWithValues: modules.map { ($0.id, $0) })

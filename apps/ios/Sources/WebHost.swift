@@ -228,13 +228,16 @@ private struct PdfViewStateRecord: Codable {
     private var reviewScope: Any = NSNull()
     private var reviewLoaded = false
     var web: WKWebView!
+    var formattingTopInset: CGFloat = 0 {
+        didSet { if ready && formattingTopInset != oldValue { reportBottomInset() } }
+    }
     var bottomInset: CGFloat = 0 {
         didSet { if ready { reportBottomInset() } }
     }
     private var reportedViewport: [CGFloat] = []
     private var insetReport: Task<Void, Never>?
     private func reportBottomInset() {
-        let viewport = [bottomInset, web.safeAreaInsets.top, web.bounds.height, web.bounds.width]
+        let viewport = [bottomInset, web.safeAreaInsets.top + formattingTopInset, web.bounds.height, web.bounds.width]
         insetReport?.cancel()
         guard viewport != reportedViewport else { return }
         insetReport = Task { @MainActor in
@@ -258,6 +261,8 @@ private struct PdfViewStateRecord: Codable {
     var bankControls: BankToolbarState?
     var questionsOpen = false
     var worksheetChrome: WorksheetChrome?
+    /// The open presentation, while the web editor reports one.
+    var presentation: PresentationBarState?
     var worksheetAnswerFocused = false
     var worksheetAnswerModule: String?
     var worksheetAnswerID: String?
@@ -344,7 +349,9 @@ private struct PdfViewStateRecord: Codable {
     }
     var state = EditorState()
     var error: String?
+    var showRecoveryWarning = false
     var saveStatus = ""
+    @ObservationIgnored private var terminations: [Date] = []
     var onReady: (() -> Void)?
     let client: CoreClient
     private let preferences: UserDefaults
@@ -408,6 +415,7 @@ private struct PdfViewStateRecord: Codable {
         // to reveal a caret while JS is revealing it in that container.
         web.scrollView.delegate = self
         web.scrollView.isScrollEnabled = false
+        if UIDevice.current.userInterfaceIdiom == .pad { _ = PDFTrackpadPinch(webView: web) }
         web.scrollView.bounces = false
         if #available(iOS 26.0, *) { web.scrollView.topEdgeEffect.isHidden = true }
         web.scrollView.contentInsetAdjustmentBehavior = .never
@@ -547,6 +555,14 @@ private struct PdfViewStateRecord: Codable {
             } catch { self.error = error.localizedDescription }
         }
     }
+    func presentationAction(_ action: String, _ value: Int? = nil) {
+        Task {
+            do {
+                _ = try await run("window.dispatchEvent(new CustomEvent(\"presentation-action\", {detail:{action, value}})); return null",
+                                  ["action": action, "value": value ?? NSNull()])
+            } catch { self.error = error.localizedDescription }
+        }
+    }
     func worksheetQuestion(_ index: Int) {
         Task {
             do {
@@ -601,7 +617,9 @@ private struct PdfViewStateRecord: Codable {
             if method == .open { NSLog("[editor startup] Open JavaScript dispatch") }
             #endif
             guard token == generation else { throw CancellationError() }
-            _ = try await callEditor(method, arguments, parameters: parameters)
+            do { _ = try await callEditor(method, arguments, parameters: parameters) }
+            // The editor reloads itself after iOS stops it; that isn't this call's error to show.
+            catch let error as WKError where error.code == .webContentProcessTerminated { throw CancellationError() }
             #if DEBUG
             if method == .open { NSLog("[editor startup] Open JavaScript completed") }
             #endif
@@ -681,7 +699,7 @@ private struct PdfViewStateRecord: Codable {
         }
         #endif
         generation = UUID(); ready = false; reportedViewport = []; sidebarSections = nil
-        questionsOpen = false; worksheetChrome = nil; worksheetAnswerFocused = false; worksheetAnswerModule = nil; worksheetAnswerID = nil
+        questionsOpen = false; worksheetChrome = nil; presentation = nil; worksheetAnswerFocused = false; worksheetAnswerModule = nil; worksheetAnswerID = nil
         filesOpen = false; pdfCoveringNote = false; pdfFocused = false; pdfReader = nil
         requestedPdfImport = nil; requestedModule = nil; requestedModuleReference = nil
     }
@@ -944,8 +962,9 @@ private struct PdfViewStateRecord: Codable {
                     Task {
                         _ = try? await run("""
                             document.documentElement.classList.add(deviceClass, "native-worksheet-beside-toolbar");
+                            document.documentElement.classList.toggle("native-presentation-controls", presentationControls);
                             return null
-                            """, ["deviceClass": deviceClass])
+                            """, ["deviceClass": deviceClass, "presentationControls": libraryPreviewId != nil && deviceClass == "native-tablet"])
                     }
                     trackOutline(outlineTracking)
                     reportBottomInset()
@@ -991,6 +1010,9 @@ private struct PdfViewStateRecord: Codable {
                     reviewState = try JSONDecoder().decode(ReviewState.self, from: data)
                 case .cardsChanged:
                     NotificationCenter.default.post(name: .cardsDidChange, object: client)
+                case .presentationState:
+                    let next = body["payload"] is NSNull ? nil : try JSONDecoder().decode(PresentationBarState.self, from: JSONSerialization.data(withJSONObject: payload))
+                    if presentation != next { presentation = next }
                 case .imagePreview, .slideshow:
                     immersivePreviewOpen = payload["open"] as? Bool == true
                 case .editDrawing:
@@ -1099,9 +1121,14 @@ private struct PdfViewStateRecord: Codable {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        let wasReady = ready
+        // iOS stops web views to free memory, mostly in the background after a save. Reload
+        // quietly, and speak up only when an edit was still unsaved or reloading doesn't help.
+        let unsaved = !saveStatus.isEmpty
+        let now = Date()
+        terminations = terminations.filter { now.timeIntervalSince($0) < 60 } + [now]
         ready = false
         generation = UUID()
+        presentation = nil
         barrier?.cancel()
         barrier = nil
         insetReport?.cancel()
@@ -1109,13 +1136,13 @@ private struct PdfViewStateRecord: Codable {
         state = EditorState()
         immersivePreviewOpen = false
         saveStatus = ""
-        guard wasReady else {
-            error = "The editor stopped while loading. Reopen Memnoter to try again."
+        guard terminations.count <= 3 else {
+            error = "The editor keeps stopping. Reopen Memnoter to try again."
             return
         }
+        if unsaved { showRecoveryWarning = true }
         // A newer navigation can replace or clear this callback during reload.
         if onReady == nil { onReady = { [weak self] in self?.restoreSurface() } }
-        error = "The editor stopped and is reloading. Unsaved changes may have been lost."
         webView.reload()
     }
     func updatePreferences() async {
@@ -1154,13 +1181,38 @@ private struct PdfViewStateRecord: Codable {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "memnoter")
     }
 }
-struct WebSurface: UIViewRepresentable {
+struct WebSurface: View {
+    @Bindable var session: WebSession
+
+    var body: some View {
+        EditorSurface(session: session)
+            .alert("The editor had to restart", isPresented: $session.showRecoveryWarning) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Your last edit may not have been saved.")
+            }
+    }
+}
+
+private struct EditorSurface: UIViewRepresentable {
     let session: WebSession
     func makeUIView(context: Context) -> WKWebView { session.web }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
 extension Notification.Name { static let cardsDidChange = Notification.Name("memnoter.cardsDidChange") }
+
+struct PresentationBarState: Decodable, Equatable {
+    struct Section: Decodable, Equatable {
+        let name: String
+        let slide: Int
+        let current, empty: Bool
+    }
+    let ready, editable: Bool
+    let percent: Int
+    let fit, hasHidden: Bool
+    let sections: [Section]
+}
 
 struct WorksheetChrome: Decodable, Equatable {
     let title: String?

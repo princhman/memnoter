@@ -8,7 +8,7 @@ import {
   ListChecks, ArrowUpToLine, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd,
   BetweenVerticalStart, BookMinus, BookPlus, Braces, Code, Columns3, CornerDownRight, CornerLeftUp,
   Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Image, List,
-  ListOrdered, ListTodo, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
+  ListOrdered, ListPlus, ListTodo, Mic, Network, PanelTopClose, Pencil, Quote, Radical, Rows3, Scan, Sigma,
   Table2, Trash2, Type, Volume2, type LucideIcon,
 } from "lucide-react";
 import type { Editor, Range } from "@tiptap/core";
@@ -23,12 +23,15 @@ export type InsertCommandOptions = {
   // Saves picked images and inserts them at a position, as pasting does.
   insertImages: (editor: Editor, files: File[], position: number) => void;
   insertAudio?: InsertCommandOptions["insertImages"];
+  recordAudio?: () => void;
   insertDrawing?: (editor: Editor) => void;
   reviewSection?: (section: string[], heading?: string) => void;
   // Only answer editors opt into the embedded iOS worksheet bridge.
   nativeDrawing?: boolean;
   allowedActions?: readonly string[];
   flashcards?: boolean;
+  /** Notes only: the choice does not survive in other documents. */
+  sectionNumbering?: boolean;
   sections?: boolean;
   taskLists?: boolean;
   notesShortcuts?: boolean;
@@ -87,6 +90,9 @@ export const clozeSelectionActions: InsertItem[] = [
   { group: "Flashcards", title: "Cloze", notesShortcut: "card.cloze", icon: Braces, keywords: [], hint: "Hide the selection", retainSelection: true,
     when: editor => "makeCloze" in editor.commands && editor.can().makeCloze(),
     run: editor => { editor.chain().focus().makeCloze().run(); } },
+  { group: "Flashcards", title: "Edit context", icon: ListPlus, keywords: [], hint: "Show more of the note in review", retainSelection: true,
+    when: editor => "editClozeContext" in editor.commands && editor.can().editClozeContext(),
+    run: editor => { editor.commands.editClozeContext(); } },
 ];
 
 // Listed in display order; a group label shows above its first item.
@@ -281,11 +287,19 @@ const ITEMS: InsertItem[] = [
     },
   },
   {
-    group: "Blocks", title: "Audio", icon: Volume2, keywords: ["sound", "mp3", "recording"], hint: "",
+    group: "Blocks", title: "Audio", icon: Volume2, keywords: ["sound", "mp3"], hint: "",
     when: (_editor, options) => !!options?.insertAudio,
     run: (editor, range, options) => {
       editor.chain().focus().deleteRange(range).run();
       pickMedia(audioPickerAccept, files => options.insertAudio?.(editor, files, editor.state.selection.from), true);
+    },
+  },
+  {
+    group: "Blocks", title: "Record audio", icon: Mic, keywords: ["audio", "voice", "microphone", "recording", "sound"], hint: "",
+    when: (_editor, options) => !!options?.recordAudio,
+    run: (editor, range, options) => {
+      editor.chain().focus().deleteRange(range).run();
+      options.recordAudio?.();
     },
   },
   {

@@ -337,3 +337,11 @@ export function openDocumentSession(record: DocumentRecord) {
   if (!session) { session = new DocumentSession(record); sessions.set(record.id, session); }
   return session;
 }
+
+/** Include unsaved editor input in an agent read or compare-and-save. */
+export async function flushOpenDocument(id: string) {
+  const session = sessions.get(id);
+  if (session && (session.isComposing?.() || !await session.flush() || session.snapshot.pending || session.conflict)) {
+    throw new Error("The file has pending edits. Wait for them to save and try again.");
+  }
+}

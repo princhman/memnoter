@@ -33,6 +33,7 @@ import { convertLegacyDocument } from "./legacy-import";
 import { documentsKey } from "@/lib/use-documents";
 import { queryClient } from "@/lib/query-client";
 import { saveStatusStore } from "@/lib/saves";
+import { documentSaveStatusStore } from "@/lib/document-session";
 import { imageStatusStore, flushAll } from "@/lib/write-lifecycle";
 import { flushPersistedViews } from "@/lib/view-persistence";
 import { headingMathLabel } from "@/lib/heading-label";
@@ -307,17 +308,18 @@ export function Host() {
       if (event.type === "updated" && event.action.type === "error") fail(event.mutation.state.error);
     });
     const saveStatus = () => postNativeEvent("saveStatus", {
-      pending: saveStatusStore.state.pending + pdfAnnotationSaveStatusStore.state.pending,
-      failing: saveStatusStore.state.failing || pdfAnnotationSaveStatusStore.state.failing,
+      pending: saveStatusStore.state.pending + pdfAnnotationSaveStatusStore.state.pending + documentSaveStatusStore.state.pending,
+      failing: saveStatusStore.state.failing || pdfAnnotationSaveStatusStore.state.failing || documentSaveStatusStore.state.failing,
       imageErrors: imageStatusStore.state.errors,
     });
     const stopSaves = saveStatusStore.subscribe(saveStatus);
     const stopImages = imageStatusStore.subscribe(saveStatus);
     const stopAnnotations = pdfAnnotationSaveStatusStore.subscribe(saveStatus);
+    const stopDocuments = documentSaveStatusStore.subscribe(saveStatus);
     saveStatus();
     postNativeEvent("questionBankState", { open: false, moduleId: null });
     postNativeEvent("ready", { protocolVersion: BRIDGE_VERSION });
-    return () => { stopCardInfo(); stopScroll(); stopErrors(); stopMutations(); stopSaves.unsubscribe(); stopImages.unsubscribe(); stopAnnotations.unsubscribe(); };
+    return () => { stopCardInfo(); stopScroll(); stopErrors(); stopMutations(); stopSaves.unsubscribe(); stopImages.unsubscribe(); stopAnnotations.unsubscribe(); stopDocuments.unsubscribe(); };
   }, []);
 
   useEffect(() => {
@@ -384,7 +386,7 @@ export function Host() {
     const publish = () => {
       if (editor.isDestroyed) return;
       if (!questionSurface.current.open) postNativeEvent("state", { moduleId: id, ...editorState(editor) });
-      const numbers = headingNumberingKey.getState(editor.state) ? headingNumbers(editor.state.doc) : new Map<number, string>();
+      const numbers = headingNumbers(editor.state.doc, !!headingNumberingKey.getState(editor.state));
       const blocks = outlineBlockGroups(editor.state.doc);
       const formatHeading = (item: ReturnType<typeof editorOutline>[number]) => {
         let text = "";

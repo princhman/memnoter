@@ -7,7 +7,7 @@ import type { ImageTransfer } from "./editor-schema";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { TextSelection } from "@tiptap/pm/state";
 import { CommandManager, type Editor } from "@tiptap/core";
-import { addLineAfterPastedImage } from "./editor-schema/image-plugins";
+import { addLineAfterInsertedBlock } from "./editor-schema/image-plugins";
 import { changesOutsideSection, getFocusedSectionRange, sectionContainsRange } from "./section-focus";
 import * as Y from "yjs";
 import { absolutePositionToRelativePosition, ProsemirrorBinding, relativePositionToAbsolutePosition, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
@@ -18,6 +18,7 @@ import { imageFilesOperation, assertWritable, isWriteAdmitted, MUTATIONS, type W
 import { applySavedContent, openNoteDocument, cleanupOpenedNote, noteContentQuery, acknowledgeCompaction, contentKey, LOAD_ORIGIN, patchContent, type ContentUpdate, type FileType, type GetContentResponse } from "./content";
 
 import type { CardTransfer, WithCardTransfers } from "./cloze-clipboard";
+import { changedRanges } from "./cards";
 import { parsePdfSource, quoteTarget } from "./pdf-quote";
 import { pdfQuoteStore, type PdfTextQuotePart, type QuoteDraft } from "./pending-pdf-quote";
 
@@ -135,8 +136,8 @@ export function useNoteDocument(moduleId: string) {
     position: number,
     transfer?: ImageTransfer,
     audioOnly = false,
-  ) {
-    if (currentEditor.isDestroyed || !currentEditor.isEditable) return;
+  ): Promise<boolean> {
+    if (currentEditor.isDestroyed || !currentEditor.isEditable) return false;
     files = files.filter(file => {
       if (!audioOnly && !isAudioFile(file)) return true;
       if (!audioMime(file.name, file.type)) toast.error(`“${file.name}” uses an unsupported audio format.`);
@@ -144,11 +145,11 @@ export function useNoteDocument(moduleId: string) {
       else return true;
       return false;
     });
-    if (!files.length) return;
+    if (!files.length) return false;
     const hasAudio = files.some(isAudioFile);
     const { state } = currentEditor;
     const binding: unknown = ySyncPluginKey.getState(state)?.binding;
-    if (!(binding instanceof ProsemirrorBinding) || binding.doc !== yDoc) return;
+    if (!(binding instanceof ProsemirrorBinding) || binding.doc !== yDoc) return false;
     const section = getFocusedSectionRange(state);
     const $heading = section ? state.doc.resolve(section.from) : null;
     // The binding keeps the same Yjs heading item when peer edits move it.
@@ -197,8 +198,17 @@ export function useNoteDocument(moduleId: string) {
       const inserted = new CommandManager({ editor: currentEditor }).createChain(tr)
         .insertContentAt({ from: position, to }, content).run();
       if (!inserted || !tr.docChanged) throw new Error("Could not insert the uploaded attachment.");
-      const nextPosition = tr.mapping.map(to);
-      if (!audio && transfer === "paste" && insertedCount === files.length - 1) addLineAfterPastedImage(tr, range?.to);
+      let nextPosition = tr.mapping.map(to);
+      // A block image can split its line, leaving the mapped point before it.
+      // Continue after the image itself so a batch keeps its order.
+      if (!audio) for (const range of changedRanges(tr.mapping.maps)) {
+        tr.doc.nodesBetween(range.from, range.to, (node, pos) => {
+          if (node.type.name === "image" && node.attrs.fileId === fileId && pos >= range.from && pos + node.nodeSize <= range.to) {
+            nextPosition = pos + node.nodeSize;
+          }
+        });
+      }
+      if (!audio && insertedCount === files.length - 1) addLineAfterInsertedBlock(tr);
       if (range && changesOutsideSection(tr, range)) {
         throw new Error("The attachment destination is outside the focused section.");
       }
@@ -229,9 +239,10 @@ export function useNoteDocument(moduleId: string) {
         destination = absolutePositionToRelativePosition(nextPosition, binding.type, binding.mapping);
       },
     })
-      .catch(error => {
+      .then(() => true, error => {
         if (hasAudio) toast.error(error instanceof Error ? error.message : "Could not insert audio.");
         else console.error("Failed to insert image:", error);
+        return false;
       });
   }
 
@@ -276,9 +287,9 @@ export function useNoteDocument(moduleId: string) {
       insert: saved => attempt(() => {
         if (inserted) return;
         const before = currentEditor.state.doc;
-        const accepted = currentEditor.commands.insertContentAt(destination.resolve(), {
+        const accepted = currentEditor.chain().insertContentAt(destination.resolve(), {
           type: "image", attrs: { fileId: saved.id, imageId: crypto.randomUUID(), alt: file.name, pdfSource: parsedSource },
-        });
+        }).command(({ tr }) => { addLineAfterInsertedBlock(tr); return true; }).run();
         if (!accepted || before.eq(currentEditor.state.doc)) throw new Error("Could not insert the quote.");
         inserted = true;
       }),
@@ -323,7 +334,9 @@ export function useNoteDocument(moduleId: string) {
       const undoManager = yUndoPluginKey.getState(currentEditor.state)?.undoManager;
       undoManager?.stopCapturing();
       const before = currentEditor.state.doc;
-      if (!currentEditor.commands.insertContentAt(position, content) || before.eq(currentEditor.state.doc)) {
+      const accepted = currentEditor.chain().insertContentAt(position, content)
+        .command(({ tr }) => { addLineAfterInsertedBlock(tr); return true; }).run();
+      if (!accepted || before.eq(currentEditor.state.doc)) {
         throw new Error("Could not insert the quote. Try again.");
       }
       undoManager?.stopCapturing();

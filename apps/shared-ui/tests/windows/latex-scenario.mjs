@@ -3,11 +3,12 @@
 import assert from 'node:assert/strict';
 
 const compact = value => value.replace(/\s+/g, '');
+// At fit-to-width zoom, antialiasing can leave small glyphs without a solid red pixel.
 const source = text => String.raw`\documentclass{article}
 \usepackage{xcolor}
 \begin{document}
 \section{Opening}
-\textcolor{red}{${text}}
+\textcolor{red}{\rule{1em}{1em}\quad ${text}}
 \newpage
 \section{Closing}
 Last page text.

@@ -677,23 +677,25 @@ fn reversed_image_updates_cannot_authorize_cleanup_or_compaction() {
         result
     }
     .is_err());
-    assert!(delete_module_data(&mut conn, &f.dir.join("files"), "note").is_err());
+    // Deleting its owner still works; the unreadable note keeps the image.
+    delete_module_data(&mut conn, &f.dir.join("files"), "note").unwrap();
     assert!(f.dir.join("files").join(&id).is_file());
 }
 
 #[test]
 fn invalid_or_incomplete_foreign_notes_cannot_authorize_destruction() {
     use yrs::{ReadTxn, Transact, Xml, XmlElementPrelim, XmlFragment};
-    let f = Fixture::new();
-    let id = f.file("note");
     let doc = yrs::Doc::new();
     let root = doc.get_or_insert_xml_fragment("default");
     let mut txn = doc.transact_mut();
+    let id = uuid::Uuid::new_v4().to_string();
     let image = root.insert(&mut txn, 0, XmlElementPrelim::empty("image"));
     let before = txn.state_vector();
     image.insert_attribute(&mut txn, "fileId", id.clone());
     let partial = txn.encode_state_as_update_v1(&before);
     for bytes in [vec![255], partial] {
+        let f = Fixture::new();
+        let id = f.file("note");
         let mut conn = f.db.lock().unwrap();
         conn.execute(
             "update contents set state = ?1 where module_id='other'",
@@ -714,10 +716,12 @@ fn invalid_or_incomplete_foreign_notes_cannot_authorize_destruction() {
             result
         }
         .is_err());
-        assert!(delete_module_data(&mut conn, &f.dir.join("files"), "note").is_err());
+        // The note can go, but an unreadable survivor keeps all its files.
+        delete_module_data(&mut conn, &f.dir.join("files"), "note").unwrap();
+        drop(conn);
         assert!(f.dir.join("files").join(&id).is_file());
+        assert!(f.row_exists(&id));
     }
-    assert!(f.row_exists(&id));
 }
 
 #[test]

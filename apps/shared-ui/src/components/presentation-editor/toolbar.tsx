@@ -1,6 +1,6 @@
 import { DocumentZoom } from "../document-zoom";
 import { toast } from "sonner";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { slideThemeFonts } from "@pptx-editor.dev/core/editor";
 import type { PptxEditorInstance } from "@pptx-editor.dev/core/editor";
 import type { EditorCommand, EditorSnapshot } from "@pptx-editor.dev/core/contracts";
@@ -11,6 +11,7 @@ import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "../ui/dropdown-menu";
 import { Picker, ColourPicker, TablePicker } from "../document-pickers";
 import { IS_IOS } from "@/lib/platform";
+import { postNativeEvent } from "@/lib/backend";
 import { presentationClipboard } from "./clipboard";
 import { canRevealDocument, revealDocumentLabel, revealOrDownloadDocument } from "@/lib/documents";
 import { PresentationImageTools } from "./image-tools";
@@ -43,6 +44,41 @@ export function PresentationControls({ editor, flushForDownload, present, find, 
     catch (error) { toast.error(error instanceof Error ? error.message : "Could not open the presentation's file"); }
   };
   const [footer, setFooter] = useState(false);
+  // The iPad app draws these controls in its own bar and hides this row.
+  useEffect(() => {
+    if (!IS_IOS) return;
+    postNativeEvent("presentationState", {
+      ready: state.ready, editable: state.mode !== "view", percent: Math.round(state.zoom * 100), fit: state.fit, hasHidden: state.hasHidden,
+      sections: state.sections.map(section => ({ name: section.name, slide: section.firstSlide, empty: !section.slideCount,
+        current: state.currentSlide >= section.firstSlide && state.currentSlide < section.firstSlide + section.slideCount })),
+    });
+  }, [state]);
+  useEffect(() => IS_IOS ? () => postNativeEvent("presentationState", null) : undefined, [editor]);
+  const nativeAction = useRef<(action: string, value: number | null) => void>(null!);
+  nativeAction.current = (action, value) => {
+    if (action === "zoom-out") stepPresentationZoom(editor, -1);
+    else if (action === "zoom-in") stepPresentationZoom(editor, 1);
+    else if (action === "zoom-fit") editor.setZoom("fit");
+    else if (action === "zoom" && value) editor.setZoom(value / 100);
+    else if (action === "present") present("current");
+    else if (action === "present-start") present("start");
+    else if (action === "section" && value !== null) { editor.goToSlide(value); editor.focus(); }
+    else if (action === "find") find(false);
+    else if (action === "replace") find(true);
+    else if (action === "download") void download();
+    else if (action === "print") print();
+    else if (action === "print-hidden") print(true);
+    else if (action === "footer") setFooter(true);
+  };
+  useEffect(() => {
+    if (!IS_IOS) return;
+    const run = (event: Event) => {
+      const { action, value } = (event as CustomEvent<{ action: string; value: number | null }>).detail;
+      nativeAction.current(action, value);
+    };
+    window.addEventListener("presentation-action", run);
+    return () => window.removeEventListener("presentation-action", run);
+  }, []);
   return <div data-presentation-ios={IS_IOS || undefined} className="presentation-controls ml-auto flex shrink-0 items-center gap-1">
     <Menu label={`${Math.round(state.zoom * 100)}%`} ariaLabel="Zoom" disabled={!state.ready}>
       <DocumentZoom inMenu percent={Math.round(state.zoom * 100)} canDecrease={state.zoom > .1} canIncrease={state.zoom < 4}

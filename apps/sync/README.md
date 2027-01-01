@@ -26,6 +26,20 @@ a code in the app and enters the supplied code. The Worker skips email delivery
 and applies the regular sign-in limits. If the review vault already has a sync
 passphrase, include it in the review notes as well.
 
+## Feedback conversations
+
+To enable the desktop inbox to show conversations for the signed-in email,
+set the sync Worker's `FEEDBACK_SIGNING_KEY` secret to a P-256 PKCS#8 PEM
+private key. Set the feedback Worker's `ACCOUNT_VERIFICATION_KEY` to the
+matching SPKI PEM public key. Keep the private key on the sync Worker.
+The assertion audience defaults to `https://feedback.memnoter.com`. For a
+self-hosted portal, set `FEEDBACK_BASE_URL` on the sync Worker to the portal's
+`PUBLIC_BASE_URL`.
+
+Sessions established with an emailed sign-in code can open account conversations.
+Older sessions can verify their email from Conversations using a one-time code.
+Verification applies to that session and leaves it connected to Sync.
+
 ## License
 
 Copyright (c) 2026 Vladyslav Nalyvaiko

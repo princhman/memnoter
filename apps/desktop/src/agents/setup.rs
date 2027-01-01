@@ -926,9 +926,14 @@ mod tests {
         assert_eq!(run_step(command, &cancel, Duration::from_secs(30)).unwrap_err(), Failure::Cancelled);
         waiter.join().unwrap();
         let child: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(std::fs::read_to_string(format!("/proc/{child}/stat"))
-            .map_or(true, |stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z'))));
+        let ended = || std::fs::read_to_string(format!("/proc/{child}/stat"))
+            .map_or(true, |stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')));
+        // A busy machine can take a moment to end it.
+        let started = Instant::now();
+        while !ended() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ended());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,3 +1,4 @@
+import { shownNumber } from "@/lib/heading-numbering";
 import { isOnboardingModule } from "@/lib/onboarding";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -111,7 +112,7 @@ function Sections({ moduleId, numbered, start }: { moduleId: string; numbered?: 
         {foldable && <Fold open={open.has(key)} label={`${open.has(key) ? "Hide" : "Show"} sections in ${title}`} onToggle={() => toggle(key)} />}
         <button type="button" data-review-row className={cn(rowClass, titleHalf(foldable), !due && "text-muted-foreground")} disabled={!due && !section.practice}
           onClick={() => start(moduleId, title, section, !due)}>
-          {numbered && section.number && <span className="shrink-0 text-xs tabular-nums">{section.number}</span>}
+          {shownNumber(section, numbered) && <span className="shrink-0 text-xs tabular-nums">{shownNumber(section, numbered)}</span>}
           {section.titleHtml
             ? <span className="min-w-0 flex-1 truncate [&_.katex]:text-[1em]" dangerouslySetInnerHTML={{ __html: section.titleHtml }} />
             : <span className="min-w-0 flex-1"><MiddleTruncate text={title} /></span>}

@@ -36,61 +36,63 @@
 
   <main id="main" class="page">
     <h1>Privacy policy</h1>
-    <p class="description">Last updated <time datetime="2026-12-24">24 December 2026</time></p>
+    <p class="description">Last updated <time datetime="2026-12-30">30 December 2026</time></p>
 
     <div class="policy" style="margin-top: 28px; padding-top: 0">
       <section>
         <h2 style="margin-top: 0">In short</h2>
         <ul style="margin: 0; padding-inline-start: 1.25rem; line-height: 1.6">
-          <li><strong>Your content stays on your device</strong>. Use Memnoter without an account.</li>
-          <li>Optional sync uses <strong>end-to-end encryption</strong>.</li>
-          <li>No ads, tracking or product analytics.</li>
-          <li><a href="#deleting-data">Delete your cloud data</a> in Settings → Sync.</li>
+          <li><strong>Your notes stay on your device</strong> unless you turn on sync or use agent chat. No account needed.</li>
+          <li>Sync is <strong>end-to-end encrypted</strong>. We cannot read your synced content.</li>
+          <li><strong>No ads, tracking or product analytics.</strong></li>
         </ul>
       </section>
 
       <section>
-        <h2>Data on your device</h2>
-        <p>Notes, flashcards, images, lecture recordings, transcripts, review history, imported PDFs and annotations are stored on your device. Memnoter uploads them only when sync is on.</p>
+        <h2>Sync (optional)</h2>
+        <p>We store your email, an account ID and encrypted copies of your content. We can see technical details such as file sizes and upload times. Your passphrase and encryption key stay on your devices.</p>
+      </section>
+
+      <section id="agent-chat" style="scroll-margin-top: 88px">
+        <h2>Agent chat (optional, desktop)</h2>
+        <p>Off until you turn it on. Your prompts and the material the agent reads go to the provider you choose, Anthropic or OpenAI, under its privacy policy. Memnoter keeps the chat history only on your device.</p>
       </section>
 
       <section>
-        <h2>Lecture recording</h2>
-        <p>Lecture recording is off until you turn it on in Settings. Memnoter uses the microphone only while you are recording. Recording continues in the background until you stop it, though a call can pause it and low storage can stop it.</p>
-        <p>iPhone and iPad record but do not transcribe. Your desktop makes the transcript and tells speakers apart on the device. We do not send audio or transcripts to a transcription service. With sync on, your device encrypts them before upload, like your other content. Your device’s own backups, such as iCloud Backup on iPhone and iPad or Time Machine on Mac, and a backup folder you choose in Memnoter can also include recordings.</p>
-        <p>Speakers are told apart within a single recording. Memnoter does not identify people by voice or keep voiceprints.</p>
-        <p>Recordings can include other people. Ask for permission where the law or your university requires it.</p>
+        <h2>Lecture recording (optional)</h2>
+        <p>Off until you turn it on. The microphone is used only while you record. Transcripts are made on your desktop, never by an online service, and we do not identify people by voice. Ask permission before recording others.</p>
       </section>
 
       <section>
-        <h2>Optional sync</h2>
-        <p>We use your email to identify your sync account and send a one-time sign-in code. We keep an account ID linked to your email, use a token to keep you signed in and use your IP address to limit sign-in attempts.</p>
-        <p>Your device encrypts content before upload. The server stores encrypted changes, snapshots and files, plus details such as document IDs, change order, file sizes and upload times. It also stores information your device uses to verify your passphrase.</p>
-        <p>The passphrase and encryption key stay on your devices. <strong>We cannot read your synced content.</strong></p>
+        <h2>Contact and feedback</h2>
+        <p>When you use Contact us, the feedback board or email us, we store what you send: your message, files, and your email and name if you give them. Contact us also sends your app version and system. <strong>Memnoter’s developer can read this.</strong></p>
+        <p>We use it to reply, show you your conversations and count your votes. Other visitors to the board never see your email or name. A cookie keeps you signed in to the board for up to 30 days.</p>
+      </section>
+
+      <section>
+        <h2>Who handles data for us</h2>
+        <ul style="margin: 0; padding-inline-start: 1.25rem; line-height: 1.6">
+          <li><strong>Cloudflare</strong> hosts the website, sync and feedback, and sends our emails.</li>
+          <li><strong>Linear</strong> stores feedback.</li>
+          <li><strong>Apple and GitHub</strong> provide app updates.</li>
+          <li><strong>Hugging Face</strong> provides the speech models for lecture recording on desktop.</li>
+        </ul>
+        <p>Each receives your IP address when your device connects to it. We also use IP addresses to limit abuse.</p>
       </section>
 
       <section id="deleting-data" style="scroll-margin-top: 88px">
         <h2>Deleting your data</h2>
-        <p>Settings → Sync → Sign out stops sync on that device. <em style="font-synthesis: style">Signing out keeps your encrypted server copy.</em></p>
-        <p>On iPhone and iPad, Settings → Sync → <strong>Delete account</strong> removes your sync account and encrypted server data. Your local data stays on your devices.</p>
-        <p>On Mac, Windows and Linux, Settings → Sync → <strong>Delete cloud data…</strong> removes the encrypted cloud copy and keeps your account. Email us for help deleting the account.</p>
-        <p>We keep a deletion record tied to an account ID to block old sign-ins. Cloudflare retains recovery copies of deleted sync data for up to 30 days and technical logs for a few days before removing them.</p>
-        <p>Deleting part of a recording removes its audio and words on that device, and on your other devices when they next sync. Earlier copies can remain in daily backups on your devices, in files you exported and in the encrypted sync history.</p>
+        <ul style="margin: 0; padding-inline-start: 1.25rem; line-height: 1.6">
+          <li><strong>iPhone and iPad:</strong> Settings → Sync → Delete account removes your account and cloud data.</li>
+          <li><strong>Mac, Windows and Linux:</strong> Settings → Sync → Delete cloud data… removes your cloud data. Email us to delete the account too.</li>
+          <li><strong>Feedback:</strong> email us and we will delete it.</li>
+        </ul>
+        <p>Notes on your devices are not affected, and signing out alone does not delete cloud data. Recovery copies of sync data are gone within 30 days. We keep a deletion record tied to the account ID to block old sign-ins. Feedback stays until you ask us to delete it. Records of which feedback conversations are yours expire after 365 days without use.</p>
       </section>
 
       <section>
-        <h2>Service providers and updates</h2>
-        <p>Cloudflare hosts this site and sync, stores synced data and sends sign-in emails. It receives your IP address when you connect to the site or sync. Sync keeps technical logs to diagnose problems.</p>
-        <p>While in use, the app checks for releases up to once a day. The App Store version checks Apple’s App Store. TestFlight and desktop versions check GitHub. The desktop updater also checks GitHub at startup or on request and downloads updates there. Apple and GitHub receive your IP address when your device connects.</p>
-        <p>On desktop, turning on lecture recording downloads speech models from Hugging Face, which receives your IP address.</p>
-        <p><strong>No ads, tracking or product analytics.</strong> Memnoter uses no third-party SDKs for these purposes.</p>
-      </section>
-
-      <section>
-        <h2>Children, contact and changes</h2>
-        <p>Memnoter is not directed at children under 13.</p>
-        <p>Vladyslav Nalyvaiko operates Memnoter and is responsible for your data. Send privacy questions or requests to <a href="mailto:hello@memnoter.com">hello@memnoter.com</a>.</p>
-        <p>We post policy changes here and update the date above.</p>
+        <h2>Contact</h2>
+        <p>Vladyslav Nalyvaiko operates Memnoter and is responsible for your data. Email <a href="mailto:hello@memnoter.com">hello@memnoter.com</a> with any privacy question or request. Memnoter is not directed at children under 13. We post changes to this policy here.</p>
       </section>
     </div>
   </main>
@@ -113,6 +115,7 @@
         <a href="mailto:hello@memnoter.com">hello@memnoter.com</a>
         <a href="https://github.com/princhman/memnoter">GitHub</a>
         <a href="https://github.com/princhman/memnoter/issues">Report a bug</a>
+        <a href="https://feedback.memnoter.com">Feedback</a>
       </nav>
       <nav class="footer-col" aria-label="Legal">
         <p class="footer-heading">Legal</p>

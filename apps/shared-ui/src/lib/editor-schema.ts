@@ -5,7 +5,7 @@ import { MarkdownPaste } from "./markdown-paste-plugin";
 import { getSchema, textblockTypeInputRule, type Editor, type AnyExtension, type Node } from "@tiptap/core";
 import { CodeSpacing } from "@/lib/code-spacing";
 import { TabSpacing } from "@/lib/tab-spacing";
-import { HeadingNumbering } from "@/lib/heading-numbering";
+import { HeadingNumbering, NumberedSections } from "@/lib/heading-numbering";
 import { ImageMoveHistory } from "@/lib/image-move-history";
 import { NoteHighlight } from "@/lib/highlight";
 import { NoteTables } from "@/lib/note-tables";
@@ -37,6 +37,7 @@ import type { WithCardTransfers } from "./cloze-clipboard";
 import { Flashcards } from "@/lib/flashcards";
 import { MarkdownClipboardImages, MarkdownLiteral, MarkdownSource, markdownListItem } from "./markdown-editor-schema";
 import { FoldableBlock } from "@/lib/foldable-block";
+import { BulletStyles } from "@/lib/bullet-style";
 
 // The note rail tracks the reading position itself. TipTap's default tracker
 // measures every heading on each edit and scroll, then dispatches another
@@ -72,6 +73,7 @@ type NoteExtensionOptions = {
   onFirstRender?: () => void;
   sidebarSectionsEnabled?: () => boolean;
   withCardTransfers?: WithCardTransfers;
+  onEditContext?: (editor: Editor, cardId: string) => void;
 };
 
 // Every editor of a note's Yjs document must share these: an editor whose
@@ -88,6 +90,7 @@ export function noteExtensions({
   onFirstRender,
   sidebarSectionsEnabled = () => false,
   withCardTransfers,
+  onEditContext,
 }: NoteExtensionOptions) {
   return [
     StarterKit.extend({
@@ -119,6 +122,8 @@ export function noteExtensions({
     }),
     ...(ui.mermaidView ? [ui.mermaidView] : []),
     ...(markdown ? [MarkdownSource, MarkdownLiteral, MarkdownClipboardImages] : [ui.mention ?? Mention]),
+    // A Markdown file has nowhere to keep a list's style.
+    ...(markdown ? [] : [BulletStyles]),
     NoteHighlight,
     ...NoteTables.map(extension => markdown && (extension.name === "tableCell" || extension.name === "tableHeader")
       ? extension.extend({
@@ -146,7 +151,7 @@ export function noteExtensions({
     TextSelectionHighlight,
     ui.inlineMath ?? InlineMath,
     ui.mathBlock ?? MathBlock,
-    ...(markdown ? [] : [reduced ? Flashcards.extend({ addCommands: () => ({}), addKeyboardShortcuts: () => ({}), addProseMirrorPlugins: () => [] }) : withCardTransfers ? Flashcards.configure({ withCardTransfers }) : Flashcards]),
+    ...(markdown ? [] : [reduced ? Flashcards.extend({ addCommands: () => ({}), addKeyboardShortcuts: () => ({}), addProseMirrorPlugins: () => [] }) : Flashcards.configure({ withCardTransfers, onEditContext })]),
     ...(markdown ? [] : [ui.pdfTextQuote ?? PdfTextQuote]),
     ...FoldableBlock.map(extension => markdown && extension.name === "detailsContent" ? extension.extend({
       content: "block+",
@@ -156,6 +161,8 @@ export function noteExtensions({
       HeadingFold,
       HeadingNumbering,
     ]),
+    // Only notes have the switch, so nothing else may take it from a paste.
+    ...(markdown || reduced ? [] : [NumberedSections]),
     ...(ui.menus ?? []),
     (reduced ? TableOfContents.extend({
       // Keep the persisted heading attributes without note navigation effects.

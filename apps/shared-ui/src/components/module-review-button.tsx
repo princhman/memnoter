@@ -2,7 +2,12 @@ import { useOpenModuleId } from "@/lib/open-module";
 import { Link, useLocation, useRouter, useRouterState } from "@tanstack/react-router";
 import { useModulePage } from "@/lib/store";
 import { Button } from "@/components/ui/button";
-import { useDueCounts } from "@/lib/card-sync";
+import { useQuery } from "@tanstack/react-query";
+import { useActiveEditor } from "@/lib/active-editor-context";
+import { headingId } from "@/lib/outline";
+import { reviewSectionsQuery } from "@/lib/review-sections";
+import { useNoteBreadcrumb } from "./file-breadcrumb-parts";
+import { useCreatedAtCutoff, useDueCounts } from "@/lib/card-sync";
 import { CardCounts } from "@/components/card-counts";
 import { ArrowLeft } from "lucide-react";
 
@@ -12,6 +17,16 @@ export function ModuleReviewButton() {
   const { forModule } = useDueCounts();
   const modulePage = useModulePage(moduleId);
   const pathname = useLocation({ select: location => location.pathname });
+  const { activeEditor } = useActiveEditor();
+  const { sectionPath } = useNoteBreadcrumb(activeEditor && activeEditor.moduleId === moduleId &&
+    pathname === `/${moduleId}` ? activeEditor.editor : null);
+  const focused = sectionPath[sectionPath.length - 1];
+  const path = sectionPath.map(crumb => crumb.title);
+  const sections = useQuery({
+    ...reviewSectionsQuery(moduleId ?? "", useCreatedAtCutoff()),
+    enabled: !!focused,
+    placeholderData: undefined,
+  });
   const returning = useRouterState({ select: state => state.location.state.returnTo === "review" });
   const { history } = useRouter();
   // Flashcard review has nothing to do with questions or worksheets.
@@ -25,7 +40,11 @@ export function ModuleReviewButton() {
     </Button>
   );
 
-  const counts = forModule(moduleId);
+  // Section rows already include all descendants, even for a heading with no direct cards.
+  const counts = focused
+    ? sections.data?.find(row => row.path.length === path.length && path.every((title, i) => title === row.path[i]))
+      ?? { new: 0, learning: 0, review: 0, laterToday: undefined }
+    : forModule(moduleId);
   const due = (part: { learning: number; review: number; new: number }) => part.learning + part.review + part.new;
   // With cards due, start this module's review straight away; back returns here.
   const startNow = due(counts) + (counts.laterToday ? due(counts.laterToday) : 0) > 0;
@@ -35,7 +54,9 @@ export function ModuleReviewButton() {
       variant="ghost"
       className="text-muted-foreground"
       nativeButton={false}
-      render={startNow
+      render={focused
+        ? <Link to="/review" search={{ module: moduleId, section: path, heading: headingId(focused.node) ?? undefined, part: true }} state={{ reviewFromNote: true }} />
+        : startNow
         ? <Link to="/review" search={{ module: moduleId, today: true }} state={{ reviewFromNote: true }} />
         : <Link to="/review" search={{ module: moduleId }} />}
     >
