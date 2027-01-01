@@ -97,7 +97,8 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
       // Retained native drawing drafts must be published or discarded first.
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i)!;
-        if ((key.startsWith("worksheet-inline-drawing:") || key.startsWith("worksheet-drawing:")) && key.includes(attemptId)) throw new Error("Save or discard your unsaved drawing before finishing.");
+        const questionInk = key.startsWith("portable-ink:") && key.includes("worksheet-question-annotation:");
+        if ((key.startsWith("worksheet-inline-drawing:") || key.startsWith("worksheet-drawing:") || questionInk) && key.includes(attemptId)) throw new Error("Save or discard your unsaved drawing before finishing.");
       }
       await answers.finish();
       // Marking starts at the first question.
@@ -303,7 +304,10 @@ export function WorksheetAttempt({ moduleId, attemptId, bank, nativeToolbar, onB
             {cropIds.map((cropId, cropIndex) => {
               const crop = revision.crops[cropId];
               return crop
-                ? <QuestionCropImage as="figure" key={`${cropId}:${crop.assetId}`} assetId={crop.assetId} pixelSize={crop.pixelSize} alt={`Question ${part.label}, crop ${cropIndex + 1}`} seam={seams?.get(cropId)} />
+                ? <QuestionCropImage as="figure" key={`${pin.revisionId}:${cropId}:${crop.assetId}`} assetId={crop.assetId} pixelSize={crop.pixelSize} alt={`Question ${part.label}, crop ${cropIndex + 1}`} seam={seams?.get(cropId)}
+                    annotation={isNativeHost() && document.documentElement.classList.contains("native-tablet")
+                      ? { moduleId, key: JSON.stringify([moduleId, attemptId, pin.revisionId, cropId, crop.assetId]), editable: !finished && !finishing && !collapsed && !hidden }
+                      : undefined} />
                 : <p key={cropId} role="alert" className="question-sheet-note">A pinned question crop is unavailable.</p>;
             })}
             {!cropIds.length && !root && <p className="question-sheet-note">No crops yet</p>}

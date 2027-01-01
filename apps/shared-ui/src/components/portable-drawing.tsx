@@ -16,7 +16,8 @@ import { DialogOverlay, DialogHeader, DialogFooter } from "./ui/dialog";
 import { surfaceClass } from "./ui/surface";
 
 const PAPER_STYLES = { blank: "Blank", lined: "Lined", grid: "Grid" } as const;
-type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string; backgroundFileId?: string; inline?: { anchor: HTMLElement; signal: AbortSignal } };
+type Request = { moduleId: string; imageId: string; sourceId?: string | null; displayLabel?: string; backgroundFileId?: string; inline?: { anchor: HTMLElement; signal: AbortSignal };
+  annotationStore?: { load: () => InkDocument | null; save: (document: InkDocument) => void } };
 export type DrawingResult = { draftId?: string | null; status: "save" | "cancel" | "discarded"; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId: string | null; asCopy: boolean; hasChanges: boolean };
 // Like the Mac editor: keep the page width, crop the height to the ink plus a
 // 24pt margin (240pt when empty). The source keeps the whole paper.
@@ -94,6 +95,8 @@ async function showPortableDrawing(request: Request, background?: HTMLImageEleme
     const file = await call<{ bytes: number[] }>("read_file", { moduleId: request.moduleId, fileId: request.sourceId });
     const source: unknown = JSON.parse(new TextDecoder().decode(new Uint8Array(file.bytes)));
     initial = parseSource(source);
+  } else if (request.annotationStore) {
+    initial = request.annotationStore.load() ?? initial;
   }
   if (request.inline?.signal.aborted) return { status: "cancel", hasChanges: !!retained, expectedSourceId: base, asCopy: false } satisfies DrawingResult;
   return await new Promise<DrawingResult>(resolve => {
@@ -241,6 +244,12 @@ function PortableDrawing({ draft, request, initial, background, base, recovered,
     setSaving(true); setError("");
     try {
       const doc = parseInk({ ...current.current, version: 2 });
+      if (request.annotationStore) {
+        request.annotationStore.save(doc);
+        draft.discard();
+        finish({ status: "save", expectedSourceId: base, asCopy: false, hasChanges: true });
+        return;
+      }
       const sourceJson = JSON.stringify(background ? imageAnnotationSource(doc) : doc);
       const source = await call<FileType>("save_file", { moduleId: request.moduleId, bytes: Array.from(new TextEncoder().encode(sourceJson)), mimeType: "application/vnd.memnoter.drawing+json" });
       const png = await new Promise<Blob>((resolve, reject) => previewCanvas(doc, background).toBlob(b => b ? resolve(b) : reject(new Error("Preview failed")), "image/png"));
