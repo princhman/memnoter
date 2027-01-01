@@ -204,6 +204,8 @@ test("the date and module controls wait for a todo, and nothing moves when they 
   await pickModule();
   await controls.getByRole("button", { name: /^Date: / }).click();
   await page.getByRole("button", { name: "No date" }).click();
+  // Emptying the field needs it focused, and the picker is still handing that back.
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Add a todo");
   await composer().fill("");
   await shown(false);
   await composer().pressSequentially("Skim today");
