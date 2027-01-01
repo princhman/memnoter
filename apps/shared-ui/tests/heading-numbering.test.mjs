@@ -195,7 +195,7 @@ test("dragging a section keeps each section's numbering, through Undo and reopen
     await unfold(); await shows(start);
 
     const row = id => contents.locator(`[data-contents-section="${id}"]`);
-    await drag(row("b"), row("a")); await shows(moved);
+    await drag(row("b"), contents.locator('[data-contents-row="a"]')); await shows(moved);
     await page.getByRole("button", { name: "Undo", exact: true }).click(); await shows(start);
     const side = id => page.locator(`[data-sidebar-section="${id}"] button[title]`);
     await drag(side("b"), side("a")); await shows(moved);
