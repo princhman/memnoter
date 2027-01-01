@@ -486,18 +486,18 @@ test('a fresh install loads conversations for its verified sync account', async 
     assertionStatus = 503;
     await openMessages(page);
     await dialog.getByRole('button', { name: /Sent on this device/ }).waitFor();
-    assert.equal(await dialog.getByText(/Sign out of Sync/).count(), 0);
+    assert.equal(await dialog.getByRole('button', { name: 'Email me a code' }).count(), 0);
 
     await escape(page);
     assertionStatus = 403;
     await openMessages(page);
-    await dialog.getByText(/Sign out of Sync/).waitFor();
+    await dialog.getByRole('button', { name: 'Email me a code' }).waitFor();
     await dialog.getByRole('button', { name: /Sent on this device/ }).waitFor();
 
     await escape(page);
     deviceHasMessages = false;
     await openMessages(page);
-    await dialog.getByText(/Sign out of Sync/).waitFor();
+    await dialog.getByRole('button', { name: 'Email me a code' }).waitFor();
     await dialog.getByRole('button', { name: /Sent on this device/ }).waitFor({ state: 'hidden' });
   } finally { await page.close(); }
 });
