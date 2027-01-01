@@ -113,7 +113,7 @@ fn delete_module_data_inner(
     let tx = conn.transaction().map_err(db_err)?;
     let ownership = sync::ownership_mode(&tx)?;
     // Only surviving notes can retain files; the deleted history may be corrupt.
-    asset_refs::retain_all(&tx, Some(module_id))?;
+    asset_refs::retain_for_deletion(&tx, module_id)?;
     // Stored faces (including retired ones) also retain assets. Transfer shared
     // files to a surviving note; deleting the uploader must not break copies.
     files::assets::retain_card_refs(&tx, module_id)?;
@@ -150,8 +150,10 @@ fn delete_module_data_inner(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_err)?;
     for survivor in survivors.into_iter().filter(|_| local || !ownership) {
-        let doc = crate::worksheets::load(&tx, &survivor)?;
-        if matches!(crate::worksheets::read(&doc), Ok(None)) {
+        // An unreadable survivor may be a worksheet, so it keeps its PDFs too.
+        if crate::worksheets::load(&tx, &survivor)
+            .is_ok_and(|doc| matches!(crate::worksheets::read(&doc), Ok(None)))
+        {
             continue;
         }
         tx.execute(
@@ -281,7 +283,11 @@ fn delete_module_data_inner(
 pub fn delete_module(data_dir: &Path, db: &Db, module_id: String) -> CommandResult<()> {
     let files_dir = data_dir.join("files");
     let mut conn = db.lock()?;
-    crate::worksheets::read(&crate::worksheets::load(&conn, &module_id)?)?;
+    // Refuse notes from a newer version. One whose history is incomplete can't
+    // be opened or repaired here, so deleting it is the only way out.
+    if let Ok(doc) = crate::worksheets::load(&conn, &module_id) {
+        crate::worksheets::read(&doc)?;
+    }
     // Recorded first: if deleting fails halfway, reconciling finishes it.
     sync::record_module(&conn, &module_id, sync::VaultChange::Deleted)?;
     delete_module_data(&mut conn, &files_dir, &module_id)?;

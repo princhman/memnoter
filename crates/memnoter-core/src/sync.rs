@@ -3716,6 +3716,77 @@ mod tests {
         assert_eq!(cursor(&conn).unwrap(), 3);
     }
 
+    // A full download can bring the tail of a deleted note, whose start the
+    // server already dropped, before the vault entry that says it was deleted.
+    fn orphan_tail(text: &str) -> Vec<u8> {
+        let doc = Doc::new();
+        let content = doc.get_or_insert_text("t");
+        content.insert(&mut doc.transact_mut(), 0, "start");
+        let mut txn = doc.transact_mut();
+        content.insert(&mut txn, 5, text);
+        txn.encode_update_v1()
+    }
+
+    fn orphans_before_their_tombstones() -> (std::path::PathBuf, Connection) {
+        let (dir, mut conn) = db();
+        conn.execute_batch("insert into modules (id, name) values ('keep', 'Keep'); insert into contents values ('keep', X'');")
+            .unwrap();
+        enable(&mut conn, "{}").unwrap();
+        let entries = ["a", "b"].map(|doc| RemoteEntry {
+            seq: 1,
+            doc: doc.into(),
+            bytes: orphan_tail("tail"),
+        });
+        apply_remote(&mut conn, &dir.join("files"), entries.into(), 1).unwrap();
+        for id in ["a", "b"] {
+            assert!(module_exists(&conn, id).unwrap());
+            assert!(crate::worksheets::load(&conn, id).is_err());
+        }
+        (dir, conn)
+    }
+
+    #[test]
+    fn tombstones_remove_incomplete_notes_that_arrived_first() {
+        let (dir, mut conn) = orphans_before_their_tombstones();
+        let doc = Doc::new();
+        {
+            let modules = doc.get_or_insert_map(MODULES_MAP);
+            let documents = doc.get_or_insert_map(DOCUMENTS_MAP);
+            let mut txn = doc.transact_mut();
+            modules.insert(&mut txn, "a.deleted", true);
+            modules.insert(&mut txn, "b.deleted", true);
+            // Old document tombstones are replayed in the same pass.
+            let id = uuid::Uuid::new_v4().to_string();
+            documents.insert(&mut txn, id, r#"{"deleted":true}"#);
+        }
+        let vault = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        apply_remote(
+            &mut conn,
+            &dir.join("files"),
+            vec![RemoteEntry { seq: 2, doc: VAULT_DOC.into(), bytes: vault }],
+            2,
+        )
+        .unwrap();
+        assert!(!module_exists(&conn, "a").unwrap());
+        assert!(!module_exists(&conn, "b").unwrap());
+        assert!(module_exists(&conn, "keep").unwrap());
+        // Sync keeps working afterwards.
+        apply_remote(&mut conn, &dir.join("files"), vec![], 2).unwrap();
+    }
+
+    #[test]
+    fn incomplete_notes_can_be_deleted_and_do_not_block_other_deletions() {
+        let (dir, conn) = orphans_before_their_tombstones();
+        drop(conn);
+        let db = crate::open_db(&dir).unwrap();
+        for id in ["keep", "a", "b"] {
+            crate::delete_module(&dir, &db, id.into()).unwrap();
+        }
+        assert!(crate::modules(&db).unwrap().is_empty());
+    }
+
     #[test]
     fn remote_rename_and_delete() {
         let (_dir, mut conn) = db();
