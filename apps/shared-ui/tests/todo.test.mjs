@@ -152,8 +152,8 @@ test("a date typed at the end of a new todo becomes its due date", async () => {
 
 test("the date and module controls wait for a todo, and nothing moves when they come", async () => {
   await seed({ title: "Existing" });
-  // The controls hold room for any date this year. On New Year's Eve, tomorrow's
-  // label gains a year and outgrows it. This one has among the longest labels.
+  // The controls hold room for any date.
+  // This one has among the longest labels.
   await open("/todo", new Date(2026, 8, 29, 12));
   await row("Existing").waitFor();
   const controls = page.locator("[data-todo-controls]");

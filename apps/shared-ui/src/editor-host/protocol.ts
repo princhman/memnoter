@@ -77,6 +77,7 @@ export const EXEC_COMMANDS = {
   focusSection: true,
   scrollToHeading: true,
   scrollToOutlineBlock: true,
+  toggleSectionNumbering: false,
   find: true,
 } as const;
 export type ExecCommand = keyof typeof EXEC_COMMANDS;
@@ -141,7 +142,7 @@ export interface PdfReaderState {
 }
 
 export interface OutlineBlock { pos: number; text: string; }
-export interface Heading { id: string; level: number; text: string; pos: number; folded: boolean; number: string | null; blocks: OutlineBlock[] | null; }
+export interface Heading { id: string; level: number; text: string; pos: number; folded: boolean; number: string | null; blocks: OutlineBlock[] | null; numbering?: string | null; }
 export interface SectionCrumb { id: string; level: number; title: string; }
 export interface FocusableSection { pos: number; id: string; title: string; level: number; }
 export interface EditorState {

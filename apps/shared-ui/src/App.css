@@ -327,32 +327,33 @@ body {
     padding-left: 1.6rem;
 }
 
-/* Bullets cycle with depth, unless a list sets --bullet for itself and below. */
+/* Bullets cycle with depth, unless a list sets --bullet for itself and below.
+   A task item shows a checkbox, not a bullet, so it does not count as a level. */
 .tiptap ul {
     list-style-type: var(--bullet, disc);
 }
-.tiptap :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, circle);
 }
-.tiptap :is(ul, ol) :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, square);
 }
-.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, disc);
 }
-.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, circle);
 }
-.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, square);
 }
-.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, disc);
 }
-.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, circle);
 }
-.tiptap :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul {
+.tiptap li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) li:where(:not([data-task])) ul {
     list-style-type: var(--bullet, square);
 }
 

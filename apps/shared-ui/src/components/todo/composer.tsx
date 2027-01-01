@@ -3,7 +3,7 @@ import { Calendar, Flag, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { isComposingKey } from "@/lib/shortcuts";
 import { appStore } from "@/lib/store";
-import { parseTrailingDate } from "@/lib/todo-date";
+import { dateKey, parseTrailingDate } from "@/lib/todo-date";
 import { cn } from "@/lib/utils";
 import { DateControl } from "./date-control";
 import { dueLong, dueShort } from "./due-label";
@@ -99,12 +99,14 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
             {view.deadlineOn ? <><Flag className="size-3.5" />{dueShort(view.deadlineOn, today)}</> : undefined}
           </DateControl>
         )}
-        {/* Wide enough for any date this year, so the module beside it stays put. With
-            deadlines on, the deadline stays right beside the date instead. */}
+        {/* Wide enough for any date, so the module beside it stays put. With deadlines
+            on, the deadline stays right beside the date instead. */}
         <div className={cn("flex", deadlines ? !large && "-ml-1.5" : cn("justify-end", large ? "min-w-22" : "min-w-26"))}>
           <DateControl value={view.dueOn} today={today} open={dateOpen} onOpenChange={setDateOpen} onChange={setPicked} finalFocus={input}
             className={cn(view.typed && "text-control-accent")}>
-            {view.dueOn ? <><Calendar className="size-3.5" />{dueLong(view.dueOn, today)}</> : undefined}
+            {view.dueOn ? <><Calendar className="size-3.5" />
+              {/* A year makes the weekday too wide for the room held here, so say it as the row will. */}
+              {(view.dueOn.startsWith(dateKey(today).slice(0, 5)) ? dueLong : dueShort)(view.dueOn, today)}</> : undefined}
           </DateControl>
         </div>
         {large ? moduleControl : <span className="w-6" />}

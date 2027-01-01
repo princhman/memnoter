@@ -113,6 +113,9 @@ export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: 
   const arrived = new Map<number, ClozeContext>();
   const departed = new Map<number, string[]>();
   const taken = new Map<number, Set<string>>();
+  // The clozes each block already had, by the block's card id.
+  const live = new Map<unknown, Set<string>>(oldBlocks.filter(({ node }) => node.attrs.cardId && isCardBlock(node) && !node.type.spec.code)
+    .map(({ node }) => [node.attrs.cardId, new Set(clozeIdsOf(node).flatMap(({ id, from }) => from >= 0 ? [id] : []))]));
   for (const { node, pos } of oldBlocks) {
     const context = validatedClozeContext(node.attrs.clozeContext);
     if (!context || !isCardBlock(node) || node.type.spec.code) continue;
@@ -123,7 +126,14 @@ export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: 
       const at = textblockAt(tr.doc, tr.mapping.map(survivor));
       if (at !== null && at !== source && !existing.has(at)) added.add(at);
     }
-    for (const entry of clozeIdsOf(node, parseBlock(node))) {
+    const syntax = parseBlock(node);
+    const survives = ({ from, to }: { from: number; to: number }) =>
+      mapping.map(pos + 1 + to, -1) - mapping.map(pos + 1 + from, 1) === to - from;
+    const intact = ({ from, to }: { from: number; to: number }) => {
+      const cloze = syntax.clozes.find(({ inner }) => inner.from === from && inner.to === to);
+      return !!cloze && survives(cloze.open) && survives(cloze.close);
+    };
+    for (const entry of clozeIdsOf(node, syntax)) {
       if (entry.from < 0 || cut?.get(node.attrs.cardId)?.has(entry.id)) continue;
       const mapped = mapping.mapResult(pos + 1 + entry.from, 1);
       if (mapped.deletedAcross) continue;
@@ -132,6 +142,9 @@ export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: 
       const moved = clozeIdsOf($pos.parent).find(({ from }) => from === $pos.parentOffset);
       if (!moved) continue;
       const target = $pos.before();
+      // Text left over from a deleted cloze brings no context to one that was
+      // there before. A cloze that only moved, or was renumbered, keeps both braces.
+      if (moved.id !== entry.id && live.get($pos.parent.attrs.cardId)?.has(moved.id) && !intact(entry)) continue;
       let ids = taken.get(target);
       if (!ids) taken.set(target, ids = new Set());
       ids.add(moved.id);
@@ -153,9 +166,9 @@ export function carryClozeContext(tr: Transaction, mapping: Mapping, oldBlocks: 
   for (const [pos, locals] of departed) {
     const block = tr.doc.nodeAt(pos);
     if (!block?.isTextblock) continue;
-    const live = new Set(clozeIdsOf(block).flatMap(({ id, from }) => from >= 0 ? [id] : []));
+    const present = new Set(clozeIdsOf(block).flatMap(({ id, from }) => from >= 0 ? [id] : []));
     const rest = { ...validatedClozeContext(block.attrs.clozeContext) };
-    for (const local of locals) if (!live.has(local)) delete rest[local];
+    for (const local of locals) if (!present.has(local)) delete rest[local];
     write(pos, rest);
   }
 }

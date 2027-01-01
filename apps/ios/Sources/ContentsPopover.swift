@@ -203,6 +203,13 @@ private struct ContentsBrowser: View {
             }
         }
         .contentsRow(highlighted: current)
+        .contextMenu {
+            if let title = heading.numbering {
+                Button(title, systemImage: "list.number") {
+                    session.exec(.toggleSectionNumbering, ["id": heading.id])
+                }
+            }
+        }
     }
 
     private func blockRows(_ groups: [(heading: Heading, blocks: [OutlineBlock])],

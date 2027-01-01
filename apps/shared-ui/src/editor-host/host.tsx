@@ -37,7 +37,7 @@ import { wordDocumentSaveStatusStore } from "@/lib/word-document-session";
 import { imageStatusStore, flushAll } from "@/lib/write-lifecycle";
 import { flushPersistedViews } from "@/lib/view-persistence";
 import { headingMathLabel } from "@/lib/heading-label";
-import { headingNumbers, headingNumberingKey } from "@/lib/heading-numbering";
+import { headingNumbers, headingNumberingKey, sectionNumberingSwitch } from "@/lib/heading-numbering";
 import { editorOutline, editorOutlines, editorState, execEditor, outlineBlockGroups, readTodoCapture } from "./commands";
 
 import { editorFragment, focusedSidebarSection, liveSidebarSections } from "@/lib/sidebar-section-data";
@@ -391,7 +391,8 @@ export function Host() {
       const formatHeading = (item: ReturnType<typeof editorOutline>[number]) => {
         let text = "";
         editor.state.doc.nodeAt(item.pos)?.forEach(child => { text += child.type.name === "inlineMath" ? headingMathLabel(child.textContent) : child.textContent; });
-        return { ...item, text, number: numbers.get(item.pos) ?? null, blocks: blocks.get(item.pos) ?? null };
+        return { ...item, text, number: numbers.get(item.pos) ?? null, blocks: blocks.get(item.pos) ?? null,
+          numbering: isSchemaReadOnly(editor) ? null : sectionNumberingSwitch(editor.state, item.pos)?.title ?? null };
       };
       const outline = editorOutlines(editor);
       const headings = outline.headings.map(formatHeading);

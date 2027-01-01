@@ -91,6 +91,7 @@ enum ExecCommand: String, Codable {
     case focusSection = "focusSection"
     case scrollToHeading = "scrollToHeading"
     case scrollToOutlineBlock = "scrollToOutlineBlock"
+    case toggleSectionNumbering = "toggleSectionNumbering"
     case find = "find"
 }
 enum PdfCommand: String, Codable {
@@ -171,6 +172,7 @@ struct Heading: Codable, Identifiable {
     var folded: Bool = false
     var number: String? = nil
     var blocks: [OutlineBlock]? = nil
+    var numbering: String? = nil
 }
 struct SectionCrumb: Codable, Identifiable {
     var id: String = ""

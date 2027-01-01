@@ -17,20 +17,22 @@ export function figureNumbers(doc: Node, wholeNote: boolean) {
     : undefined]));
   const result = figures = new Map<number, string>();
   let chapter: number | undefined;
-  let withinChapter = 0;
+  // Counted per shown number: numbered sections each start at 1 again, and
+  // their figures must not repeat.
+  const withinChapter = new Map<string | undefined, number>();
   let total = 0;
 
   doc.descendants((node, pos) => {
     if (chapters.has(pos)) {
-      const next = chapters.get(pos);
-      if (next !== chapter) withinChapter = 0;
-      chapter = next;
+      chapter = chapters.get(pos);
     }
     if (node.type.name !== "image" && node.type.name !== "inlineImage") return;
-    result.set(pos, chapter === undefined ? String(total + 1) : `${numbers.get(chapter)}.${withinChapter + 1}`);
+    const label = chapter === undefined ? undefined : numbers.get(chapter);
+    const within = (withinChapter.get(label) ?? 0) + 1;
+    result.set(pos, label === undefined ? String(total + 1) : `${label}.${within}`);
     if (typeof node.attrs.caption === "string" && node.attrs.caption.trim()) {
       total++;
-      withinChapter++;
+      withinChapter.set(label, within);
     }
   });
 

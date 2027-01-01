@@ -11,6 +11,7 @@ import { GapCursor } from "@tiptap/pm/gapcursor";
 import { beginDrawing, commitDrawing, discardEmptyDrawing } from "./drawings";
 import { getFocusedSectionPath, getFocusedSectionRange, sectionFocusKey } from "../lib/section-focus.ts";
 import { currentSection } from "../lib/sections.ts";
+import { sectionNumberingSwitch } from "../lib/heading-numbering.ts";
 import { headingFoldKey, getFoldedRanges } from "../lib/heading-fold.ts";
 
 // TOC deliberately skips empty headings. Native focus still needs an opaque,
@@ -253,6 +254,13 @@ export function execEditor(editor: Editor, command: ExecCommand, args: Record<st
       commands.setTextSelection(block.pos + 2); // Start of the details summary.
       sectionToTop(editor, block.pos);
       return true;
+    }
+    case "toggleSectionNumbering": {
+      const heading = allHeadings(editor).find(item => item.id === args.id);
+      if (!heading) throw new Error("Unknown heading id");
+      const numbering = sectionNumberingSwitch(editor.state, heading.pos);
+      numbering?.run(editor.view);
+      return !!numbering;
     }
     case "fold":
     case "unfold":

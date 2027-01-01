@@ -124,6 +124,14 @@ test("numbered sections restart, follow their heading and are saved only while o
     assert.deepEqual(await numbers(), plain);
     assert.equal(await attributes(), 0);
     assert.deepEqual(await page.evaluate(() => window.figures()), ["1"]);
+
+    // Two numbered sections both start at heading 1; their figures do not repeat.
+    await page.evaluate(() => {
+      const section = title => `<h1>${title}</h1><h2>${title}1</h2><img src="x" data-caption="${title}">`;
+      editor.commands.setContent(section("A") + section("B"));
+      flip("A"); flip("B");
+    });
+    assert.deepEqual(await page.evaluate(() => window.figures()), ["1.1", "1.2"]);
   } finally { await browser?.close(); await server.close(); }
 });
 
