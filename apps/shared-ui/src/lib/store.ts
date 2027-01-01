@@ -44,6 +44,7 @@ type appState = {
   moduleNavigation: ModuleNavigationOverrides;
   autoCorrectPastedImages: boolean;
   swipeToNavigate: boolean;
+  readAloud: boolean;
   openNotesAsOutline: boolean;
   sidebarHeadingDepth: SidebarHeadingDepth;
   paragraphSpacing: ParagraphSpacing;
@@ -64,7 +65,7 @@ const SIDEBAR_HEADING_DEPTH_KEY = "app-preference:sidebarHeadingDepth";
 const PARAGRAPH_SPACING_KEY = "app-preference:paragraphSpacing";
 const MODULE_NAVIGATION_KEY = "app-preference:moduleNavigation";
 const SAVE_DEBOUNCE_MS = 250;
-const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline", "todoDeadlines", "hideClozeHighlights"] as const;
+const preferenceNames = ["learnAhead", "skipCardsCreatedToday", "autoplayAudio", "typeAnswer", "foldableBlocksInOutline", "sidebarSections", "swipeToNavigate", "openNotesAsOutline", "readAloud", "todoDeadlines", "hideClozeHighlights"] as const;
 type Preference = typeof preferenceNames[number];
 const preferenceKey = (name: Preference) => `app-preference:${name}`;
 
@@ -83,6 +84,7 @@ const defaultState: appState = {
   moduleNavigation: {},
   autoCorrectPastedImages: false,
   swipeToNavigate: true,
+  readAloud: false,
   openNotesAsOutline: false,
   sidebarHeadingDepth: 1,
   paragraphSpacing: "normal",
@@ -152,7 +154,7 @@ export function saveState() {
   window.clearTimeout(saveTimeout);
   saveTimeout = undefined;
   if (capabilities.nativeViewState) {
-    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, todoDeadlines: _deadlines, hideClozeHighlights: _clozes, ...viewState } = appStore.state;
+    const { skipCardsCreatedToday: _, openNotesAsOutline: _outline, readAloud: _speech, todoDeadlines: _deadlines, sidebarHeadingDepth: _depth, paragraphSpacing: _spacing, hideClozeHighlights: _clozes, ...viewState } = appStore.state;
     postNativeEvent("viewState", viewState);
     return;
   }
@@ -288,6 +290,10 @@ export function setModuleNavigationPreference(moduleId: string, name: ModuleNavi
 /** Labs: whether this module's notes open as a table of contents. The Labs switch turns it on for every module. */
 export function opensAsContents(state: appState, moduleId: string) {
   return state.openNotesAsOutline && moduleNavigationPreference(state, moduleId, "openNotesAsOutline");
+}
+
+export function setReadAloud(enabled: boolean) {
+  setPreference("readAloud", enabled);
 }
 
 export function setOpenNotesAsOutline(enabled: boolean) {

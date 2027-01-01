@@ -17,6 +17,8 @@ mod menu;
 mod navigation_swipe;
 #[cfg(target_os = "macos")]
 mod selection_limit;
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod speech;
 mod spelling;
 mod windows;
 mod sync_credentials;
@@ -234,6 +236,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            speech::read_aloud,
             #[cfg(target_os = "macos")]
             drawing::edit_drawing,
             #[cfg(target_os = "macos")]
