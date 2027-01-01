@@ -106,6 +106,26 @@ pub(crate) fn migrate(conn: &Connection) -> CommandResult<()> {
     .map_err(db_err)
 }
 
+pub(crate) fn remove_document_metadata(conn: &Connection, id: &str) -> CommandResult<()> {
+    remove_metadata(conn, "document_id=?1", id)
+}
+
+pub(crate) fn remove_module_metadata(conn: &Connection, module_id: &str) -> CommandResult<()> {
+    remove_metadata(
+        conn,
+        "document_id in (select id from documents where module_id=?1 and kind='recording')",
+        module_id,
+    )
+}
+
+fn remove_metadata(conn: &Connection, filter: &str, id: &str) -> CommandResult<()> {
+    for table in ["recording_transcripts", "recording_views", "recording_cuts", "recording_audio"] {
+        conn.execute(&format!("delete from {table} where {filter}"), [id])
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
 /// Files a finished recording. Repeating it after a crash is a no-op, and a
 /// recording whose module has gone is kept in Files without one.
 pub fn add_recording(

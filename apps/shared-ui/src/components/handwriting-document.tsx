@@ -21,7 +21,7 @@ import { decodeHandwriting, encodeHandwriting, MAX_PREVIEW_BYTES, type Handwriti
 import { inkBounds, paintInk, type InkCrop, type InkDocument, type InkPosition, type PaperStyle, type PortableInk } from "@/lib/portable-ink";
 import { IS_MAC } from "@/lib/platform";
 import { useNativeHistory } from "@/lib/native-history";
-import { openWordDocument } from "@/lib/word-document-session";
+import { openDocumentSession } from "@/lib/document-session";
 
 const PAGE_WIDTH = 1024;
 const MIN_ZOOM = .1, MAX_ZOOM = 4;
@@ -139,7 +139,7 @@ function storedViewport(id: string): HandwritingViewport | null {
 
 export function HandwritingDocument({ doc, leading, trailing, fullscreen = false }: ComponentProps<typeof PdfViewer>) {
   const navigate = useNavigate();
-  const [session] = useState(() => openWordDocument(doc));
+  const [session] = useState(() => openDocumentSession(doc));
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [model, setModel] = useState<Model>();
   const [header, setHeader] = useState<HTMLElement | null>(null);
@@ -274,7 +274,7 @@ function release(model: Model) {
   if ("preview" in model && model.preview) URL.revokeObjectURL(model.preview);
 }
 
-type Session = ReturnType<typeof openWordDocument>;
+type Session = ReturnType<typeof openDocumentSession>;
 type View = { x: number; y: number; zoom: number };
 
 function HandwritingCanvas({ model, session, docId, editable, owner, options }: {

@@ -95,9 +95,8 @@ function Recrop({ pdf, crop, name, onCancel, onSave }: { pdf: PDFDocumentProxy; 
     setSaving(true); setError("");
     try {
       const region = { x: rect[0], y: rect[1], width: rect[2], height: rect[3] };
-      const blob = await cropPdfCanvas(canvas.current, region);
-      const header = new DataView(await blob.arrayBuffer());
-      onSave({ ...crop, rect, blob, url: URL.createObjectURL(blob), pixelSize: [header.getUint32(16), header.getUint32(20)] });
+      const { blob, pixelSize } = await cropPdfCanvas(canvas.current, region);
+      onSave({ ...crop, rect, blob, url: URL.createObjectURL(blob), pixelSize });
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); setSaving(false); }
   };
   const big = rect[2] > 0.01 && rect[3] > 0.005;

@@ -37,10 +37,11 @@ function codeFence(text: string, minimum: number) {
 type MarkdownExportOptions = {
   file?: boolean;
   sourceForBlock?: (node: JSONContent, markdown: string) => string | undefined;
+  separatorForBlocks?: (previous: JSONContent, next: JSONContent) => string | undefined;
 };
 
 export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => string, options: MarkdownExportOptions = {}) {
-  const { file, sourceForBlock } = options;
+  const { file, sourceForBlock, separatorForBlocks } = options;
   const children = (node: JSONContent) => node.content ?? [];
   const plain = (node: JSONContent): string => node.text ?? children(node).map(plain).join("");
   const inline = (node: JSONContent) => file ? marked(children(node)) : children(node).map(render).join("");
@@ -79,7 +80,19 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
     }
     return output;
   }
-  const blocks = (node: JSONContent) => children(node).map(render).filter(Boolean).join("\n\n");
+  const blocks = (node: JSONContent) => {
+    let result = "";
+    let previous: JSONContent | undefined;
+    for (const child of children(node)) {
+      const rendered = render(child);
+      const markdown = node === doc ? sourceForBlock?.(child, rendered) ?? rendered : rendered;
+      if (!markdown) continue;
+      if (previous) result += (node === doc ? separatorForBlocks?.(previous, child) : undefined) ?? "\n\n";
+      result += markdown;
+      previous = child;
+    }
+    return result;
+  };
 
   function render(node: JSONContent): string {
     switch (node.type) {
@@ -178,10 +191,5 @@ export function jsonToMarkdown(doc: JSONContent, imagePath: (id: string) => stri
     }
   }
 
-  return sourceForBlock
-    ? children(doc).map(node => {
-        const markdown = render(node);
-        return sourceForBlock(node, markdown) ?? markdown;
-      }).filter(Boolean).join("\n\n")
-    : blocks(doc);
+  return blocks(doc);
 }

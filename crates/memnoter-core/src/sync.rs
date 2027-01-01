@@ -582,28 +582,20 @@ struct DocumentMetadata {
     history: Vec<String>,
 }
 
-fn document_entries(conn: &Connection) -> CommandResult<Vec<(String, String)>> {
-    conn.prepare("select id,module_id,name,coalesce(published_size,size),created_at,published_id,kind,history from documents")
-        .map_err(db_err)?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                DocumentMetadata {
-                    module: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    name: r.get(2)?,
-                    size: r.get(3)?,
-                    created_at: r.get(4)?,
-                    content_id: if editable_kind(&r.get::<_,String>(6)?).is_some() { r.get(5)? } else { None },
-                    history: serde_json::from_str(&r.get::<_,String>(7)?).unwrap_or_default(),
-                },
-            ))
-        })
-        .map_err(db_err)?
-        .map(|row| {
-            let (id, record) = row.map_err(db_err)?;
-            Ok((id, serde_json::to_string(&record).map_err(db_err)?))
-        })
-        .collect()
+const DOCUMENT_METADATA_SELECT: &str =
+    "select id,module_id,name,coalesce(published_size,size),created_at,published_id,kind,history from documents";
+
+fn decode_document_metadata(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, DocumentMetadata)> {
+    let kind: String = row.get(6)?;
+    let metadata = DocumentMetadata {
+        module: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        name: row.get(2)?,
+        size: row.get(3)?,
+        created_at: row.get(4)?,
+        content_id: if editable_kind(&kind).is_some() { row.get(5)? } else { None },
+        history: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
+    };
+    Ok((row.get(0)?, kind, metadata))
 }
 
 pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> CommandResult<()> {
@@ -617,20 +609,21 @@ pub(crate) fn record_document(conn: &Connection, id: &str, deleted: bool) -> Com
     {
         return Ok(());
     }
-    let record = if deleted {
-        "{\"deleted\":true}".to_owned()
+    let (kind, record) = if deleted {
+        let kind = conn
+            .query_row("select kind from documents where id=?1", [id], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(db_err)?;
+        (kind, "{\"deleted\":true}".to_owned())
     } else {
-        document_entries(conn)?
-            .into_iter()
-            .find(|(key, _)| key == id)
-            .ok_or("Document not found")?
-            .1
+        let (_, kind, metadata) = conn
+            .query_row(&format!("{DOCUMENT_METADATA_SELECT} where id=?1"), [id], decode_document_metadata)
+            .optional()
+            .map_err(db_err)?
+            .ok_or("Document not found")?;
+        (Some(kind), serde_json::to_string(&metadata).map_err(db_err)?)
     };
     let doc = load_vault(conn)?;
-    let kind: Option<String> = conn
-        .query_row("select kind from documents where id=?1", [id], |r| r.get(0))
-        .optional()
-        .map_err(db_err)?;
     let map_name = match kind.as_deref() {
         Some("pdf") => DOCUMENTS_MAP,
         Some(kind) => {
@@ -774,15 +767,7 @@ pub(crate) fn record_transcript(conn: &Connection, id: &str) -> CommandResult<()
     let state: String = conn
         .query_row("select state from recording_transcripts where document_id=?1", [id], |r| r.get(0))
         .map_err(db_err)?;
-    let doc = load_vault(conn)?;
-    let map = doc.get_or_insert_map(TRANSCRIPTS_MAP);
-    let update = {
-        let mut txn = doc.transact_mut();
-        map.insert(&mut txn, id, state);
-        txn.encode_update_v1()
-    };
-    save_vault(conn, &doc)?;
-    push_outbox(conn, VAULT_DOC, &update)
+    record_entry(conn, TRANSCRIPTS_MAP, id, state)
 }
 
 fn reconcile_transcripts(conn: &Connection, doc: &Doc) -> CommandResult<()> {
@@ -2038,17 +2023,16 @@ fn seed(conn: &Connection, scoped_deletes: Option<&[String]>) -> CommandResult<(
         }
     }
     {
-        for (id, record) in document_entries(conn)? {
+        let mut stmt = conn.prepare(DOCUMENT_METADATA_SELECT).map_err(db_err)?;
+        let rows = stmt.query_map([], decode_document_metadata).map_err(db_err)?;
+        for row in rows {
+            let (id, kind, metadata) = row.map_err(db_err)?;
             if file_gone(conn, &id)?
                 || (scoped_deletes.is_some() && crate::pdf_annotations::is_retired(conn, &id)?)
             {
                 continue;
             }
-            let kind: String = conn
-                .query_row("select kind from documents where id=?1", [&id], |r| {
-                    r.get(0)
-                })
-                .map_err(db_err)?;
+            let record = serde_json::to_string(&metadata).map_err(db_err)?;
             let map_name = editable_kind(&kind).map_or(DOCUMENTS_MAP, |entry| entry.vault_map);
             let map = doc.get_or_insert_map(map_name);
             map.insert(&mut doc.transact_mut(), id, record);

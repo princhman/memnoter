@@ -178,14 +178,8 @@ fn trim(file: &[u8]) -> (usize, Option<usize>) {
 pub fn decode_wav(path: &Path) -> Result<Vec<u8>, String> {
     let mut wav = decode_after(path, 44)?;
     let size = (wav.len() - 44) as u32;
-    let format = words_le(&[16, 0x0001_0001, RATE as u32, 2 * RATE as u32, 0x0010_0002]);
-    let header = [&b"RIFF"[..], &(36 + size).to_le_bytes(), b"WAVEfmt ", &format, b"data", &size.to_le_bytes()].concat();
-    wav[..44].copy_from_slice(&header);
+    wav[..44].copy_from_slice(&super::store::wav_header(size));
     Ok(wav)
-}
-
-fn words_le(values: &[u32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
 /// Reads an .m4a file, with or without the extension, as 16-bit 16 kHz mono.

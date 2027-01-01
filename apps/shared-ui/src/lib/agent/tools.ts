@@ -1,7 +1,7 @@
 // Memnoter's tools for the chat agent. Each call is planned first, so the
 // approval check knows what it would change before anything happens.
 import { arrangeSlides, createFile, fileSource, saveFile, slideOrder } from "./files.ts";
-import { flushOpenDocument } from "../word-document-session.ts";
+import { flushOpenDocument } from "../document-session.ts";
 import { call, fileUrl } from "../backend.ts";
 import { blockCards, blockMarkdown, listBlocks, preview, richContent, type Block, type NoteOperation } from "./note-blocks.ts";
 import { editNote, openEditor, previewNoteEdit, readNote, type NoteEffect, type NoteHost } from "./notes.ts";

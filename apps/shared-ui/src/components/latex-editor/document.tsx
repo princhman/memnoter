@@ -1,3 +1,4 @@
+import type { DocumentViewerProps } from "@/lib/file-viewer";
 import { ArrowLeft } from "lucide-react";
 import { ToolButton } from "@/components/ui/tool-button";
 import { documentDownloadName } from "@/lib/document-kinds";
@@ -6,16 +7,14 @@ import { isNewLatexDocument, openedNewLatexDocument } from "@/lib/latex/new-docu
 import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { EditorView } from "@codemirror/view";
-import { openWordDocument } from "@/lib/word-document-session";
+import { openDocumentSession } from "@/lib/document-session";
 import { renameDocument, revealOrDownloadDocument } from "@/lib/documents";
 import { packProject, unpackProject, rememberProjectArchive } from "@/lib/latex/archive";
 import { projectSaver } from "@/lib/latex/save";
 import type { LatexProject } from "@/lib/latex/project";
-import type { PdfViewer } from "@/components/latex-pdf-viewer";
-import type { ComponentProps } from "react";
 import LatexEditor from ".";
 type Loaded = { project: LatexProject; bytes: Uint8Array; revision: number };
-type Session = ReturnType<typeof openWordDocument>;
+type Session = ReturnType<typeof openDocumentSession>;
 // Format adapter only: the shared session owns the lease, failed bytes and retries.
 function viewModel(loaded: Loaded, session: Session) {
   const { project, bytes } = loaded, initial = { files: new Map(project.files), main: project.mainFile };
@@ -51,10 +50,10 @@ function viewModel(loaded: Loaded, session: Session) {
     dispose: () => { worker?.dispose(); worker = undefined; },
   };
 }
-export function LatexDocument({ doc, leading, trailing, fullscreen }: ComponentProps<typeof PdfViewer>) {
+export function LatexDocument({ doc, leading, trailing, fullscreen }: DocumentViewerProps) {
   const navigate = useNavigate();
   const [newDocument, setNewDocument] = useState(() => isNewLatexDocument(doc.id));
-  const [session] = useState(() => openWordDocument(doc));
+  const [session] = useState(() => openDocumentSession(doc));
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [loaded, setLoaded] = useState<Loaded>();
   const [error, setError] = useState<string>();

@@ -338,8 +338,8 @@ test('pending Word saves stay quiet and failed saves show a retry', async () => 
     await page.clock.pauseAt(new Date(clockStart.getTime() + 60_000));
     const setStatus = async value => {
       await page.evaluate(async value => {
-        const { wordDocumentSaveStatusStore } = await import('/src/lib/word-document-session.ts');
-        wordDocumentSaveStatusStore.setState(() => value);
+        const { documentSaveStatusStore } = await import('/src/lib/document-session.ts');
+        documentSaveStatusStore.setState(() => value);
       }, value);
       await page.clock.runFor(32);
     };
@@ -391,8 +391,8 @@ test('typing survives a delayed stale list receipt after two Word saves', async 
     await page.locator('.layout-page').first().waitFor();
     await page.waitForFunction(() => !document.querySelector('.word-loading'));
     const flush = () => page.evaluate(async () => {
-      const { openWordDocument } = await import('/src/lib/word-document-session.ts');
-      return openWordDocument(window.wordRecord).flush(true);
+      const { openDocumentSession } = await import('/src/lib/document-session.ts');
+      return openDocumentSession(window.wordRecord).flush(true);
     });
     await page.locator('.layout-page').getByText('Authored navy title', { exact: true }).last().click();
     await page.waitForFunction(() => {

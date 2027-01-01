@@ -17,7 +17,7 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
       id: "reading", name: "Reading.markdown", moduleId: "", moduleName: "", size: 30,
       pageCount: null, available: true, kind: "markdown", contentId: "original", createdAt: 0,
     };
-    const original = "---\r\ntag: draft\r\n---\r\n\r\n# Reading\r\n\r\nA :: B {{plain}}\r\n\r\n- [ ] Read it\r\n\r\n<div>Keep this HTML</div>\r\n\r\n```js title=\"A\"\r\nsame\r\n```\r\n\r\n```js title=\"B\"\r\nsame\r\n```\r\n";
+    const original = "---\r\ntag: draft\r\n---\r\n\r\n# Reading\r\nA :: B {{plain}}\r\n \t\r\n\r\n- [ ] Read it\r\n\r\n<div>Keep this HTML</div>\r\n\r\n```js title=\"A\"\r\nsame\r\n```\r\n\r\n```js title=\"B\"\r\nsame\r\n```\r\n";
     let saved = original;
     const writes = [];
     const reveals = [];
@@ -122,7 +122,7 @@ test("edits an unassigned Markdown file through Files and saves its UTF-8 bytes"
     const afterDelete = revealed();
     await reveal.click();
     await afterDelete;
-    assert.ok(saved.includes('title="B"') && !saved.includes('title="A"'), saved);
+    assert.ok(saved.includes('<div>Keep this HTML</div>\r\n\r\n```js title="B"') && !saved.includes('title="A"'), saved);
 
     // Cutting and pasting a whole block keeps its source too.
     await editor.evaluate(element => {

@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, type RefObject } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { registerCommand } from "@/lib/commands";
 import { documentKinds } from "@/lib/document-kinds";
-import type { DocumentRecord } from "@/lib/documents";
+import type { DocumentViewerProps } from "@/lib/file-viewer";
 import {
   openBesideQuestionsLabel, openBesideWorksheetLabel, openPdfDestination,
   pdfDestinationActions, pdfDestinationLabels, pdfDestinations, runPdfDestinationShortcut,
-  type PdfDestination, type PdfDestinationHandlers, type PdfPaneOrigin,
+  type PdfDestination, type PdfDestinationHandlers,
 } from "@/lib/pdf-destinations";
 import { readOpenWorksheet } from "@/lib/pdf-pane";
 import { IS_IOS } from "@/lib/platform";
@@ -21,16 +21,8 @@ export function useDocumentDestinations({
   doc, root, fullscreen = false, filesPreview = false, notePane = false,
   paneModuleId, originPane, nativeTools = false, worksheetReference = false,
   saveViewBeforeMove, onError, questionsEnabled,
-}: {
-  doc: DocumentRecord;
+}: DocumentViewerProps & {
   root: RefObject<HTMLDivElement | null>;
-  fullscreen?: boolean;
-  filesPreview?: boolean;
-  notePane?: boolean;
-  paneModuleId?: string;
-  originPane?: PdfPaneOrigin;
-  nativeTools?: boolean;
-  worksheetReference?: boolean;
   saveViewBeforeMove?: () => void;
   onError: (error: unknown) => void;
   questionsEnabled: boolean;

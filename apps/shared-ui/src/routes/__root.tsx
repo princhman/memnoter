@@ -42,7 +42,7 @@ import { setSidePanelHeaderSlot, useDockedPanelWidth } from "@/lib/side-panel";
 import { ActiveEditorProvider } from "@/lib/active-editor-context";
 import { UndoRedo } from "@/components/undo-redo";
 import { LectureButton } from "@/components/lecture-button";
-import { useSavedRecordingToasts } from "@/lib/lecture";
+import { useRecordingEvents } from "@/lib/lecture";
 import { FindBar } from "@/components/find-bar";
 import { CommandPalette } from "@/components/command-palette";
 import { IconTooltip } from "@/components/icon-tooltip";
@@ -203,7 +203,7 @@ const NormalRootLayout = () => {
   const sidebarOpen = useSelector(appStore, (state) => state.sidebarOpen);
   const navigate = useNavigate();
   const router = useRouter();
-  useSavedRecordingToasts(navigate);
+  useRecordingEvents(navigate);
   const sectionScope = useModuleSectionScope();
   const navigateSection = useModuleSectionNavigation();
   useCommand({ ...action("navigation.review"), icon: Layers, keywords: ["flashcards"],

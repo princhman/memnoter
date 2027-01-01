@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -497,22 +497,16 @@ pub fn run_step(mut command: Command, cancel: &Cancel, limit: Duration) -> Resul
             let _ = done.send(());
         });
     }
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if cancel.load(Ordering::SeqCst) || started.elapsed() >= limit {
-            super::kill_tree(child.id());
-            let _ = child.wait();
-            check(cancel)?;
-            return Err(Failure::Installer);
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    let Some(status) = super::wait_until(&mut child, limit, &|| cancel.load(Ordering::SeqCst))? else {
+        check(cancel)?;
+        return Err(Failure::Installer);
     };
     // A child it left behind can hold a pipe open.
     for _ in 0..2 {
-        let _ = read.recv_timeout(Duration::from_secs(2));
+        if read.recv_timeout(Duration::from_secs(2)).is_err() {
+            super::kill_group(child.id());
+            break;
+        }
     }
     let text = String::from_utf8_lossy(&kept.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
     Ok((status, text))
@@ -896,6 +890,21 @@ mod tests {
         ] {
             assert_eq!(reason(words), failure, "{words}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_step_captures_bounded_output_and_reports_a_timeout() {
+        let cancel = Cancel::default();
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 32768 /dev/zero; printf tail; exit 7"]);
+        let (status, output) = run_step(command, &cancel, Duration::from_secs(5)).unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(output.len() <= 8192 && output.ends_with("tail"));
+
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        assert_eq!(run_step(command, &cancel, Duration::from_millis(50)).unwrap_err(), Failure::Installer);
     }
 
     #[cfg(target_os = "linux")]

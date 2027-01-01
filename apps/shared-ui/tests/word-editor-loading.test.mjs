@@ -85,10 +85,10 @@ test('Word shows a sealed first page before the complete layout without changing
     await page.goto(`http://localhost:${server.httpServer.address().port}/files/word`);
     for (let revision = 1; revision <= 2; revision++) {
       if (revision === 2) await page.evaluate(async () => {
-        const { openWordDocument } = await import('/src/lib/word-document-session.ts');
+        const { openDocumentSession } = await import('/src/lib/document-session.ts');
         window.firstPageReceipts = [];
         window.openingRecord.contentId = 'v2';
-        await openWordDocument(window.openingRecord).refresh(window.openingRecord);
+        await openDocumentSession(window.openingRecord).refresh(window.openingRecord);
       });
       await page.waitForFunction(() => window.firstPageReceipts.length > 0 && document.querySelectorAll('.layout-page').length === 40 && !document.querySelector('.word-loading'));
       const receipt = await page.evaluate(() => ({ first: window.firstPageReceipts.at(-1), final: window.openingLines() }));

@@ -3,7 +3,7 @@ import { fromBase64, toBase64 } from "../base64.ts";
 import { addDocumentBytes, publishDocument, readDocumentContent, saveDocumentContent, type DocumentRecord } from "../documents.ts";
 import { queryClient } from "../query-client.ts";
 import { documentsKey } from "../use-documents.ts";
-import { flushOpenDocument } from "../word-document-session.ts";
+import { flushOpenDocument } from "../document-session.ts";
 import { assertWritable, writeOperation } from "../write-lifecycle.ts";
 
 type Format = "docx" | "pptx" | "markdown";
