@@ -20,7 +20,8 @@
 .note-image-host [data-resize-handle$="left"] { left: 0; }
 .note-image-host [data-resize-handle$="right"] { right: 0; }
 
-[data-annotating] > :is(img, .worksheet-question-ink) { visibility: hidden; }
+[data-annotating]:not([data-annotation-ink-only]) > img,
+[data-annotating] > .worksheet-question-ink { visibility: hidden; }
 [data-annotating] canvas {
   border-radius: 0.4rem;
   outline: 2px solid var(--control-accent);

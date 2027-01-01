@@ -89,11 +89,11 @@ function NearbyCrop({ assetId, alt, seam, onLoad, as: Container = "div", annotat
     style={{ marginTop: annotation ? undefined : seam, backgroundColor: adapted ? undefined : "white" }}
     onLoad={event => onLoad?.(event.currentTarget)} onError={() => setFailed(true)} />;
   return <Container className={Container === "figure" ? "question-sheet-crop w-fit max-w-full" : "question-sheet-crop"}>
-    {annotation ? <AnnotatedCrop owner={annotation} assetId={assetId} alt={alt} seam={seam}>{crop}</AnnotatedCrop> : crop}
+    {annotation ? <AnnotatedCrop owner={annotation} alt={alt} seam={seam}>{crop}</AnnotatedCrop> : crop}
   </Container>;
 }
 
-function AnnotatedCrop({ owner, assetId, alt, seam, children }: { owner: NonNullable<CropProps["annotation"]>; assetId: string; alt: string; seam?: string; children: ReactNode }) {
+function AnnotatedCrop({ owner, alt, seam, children }: { owner: NonNullable<CropProps["annotation"]>; alt: string; seam?: string; children: ReactNode }) {
   const storageKey = `worksheet-question-annotation:${owner.key}`;
   const load = () => {
     const saved = localStorage.getItem(storageKey);
@@ -131,7 +131,8 @@ function AnnotatedCrop({ owner, assetId, alt, seam, children }: { owner: NonNull
   }, [ink]);
   const edit = async () => {
     const anchor = surface.current;
-    if (!anchor || session.current || !owner.editable || !anchor.querySelector("img")?.naturalWidth) return;
+    const image = anchor?.querySelector("img");
+    if (!anchor || session.current || !owner.editable || !image?.naturalWidth) return;
     const controller = new AbortController();
     session.current = controller;
     setBusy(true);
@@ -140,9 +141,9 @@ function AnnotatedCrop({ owner, assetId, alt, seam, children }: { owner: NonNull
       await writeOperation(async permit => {
         const { openPortableDrawing } = await import("./portable-drawing");
         await openPortableDrawing({
-          moduleId: owner.moduleId, imageId: storageKey, backgroundFileId: assetId,
+          moduleId: owner.moduleId, imageId: storageKey,
           inline: { anchor, signal: controller.signal },
-          annotationStore: { load, save(document) {
+          annotationStore: { width: image.naturalWidth, height: image.naturalHeight, load, save(document) {
             assertWritable(permit);
             localStorage.setItem(storageKey, JSON.stringify(imageAnnotationSource(document)));
             setInk(document);
