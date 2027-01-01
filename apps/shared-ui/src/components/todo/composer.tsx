@@ -1,16 +1,17 @@
 import { useSelector } from "@tanstack/react-store";
 import { Calendar, Flag, Plus } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { isComposingKey } from "@/lib/shortcuts";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { appStore } from "@/lib/store";
 import { parseTrailingDate } from "@/lib/todo-date";
+import { withoutMentions, type TodoText } from "@/lib/todo-mentions";
+import type { Todo } from "@/lib/todos";
 import { cn } from "@/lib/utils";
 import { DateControl } from "./date-control";
 import { dueLong, dueShort } from "./due-label";
-import { HighlightField } from "./highlight-field";
+import { TodoField } from "./field";
 import { ModuleControl } from "./module-control";
 
-export type ComposedTodo = { title: string; dueOn?: string; deadlineOn?: string; moduleId?: string };
+export type ComposedTodo = Pick<Todo, "title" | "mentions" | "dueOn" | "deadlineOn" | "moduleId">;
 
 // As long as the controls' opacity transition.
 const FADE_MS = 120;
@@ -25,13 +26,13 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
   chooseModule?: boolean;
   large?: boolean;
   initialTitle?: string;
-  inputRef?: RefObject<HTMLInputElement | null>;
+  inputRef?: RefObject<HTMLElement | null>;
   onSubmit: (todo: ComposedTodo) => void;
   onArrowDown?: () => void;
 }) {
-  const ownRef = useRef<HTMLInputElement>(null);
+  const ownRef = useRef<HTMLElement>(null);
   const input = inputRef ?? ownRef;
-  const [value, setValue] = useState(initialTitle);
+  const [value, setValue] = useState<TodoText>(() => ({ title: initialTitle, mentions: [] }));
   // A date picked by hand, or null for "No date", wins over the typed words.
   const [picked, setPicked] = useState<string | null>();
   const [chosenModule, setChosenModule] = useState<string>();
@@ -40,10 +41,10 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
   const [pickedDeadline, setPickedDeadline] = useState<string>();
   const [deadlineOpen, setDeadlineOpen] = useState(false);
   const deadlineOn = deadlines ? pickedDeadline : undefined;
-  const parsed = picked === undefined ? parseTrailingDate(value, today) : null;
+  const parsed = picked === undefined ? parseTrailingDate(withoutMentions(value), today, value.title) : null;
   const dueOn = picked === undefined ? parsed?.dueOn ?? defaultDueOn : picked ?? undefined;
   // On the page the controls stay out of the way until there is a todo to date.
-  const shown = large || !!value;
+  const shown = large || !!value.title;
   // While they fade out they keep what they showed.
   const held = useRef({ dueOn, deadlineOn, moduleId: chosenModule, typed: !!parsed });
   if (shown) held.current = { dueOn, deadlineOn, moduleId: chosenModule, typed: !!parsed };
@@ -66,16 +67,17 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
     setChosenModule(undefined);
   };
   const submit = () => {
-    const title = (parsed?.title ?? value).trim();
+    const title = (parsed?.title ?? value.title).trim();
     if (!title) return;
-    onSubmit({ title, dueOn, deadlineOn, moduleId: moduleId ?? (chooseModule ? chosenModule : undefined) });
-    setValue("");
+    onSubmit({ title, mentions: value.mentions.length ? value.mentions : undefined, dueOn, deadlineOn, moduleId: moduleId ?? (chooseModule ? chosenModule : undefined) });
+    setValue({ title: "", mentions: [] });
     reset();
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (isComposingKey(event.nativeEvent)) return;
-    if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) { event.preventDefault(); submit(); }
-    else if (event.key === "ArrowDown" && onArrowDown) { event.preventDefault(); onArrowDown(); }
+    if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) submit();
+    else if (event.key === "ArrowDown" && onArrowDown) onArrowDown();
+    else return false;
+    return true;
   };
 
   const moduleControl = chooseModule && <ModuleControl value={view.moduleId} onChange={setChosenModule} finalFocus={input} />;
@@ -83,9 +85,9 @@ export function TodoComposer({ today, defaultDueOn, moduleId, chooseModule = fal
   return (
     <div data-todo-composer className={cn("@container flex items-center gap-2.5 rounded-lg px-2", large ? "h-11 text-base" : "h-9 text-sm")}>
       <Plus aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-      <HighlightField ref={input as RefObject<HTMLInputElement | HTMLTextAreaElement | null>} value={value} highlight={parsed}
-        className={cn("flex-1", large ? "leading-6" : "leading-5")} placeholder="Add a todo" aria-label="Add a todo"
-        onChange={event => { setValue(event.target.value); if (!event.target.value) reset(); }} onKeyDown={onKeyDown} />
+      <TodoField fieldRef={input} value={value} highlight={parsed} moduleId={moduleId ?? chosenModule}
+        className={cn("flex-1", large ? "leading-6" : "leading-5")} label="Add a todo" placeholder="Add a todo"
+        onChange={next => { setValue(next); if (!next.title) reset(); }} onKeyDown={onKeyDown} />
       {/* On the page each control holds its place in the rows' columns: module, deadline,
           date, then an empty menu column. Quick capture has no list to line up with, so
           its last glyph is as far in as the plus is. */}

@@ -1,3 +1,4 @@
+import type { Editor } from "@tiptap/core";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { startOfDay, subscribeDay } from "@/lib/day-clock";
 import { dateKey } from "@/lib/todo-date";
@@ -14,8 +15,10 @@ export function TodoPage({ moduleId, onlyToday = false }: { moduleId?: string; o
   const { todos, isPending, error } = useTodos();
   const day = useDay();
   const today = useMemo(() => new Date(day), [day]);
-  const composer = useRef<HTMLInputElement>(null);
-  useEffect(() => composer.current?.focus({ preventScroll: true }), []);
+  const composer = useRef<HTMLElement & { editor?: Editor }>(null);
+  // Through the editor, which places its caret now. Left to itself it does so
+  // later, and that scrolls a list Back has just put back.
+  useEffect(() => composer.current?.editor?.view.focus(), []);
 
   return (
     <div className="mx-auto max-w-(--page-width) px-3 pb-10">
