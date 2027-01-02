@@ -395,3 +395,91 @@ test('worksheet image paste follows its destination through edits during upload'
   await answer.locator('.node-image').waitFor({ state: 'attached' });
   assert.equal(await answer.evaluate(node => node.editor.state.doc.firstChild.textContent), 'Earlier Target');
 });
+
+test('worksheet annotations can be reopened before their preview syncs', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const Y = await import('yjs');
+  const { imageAnnotationSource } = await import('../src/lib/portable-ink.ts');
+  const doc = new Y.Doc();
+  const image = new Y.XmlElement('image');
+  image.setAttribute('fileId', 'original');
+  image.setAttribute('imageId', 'answer-image');
+  image.setAttribute('annotationVersion', 1);
+  image.setAttribute('drawing', { version: 1, sourceId: 'ink', previewId: 'missing-preview' });
+  doc.getXmlFragment('default').insert(0, [image]);
+  const documentBytes = [...Y.encodeStateAsUpdate(doc)];
+  doc.destroy();
+  const ink = JSON.stringify(imageAnnotationSource({
+    version: 2, nativeData: '', paperStyle: 'blank', width: 320, height: 120,
+    portable: { version: 1, strokes: [{ tool: 'pen', color: '#000000', width: 5, points: [{ x: 25, y: 25, pressure: 1 }] }] },
+  }));
+  await page.addInitScript(({ documentBytes, ink }) => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    localStorage.setItem('app-state', JSON.stringify({ modulePageByModule: { recovery: 'questions' } }));
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 120;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#0000ff';
+    context.fillRect(0, 0, 320, 120);
+    window.originalImage = canvas.toDataURL();
+    const bank = {
+      questions: { q: { title: 'A1', order: 0, revisionId: 'r' } },
+      revisions: { r: { questionId: 'q', rootPartId: 'p', parts: { p: { label: '', cropIds: [] } }, crops: {} } },
+      attempts: { a: { title: 'Sync worksheet', questions: [{ questionId: 'q', revisionId: 'r' }] } },
+      answers: {},
+    };
+    window.installTestBridge({ tauri: { invoke: async (command, args) => {
+      if (command === 'plugin:window|is_fullscreen') return false;
+      if (command.startsWith('plugin:')) return 1;
+      if (command === 'modules') return [{ id: 'recovery', name: 'Recovery' }];
+      if (command === 'question_bank_enabled') return true;
+      if (command === 'question_bank_get') return bank;
+      if (command === 'worksheet_answer_documents_load') {
+        return args.leafPartIds.map(() => ({ document: documentBytes, expected: 'base', plainText: null }));
+      }
+      if (command === 'resolve_card_image') {
+        if (args.fileId === 'original') return window.originalImage;
+        if (args.fileId === 'missing-preview') throw new Error('Waiting for sync');
+      }
+      if (command === 'read_file') {
+        if (args.fileId === 'ink') return { bytes: [...new TextEncoder().encode(ink)] };
+        if (args.fileId === 'original') {
+          const original = await fetch(window.originalImage);
+          return { bytes: [...new Uint8Array(await original.arrayBuffer())], file_type: 'image/png' };
+        }
+      }
+      if (command === 'get_content') return { state: [], updates: [], files: [] };
+      if (command === 'sync_status') return { enabled: false, account: null };
+      return [];
+    } } });
+  }, { documentBytes, ink });
+  await page.goto(url + '/recovery');
+  await page.getByRole('button', { name: /^Resume Sync worksheet/ }).click();
+  const original = page.locator('.worksheet-answer-input .note-image-host img').first();
+  await original.waitFor();
+  await page.waitForFunction(() => document.querySelector('.worksheet-answer-input img')?.naturalWidth === 320);
+  assert.equal(await original.getAttribute('src'), await page.evaluate(() => window.originalImage));
+  await original.click();
+  await page.getByRole('button', { name: 'Image actions' }).click();
+  await page.getByRole('menuitem', { name: 'Edit annotation' }).click();
+  const canvas = page.getByLabel('Image annotation canvas');
+  await canvas.waitFor();
+  await canvas.evaluate(element => {
+    const context = element.getContext('2d');
+    const sample = (x, y) => [...context.getImageData(x / 320 * element.width, y / 120 * element.height, 1, 1).data];
+    if (sample(25, 25)[2] !== 0 || sample(70, 50)[2] !== 255) throw new Error('Expected editable ink over the original image');
+  });
+  const bounds = await canvas.boundingBox();
+  await page.mouse.move(bounds.x + 35, bounds.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 70, bounds.y + 45, { steps: 4 });
+  await page.mouse.up();
+  await page.getByRole('toolbar', { name: 'Ink' }).getByRole('button', { name: 'Close', exact: true }).click();
+  await canvas.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('portable-ink:'));
+    return JSON.parse(localStorage.getItem(key)).document.kind;
+  }), 'image-annotation');
+});

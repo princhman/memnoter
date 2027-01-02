@@ -56,6 +56,18 @@ export function parseInk(value: unknown): InkDocument {
   const paperStyle = v.paperStyle === "lined" || v.paperStyle === "grid" ? v.paperStyle : "blank";
   return { paperStyle, version: v.version, nativeData: v.nativeData, width: v.width, height: v.height, geometry: typeof v.geometry === "string" ? v.geometry : null, portable: { version: ink.version, strokes } };
 }
+
+export function imageAnnotationSource(document: InkDocument) {
+  // Standalone drawing editors must reject this source. Only the annotation
+  // editor can edit these strokes with their original image behind them.
+  return { kind: "image-annotation", version: 1, ink: document } as const;
+}
+
+export function parseImageAnnotation(value: unknown): InkDocument {
+  const annotation = record(value);
+  return parseInk(annotation.kind === "image-annotation" && annotation.version === 1 ? annotation.ink : value);
+}
+
 function maskPath(elements: MaskElement[]): Path2D {
   const path = new Path2D();
   for (const e of elements) {

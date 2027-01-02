@@ -35,6 +35,12 @@ export const SavedImage = Image.extend({
       fileId: { default: null, parseHTML: el => el.getAttribute("data-file-id"), renderHTML: attrs => attrs.fileId ? { "data-file-id": attrs.fileId } : {} },
       imageId: { default: null, parseHTML: el => el.getAttribute("data-image-id"), renderHTML: attrs => attrs.imageId ? { "data-image-id": attrs.imageId } : {} },
       drawing: { default: null, parseHTML: el => { try { return JSON.parse(el.getAttribute("data-drawing") || "null"); } catch { return null; } }, renderHTML: attrs => attrs.drawing ? { "data-drawing": JSON.stringify(attrs.drawing) } : {} },
+      // Older worksheet editors must stop before offering standalone drawing tools.
+      annotationVersion: {
+        default: null,
+        parseHTML: el => el.getAttribute("data-image-annotation") === "1" ? 1 : null,
+        renderHTML: attrs => attrs.annotationVersion === 1 ? { "data-image-annotation": "1" } : {},
+      },
       masks: { default: [], parseHTML: el => { try { return validMasks(JSON.parse(el.getAttribute("data-occlusion-masks") || "[]")); } catch { return []; } }, renderHTML: attrs => ({ "data-occlusion-masks": JSON.stringify(validMasks(attrs.masks)) }) },
       // Blends the image into the theme; see image-adapt.ts.
       adaptive: {

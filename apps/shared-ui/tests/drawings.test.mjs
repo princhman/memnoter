@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Editor } from '@tiptap/core';
+import { Schema } from '@tiptap/pm/model';
+import { prosemirrorToYDoc } from '@tiptap/y-tiptap';
 import { editorExtensions } from './support/editor.mjs';
-import { noteDrawingPersistence } from '../src/editor-host/drawings.ts';
+import { commitDrawing, noteDrawingPersistence } from '../src/editor-host/drawings.ts';
 import { noteDrawingOwner } from '../src/lib/drawing.ts';
+import { imageAnnotationSource, parseImageAnnotation, parseInk } from '../src/lib/portable-ink.ts';
+import { hasUnknownContent } from '../src/lib/schema-compatibility.ts';
 import { execEditor } from '../src/editor-host/commands.ts';
 import { browserHarness } from './support/browser.mjs';
 
@@ -63,6 +67,50 @@ test('note owner adapter keeps both source/preview pairs when publishing a confl
       { version: 1, sourceId: 'local-source', previewId: 'local-preview' });
     assert.throws(() => noteDrawingPersistence(editor, { moduleId: 'module', answerId: 'answer', canvasId: 'canvas' }), /not a note/);
   } finally { editor.destroy(); }
+});
+
+test('worksheet image annotations keep the original image and its displayed dimensions', () => {
+  const editor = new Editor({ element: null, extensions: editorExtensions({ collaborative: false }),
+    content: { type: 'doc', content: [{
+      type: 'image', attrs: { imageId: 'answer-image', fileId: 'original', width: 465, height: 155 },
+    }] } });
+  const first = { imageId: 'answer-image', sourceId: 'ink-one', previewId: 'preview-one', expectedSourceId: null };
+  const background = { fileId: 'original', width: 900, height: 300 };
+  const { nodes, marks } = editor.schema.spec;
+  const image = nodes.get('image');
+  const { annotationVersion, ...attrs } = image.attrs;
+  const olderSchema = new Schema({ nodes: nodes.update('image', { ...image, attrs }), marks });
+  const canRead = schema => {
+    const doc = prosemirrorToYDoc(editor.state.doc, 'default');
+    try { return !hasUnknownContent(doc.getXmlFragment('default'), schema); }
+    finally { doc.destroy(); }
+  };
+  try {
+    assert.equal(canRead(olderSchema), true);
+    commitDrawing(editor, first, background);
+    assert.equal(canRead(olderSchema), false, 'older clients must stop before exposing standalone drawing tools');
+    assert.equal(canRead(editor.schema), true);
+    commitDrawing(editor, first, background);
+    const second = { ...first, sourceId: 'ink-two', previewId: 'preview-two', expectedSourceId: 'ink-one' };
+    commitDrawing(editor, second, background);
+    assert.throws(() => commitDrawing(editor, first, background), /changed/);
+    assert.throws(() => commitDrawing(editor, second, { ...background, fileId: 'another-image' }), /removed/);
+    const { fileId, width, height, drawing } = editor.state.doc.firstChild.attrs;
+    assert.deepEqual({ fileId, width, height, drawing }, {
+      fileId: 'original', width: 465, height: 155,
+      drawing: { version: 1, sourceId: 'ink-two', previewId: 'preview-two' },
+    });
+  } finally { editor.destroy(); }
+});
+
+test('an image annotation source can only be opened by the annotation editor', () => {
+  const ink = parseInk({
+    version: 2, nativeData: '', width: 450, height: 150,
+    portable: { version: 1, strokes: [{ tool: 'marker', color: '#facc15', width: 12, points: [{ x: 20, y: 30, pressure: 1 }] }] },
+  });
+  const saved = JSON.parse(JSON.stringify(imageAnnotationSource(ink)));
+  assert.throws(() => parseInk(saved), /unsupported/);
+  assert.deepEqual(parseImageAnnotation(saved), ink);
 });
 
 test('desktop WebKit displays an iPad drawing and retains its editable references through text edits and reopening', async () => {

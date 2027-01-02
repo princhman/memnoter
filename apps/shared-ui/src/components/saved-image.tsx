@@ -35,7 +35,7 @@ import { useDarkTheme } from "@/hooks/use-dark-theme";
 import { useSelector } from "@tanstack/react-store";
 import { requestSyncedFile, syncedFilesStore } from "@/lib/sync/file-requests";
 import { isLocallyPublishedPreview } from "@/editor-host/drawings";
-import { drawingReference } from "@/lib/drawing";
+import { drawingReference, isImageAnnotation } from "@/lib/drawing";
 import { IS_MAC } from "@/lib/platform";
 import { ImageControlsLayer, ImageDescriptionPanel, ImageResizeHandles } from "./image-controls-layer";
 import "./saved-image.css";
@@ -46,6 +46,7 @@ type FilesContextValue = {
   resolveImageSrc?: (src: string) => string | null;
   worksheet?: boolean;
   editDrawing?: (imageId: string, sourceId: string | null) => void;
+  annotateImage?: (imageId: string, backgroundFileId: string, sourceId: string | null, inline: { anchor: HTMLElement; signal: AbortSignal }) => Promise<void>;
   /** Drawing whose newer strokes are only in a local draft; shown with an "Unsaved" badge. */
   unsavedDrawingId?: string | null;
   moduleId?: string;
@@ -65,6 +66,23 @@ export const FilesContext = createContext<FilesContextValue>({
 
 const visiblePreviews = new Set<HTMLElement>();
 const worksheetPreviewSizes = new Map<string, { width: number; height: number }>();
+
+function useImageFileSrc(fileId: string | null, file: FileType | undefined, syncedFiles: number) {
+  const [resolved, setResolved] = useState<{ id: string; path: string }>();
+  useEffect(() => {
+    let active = true;
+    if (!file && fileId) {
+      void invoke<string>("resolve_card_image", { fileId }).then(path => {
+        if (!active) return;
+        if (path) setResolved({ id: fileId, path });
+        else requestSyncedFile(fileId);
+      }).catch(() => { if (active) requestSyncedFile(fileId); });
+    }
+    return () => { active = false; };
+  }, [file, fileId, syncedFiles]);
+  if (file) return convertFileSrc(file.path);
+  return resolved && resolved.id === fileId ? convertFileSrc(resolved.path) : undefined;
+}
 
 export function SavedImageView(props: NodeViewProps) {
   const environment = useEditorHost();
@@ -101,27 +119,25 @@ export function SavedImageView(props: NodeViewProps) {
       updateAttributes({ caption: value || null });
     }
   };
-  const { files, saveImage, readImage, moduleId, editDrawing, unsavedDrawingId, flashcards = true, worksheet = false, resolveImageSrc, embedImage } = useContext(FilesContext);
+  const { files, saveImage, readImage, moduleId, editDrawing, annotateImage, unsavedDrawingId, flashcards = true, worksheet = false, resolveImageSrc, embedImage } = useContext(FilesContext);
   const drawing = drawingReference(node.attrs.drawing);
-  const macDrawing = !!drawing && IS_MAC && isTauri();
-  const drawingAdapts = !!drawing && (environment.isNative || macDrawing);
-  const canEditDrawing = !!drawing && (environment.isNative || !!editDrawing);
+  const annotation = isImageAnnotation(node.attrs.fileId, drawing);
+  const macDrawing = !!drawing && !annotation && IS_MAC && isTauri();
+  const drawingAdapts = !!drawing && !annotation && (environment.isNative || macDrawing);
+  const canAnnotate = !!annotateImage && !!node.attrs.imageId && typeof node.attrs.fileId === "string" && (!drawing || annotation);
+  const canEditDrawing = !!drawing && (annotation ? canAnnotate : environment.isNative || !!editDrawing);
   const previewId = drawing?.previewId ?? node.attrs.fileId;
-  const file = files.get(previewId);
-  const [resolved, setResolved] = useState<{ id: string; path: string }>();
+  const backgroundId: string | null = annotation ? node.attrs.fileId : null;
   // An image from another device may still be downloading; look again when one arrives.
   const syncedFiles = useSelector(syncedFilesStore, (state) => state.version);
-  useEffect(() => {
-    let active = true;
-    if (!file && previewId) void invoke<string>("resolve_card_image", { fileId: previewId }).then(path => {
-      if (active) setResolved({ id: previewId, path });
-    }).catch(() => {
-      if (!active) return;
-      requestSyncedFile(previewId);
-    });
-    return () => { active = false; };
-  }, [file, previewId, syncedFiles]);
-  const currentSrc = file ? convertFileSrc(file.path) : resolved && resolved.id === previewId ? convertFileSrc(resolved.path) : (drawing?.previewId ? null : resolveImageSrc && node.attrs.src ? resolveImageSrc(node.attrs.src) : node.attrs.src);
+  const imageFileSrc = useImageFileSrc(previewId, files.get(previewId), syncedFiles);
+  const backgroundSrc = useImageFileSrc(backgroundId, backgroundId ? files.get(backgroundId) : undefined, syncedFiles);
+  const preferredSrc = imageFileSrc ?? (drawing?.previewId ? null : resolveImageSrc && node.attrs.src ? resolveImageSrc(node.attrs.src) : node.attrs.src);
+  const [failedPreview, setFailedPreview] = useState<{ src: string; syncedFiles: number }>();
+  const previewUnavailable = failedPreview?.src === preferredSrc && failedPreview?.syncedFiles === syncedFiles;
+  const useBackground = annotation && (!preferredSrc || previewUnavailable);
+  const currentSrc = useBackground ? backgroundSrc : preferredSrc;
+  const renderedFileId = useBackground ? backgroundId : previewId;
   const imageId = typeof node.attrs.imageId === "string" ? node.attrs.imageId : null;
   const drawingPreviewId = drawing?.previewId;
   const pictureKey = imageId && JSON.stringify([moduleId, imageId]);
@@ -134,15 +150,21 @@ export function SavedImageView(props: NodeViewProps) {
   const src = currentSrc || (drawingPreviewId ? picture?.src : null);
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const failed = !!currentSrc && failedSource === currentSrc;
-  const waitingForPicture = !!drawingPreviewId && !picture && !failed;
+  const waitingForPicture = !!drawingPreviewId && !picture && !(annotation && backgroundSrc) && !failed;
   const loading = waitingForPicture || (showingPrevious && !failed && !worksheet && !isLocallyPublishedPreview(drawingPreviewId));
   const rememberPicture = (source: string, naturalWidth: number, naturalHeight: number) => {
-    if (!drawingPreviewId) return;
+    if (!drawingPreviewId || useBackground) return;
     if (worksheet && naturalWidth && naturalHeight) {
       rememberPreview(worksheetPreviewSizes, drawingPreviewId, { width: naturalWidth, height: naturalHeight });
     }
     const attrs = latest.current.node.attrs;
     setPicture({ src: source, previewId: drawingPreviewId, width: attrs.width, height: attrs.height, naturalWidth, naturalHeight });
+  };
+  const markImageFailed = (source: string) => {
+    if (annotation && source === preferredSrc) {
+      setFailedPreview({ src: source, syncedFiles });
+      requestSyncedFile(previewId);
+    } else setFailedSource(source);
   };
   const isInline = node.type.isInline;
   const host = useRef<HTMLElement>(null);
@@ -169,6 +191,9 @@ export function SavedImageView(props: NodeViewProps) {
   };
   const image = useRef<HTMLImageElement | null>(null);
   const [controlsAnchor, setControlsAnchor] = useState<HTMLElement | null>(null);
+  const annotationSession = useRef<AbortController | null>(null);
+  const [annotating, setAnnotating] = useState(false);
+  useLayoutEffect(() => () => annotationSession.current?.abort(), [controlsAnchor]);
   const mounted = useRef(true);
   // Ends an image drag still in progress if this view goes away (editor destroyed).
   const cancelMove = useRef<(() => void) | null>(null);
@@ -197,9 +222,20 @@ export function SavedImageView(props: NodeViewProps) {
   }, []);
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
   const openDrawing = () => {
-    if (!drawing || !moduleId || !editor.isEditable) return;
-    if (editDrawing) editDrawing(node.attrs.imageId, drawing.sourceId);
-    else if (environment.isNative) postNativeEvent("editDrawing", { moduleId, imageId: node.attrs.imageId, sourceId: drawing.sourceId });
+    if (!moduleId || !editor.isEditable) return;
+    if (canAnnotate && annotateImage && controlsAnchor && image.current?.naturalWidth && !annotationSession.current) {
+      const session = new AbortController();
+      annotationSession.current = session;
+      setAnnotating(true);
+      void annotateImage(node.attrs.imageId, node.attrs.fileId, drawing?.sourceId ?? null, { anchor: controlsAnchor, signal: session.signal }).finally(() => {
+        annotationSession.current = null;
+        if (mounted.current) setAnnotating(false);
+      });
+    }
+    else if (drawing && !annotation) {
+      if (editDrawing) editDrawing(node.attrs.imageId, drawing.sourceId);
+      else if (environment.isNative) postNativeEvent("editDrawing", { moduleId, imageId: node.attrs.imageId, sourceId: drawing.sourceId });
+    }
   };
   const imagePress = useRef<{ id: number; time: number; x: number; y: number; selectedAtStart: boolean } | null>(null);
   const endImageTap = (event: ReactPointerEvent, cancelled = false) => {
@@ -301,7 +337,7 @@ export function SavedImageView(props: NodeViewProps) {
     } else if (!img.getAttribute("src")) {
       if (adaptive) {
         // Hide the original until its recolored copy is ready.
-        const cached = cachedAdaptedUrl(previewId ?? src, dark);
+        const cached = cachedAdaptedUrl(renderedFileId ?? src, dark);
         if (cached) img.src = cached;
         else {
           img.src = src;
@@ -310,10 +346,10 @@ export function SavedImageView(props: NodeViewProps) {
       } else img.src = src;
       setDisplayedImage({ source: src, url: img.style.opacity === "0" ? "" : img.src });
     }
-    img.onerror = () => setFailedSource(src);
+    img.onerror = () => markImageFailed(src);
     const loaded = () => {
       setFailedSource(null);
-      const showsCurrent = currentSrc && (img.src === new URL(currentSrc, location.href).href || img.src === cachedAdaptedUrl(drawingPreviewId ?? currentSrc, dark));
+      const showsCurrent = currentSrc && (img.src === new URL(currentSrc, location.href).href || img.src === cachedAdaptedUrl(renderedFileId ?? currentSrc, dark));
       if (showsCurrent && img.style.opacity !== "0") {
         rememberPicture(currentSrc, img.naturalWidth, img.naturalHeight);
       }
@@ -323,7 +359,7 @@ export function SavedImageView(props: NodeViewProps) {
     // An already decoded image won't emit another load event for that revision.
     if (img.complete && img.naturalWidth) loaded();
     return () => { img.onload = null; img.onerror = null; };
-  }, [src, currentSrc, drawingPreviewId, dark, adaptive, macDrawing]);
+  }, [src, currentSrc, renderedFileId, drawingPreviewId, dark, adaptive, macDrawing]);
 
   useLayoutEffect(() => {
     if (picture && picture.previewId === drawingPreviewId) {
@@ -350,7 +386,7 @@ export function SavedImageView(props: NodeViewProps) {
     const img = image.current;
     if (!img || !currentSrc) return;
     const src = currentSrc;
-    const fileId = previewId as string | null;
+    const fileId = renderedFileId as string | null;
     const key = fileId ?? src;
     if (img.src === (adaptive ? cachedAdaptedUrl(key, dark) : src)) return;
     let cancelled = false;
@@ -389,11 +425,11 @@ export function SavedImageView(props: NodeViewProps) {
     })().catch((error) => {
       console.error("Failed to adapt image:", error);
       if (!cancelled) {
-        if (!drawingPreviewId) {
+        if (!drawingPreviewId || useBackground) {
           swapImage(img, src);
           setDisplayedImage({ source: src, url: src });
         } else {
-          setFailedSource(src);
+          markImageFailed(src);
         }
       }
     }).finally(() => release?.());
@@ -402,7 +438,7 @@ export function SavedImageView(props: NodeViewProps) {
       stopWaiting?.();
       release?.();
     };
-  }, [currentSrc, adaptive, dark, previewId, readImage, macDrawing]);
+  }, [currentSrc, adaptive, dark, renderedFileId, readImage, macDrawing]);
 
   const commitResize = (width: number | null, height: number | null) => {
     if (!isWriteAdmitted() || editor.isDestroyed || !editor.isEditable) return;
@@ -571,7 +607,7 @@ export function SavedImageView(props: NodeViewProps) {
       {isInline
         ? <span ref={host as RefObject<HTMLSpanElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />
         : <div ref={host as RefObject<HTMLDivElement>} className="note-image-host" onPointerDown={pressImage} onPointerMove={event => { const down = imagePress.current; if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > TAP_MOVEMENT_PX) { imagePress.current = null; lastTap.current = null; } }} onPointerUp={event => endImageTap(event)} onPointerCancel={event => endImageTap(event, true)} onClick={selectImage} onDoubleClick={() => { if (!environment.isNative && !canEditDrawing && src && !failed) { setPreviewOpen(true); } }} />}
-      {drawing && unsavedDrawingId && unsavedDrawingId === node.attrs.imageId && !loading && <span className="note-image-unsaved" title="Open the drawing to continue; its newest strokes are not saved yet.">Unsaved changes</span>}
+      {unsavedDrawingId && unsavedDrawingId === node.attrs.imageId && !loading && <span className="note-image-unsaved" title="Open the drawing to continue; its newest strokes are not saved yet.">Unsaved changes</span>}
       {loading && (
         <span className="note-image-loading" role="status">
           <span>
@@ -581,7 +617,7 @@ export function SavedImageView(props: NodeViewProps) {
         </span>
       )}
       {(!src || failed) && !loading && (drawing
-        ? <Button variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal wrap-anywhere" onClick={openDrawing}>{canEditDrawing ? "Open drawing" : "Drawing (edit on iPad)"}</Button>
+        ? <Button variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal wrap-anywhere" disabled={annotation && !canAnnotate} onClick={openDrawing}>{annotation ? "Open annotation" : canEditDrawing ? "Open drawing" : "Drawing (edit on iPad)"}</Button>
         : <span className="text-sm text-muted-foreground">Image unavailable</span>)}
       {node.attrs.pdfSource && <PdfSourceCaption value={node.attrs.pdfSource} />}
       {editingCaption && editor.isEditable ? (
@@ -614,12 +650,13 @@ export function SavedImageView(props: NodeViewProps) {
             : <>Figure {figureNumber}: {caption}</>}
         </span>
       ) : null}
-      {selected && editor.isEditable && hasImage && controlsAnchor && image.current &&
+      {selected && !annotating && editor.isEditable && hasImage && controlsAnchor && image.current &&
         <ImageResizeHandles anchor={controlsAnchor} image={image.current} availableWidth={getAvailableWidth} onCommit={commitResize} />}
-      {selected && editor.isEditable && (
+      {selected && !annotating && editor.isEditable && (
         <ImageControlsLayer anchor={controlsAnchor}>
           <ImageActionsMenu label="Image actions" finalFocus={environment.isNative || captionFromMenu.current || describing ? false : () => editor.isDestroyed ? null : editor.view.dom}>
-              {isNativeTablet && canEditDrawing && <DropdownMenuItem onClick={openDrawing}><Pencil />Edit drawing</DropdownMenuItem>}
+              {canAnnotate && <DropdownMenuItem disabled={!hasImage || !controlsAnchor} onClick={openDrawing}><Pencil />{annotation ? "Edit annotation" : "Annotate image"}</DropdownMenuItem>}
+              {isNativeTablet && canEditDrawing && !annotation && <DropdownMenuItem onClick={openDrawing}><Pencil />Edit drawing</DropdownMenuItem>}
               {(!isNativeTablet || hasImage) && <DropdownMenuItem disabled={!hasImage} onClick={() => setPreviewOpen(true)}><Maximize2 />Open image full screen</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => { captionFromMenu.current = true; setEditingCaption(true); }}><Subtitles />{caption ? "Edit caption" : "Add caption"}</DropdownMenuItem>
               {caption && <DropdownMenuSub>
@@ -664,7 +701,7 @@ export function SavedImageView(props: NodeViewProps) {
                 }}><Eraser />Remove all masks</DropdownMenuItem>}
               {(!isNativeTablet || canCrop) && <DropdownMenuItem disabled={!canCrop} onClick={() => { if (!validMasks(node.attrs.masks).length || window.confirm("Applying a crop resets all occlusion masks and retires their cards. Undo restores them. Continue to crop?")) setCropOpen(true); }}><Crop />Crop</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => setDescribing(open => !open)}><Captions />Alt text and title</DropdownMenuItem>
-              {!isNativeTablet && drawing && <DropdownMenuItem disabled={!canEditDrawing} onClick={openDrawing}><Pencil />{canEditDrawing ? "Edit drawing" : "Edit on iPad"}</DropdownMenuItem>}
+              {!isNativeTablet && drawing && !annotation && <DropdownMenuItem disabled={!canEditDrawing} onClick={openDrawing}><Pencil />{canEditDrawing ? "Edit drawing" : "Edit on iPad"}</DropdownMenuItem>}
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={deleteNode}><Trash2 />Remove image</DropdownMenuItem>
           </ImageActionsMenu>

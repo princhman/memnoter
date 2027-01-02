@@ -399,6 +399,14 @@ html .image-preview-dialog [data-slot="dialog-close"] {
   height: 44px;
 }
 
+.native-tablet .image-annotation-controls {
+  bottom: max(16px, env(safe-area-inset-bottom), calc(var(--native-bottom-inset, 0px) + 12px));
+}
+.native-tablet .image-annotation-controls [role="toolbar"] > button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 /* Give commands the full height on a phone. The example follows the list
    in the same scroll area instead of taking half of the keyboard gap. */
 .native-phone .note-latex-menu {

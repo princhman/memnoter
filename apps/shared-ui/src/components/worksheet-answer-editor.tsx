@@ -20,6 +20,7 @@ import { SlashCommand } from "./slash-menu";
 import { FilesContext, SavedImage, InlineImage } from "./saved-image";
 import { beginDrawing, commitDrawing, discardEmptyDrawing } from "@/editor-host/drawings";
 import { drawingReference } from "@/lib/drawing";
+import { acknowledgeDraft, openDraft } from "@/lib/portable-draft";
 import { call, capabilities, isNativeHost } from "@/lib/backend";
 import type { FileType } from "@/lib/content";
 import { assertWritable, writeOperation, type WritePermit } from "@/lib/write-lifecycle";
@@ -30,10 +31,11 @@ import { Button } from "./ui/button";
 // Same persisted schema and commands as notes, with a private document and no
 // note module registration, view persistence, indexing or flashcard side effects.
 type DrawingResult = { draftId?: string | null; status: string; source?: FileType; preview?: FileType; width?: number; height?: number; expectedSourceId?: string | null; asCopy: boolean; hasChanges: boolean };
-type PendingDrawing = { imageId: string; sourceId: string | null; result?: DrawingResult; copyId?: string; anchorId?: string };
+type PendingDrawing = { imageId: string; sourceId: string | null; backgroundFileId?: string; result?: DrawingResult; copyId?: string; anchorId?: string };
 type AnswerOwner = { readOnly?: boolean; moduleId: string; attemptId: string; revisionId: string; leafPartId: string; answer?: Bank["answers"][string]; flushDurable: () => Promise<void> };
 const ANSWER_ACTIONS = ["Text", "Table", "Bullet list", "Numbered list", "Code block", "Mermaid diagram", "Quote", "Drawing", "Foldable block", "Image", "Inline math", "Math block", "Add row above", "Add row below", "Add column left", "Add column right", "Delete row", "Delete column", "Toggle header row", "Delete table"];
 function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }: { doc: Y.Doc; label: string; save: (doc: Y.Doc) => void; flush: () => void; owner: AnswerOwner; autoFocus?: boolean; placeholder?: string }) {
+  const canAnnotateImages = !owner.readOnly && (!isNativeHost() || document.documentElement.classList.contains("native-tablet"));
   const storageKey = `worksheet-inline-drawing:${JSON.stringify([owner.moduleId, owner.attemptId, owner.revisionId, owner.leafPartId])}`;
   const [pending, setPending] = useState<PendingDrawing | null>(() => {
     try { const value = JSON.parse(localStorage.getItem(storageKey) || "null"); return value && typeof value.imageId === "string" && (value.sourceId === null || typeof value.sourceId === "string") ? value : null; } catch { return null; }
@@ -51,14 +53,16 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
     moduleId: owner.moduleId, attemptId: owner.attemptId, revisionId: owner.revisionId,
     leafPartId: owner.leafPartId, imageId: draft.imageId, sourceId: draft.sourceId, displayLabel: label,
   });
-  const acknowledgeDrawing = (draft: PendingDrawing, discarded = false) => isNativeHost()
-    ? call("worksheet_drawing_committed", { ...drawingArgs(draft), discarded,
+  const acknowledgeDrawing = (draft: PendingDrawing, discarded = false) => draft.backgroundFileId
+    ? acknowledgeDraft(drawingArgs(draft), draft.result?.draftId ?? openDraft(drawingArgs(draft)).receipt())
+    : isNativeHost() ? call("worksheet_drawing_committed", { ...drawingArgs(draft), discarded,
       publishedSourceId: draft.result?.source?.id, publishedPreviewId: draft.result?.preview?.id })
     : call("drawing_committed", { moduleId: owner.moduleId, imageId: draft.imageId, draftId: draft.result?.draftId });
   const hasDrawing = (current: import("@tiptap/core").Editor, draft: PendingDrawing) => {
     let found = false;
     current.state.doc.descendants(node => {
-      if (["image", "inlineImage"].includes(node.type.name) && node.attrs.imageId === (draft.anchorId ?? draft.imageId) && drawingReference(node.attrs.drawing)) found = true;
+      if (["image", "inlineImage"].includes(node.type.name) && node.attrs.imageId === (draft.anchorId ?? draft.imageId)
+        && (draft.backgroundFileId ? node.attrs.fileId === draft.backgroundFileId : drawingReference(node.attrs.drawing))) found = true;
     });
     return found;
   };
@@ -97,12 +101,17 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
     if (removed) draft = { ...draft, copyId: crypto.randomUUID() };
     const imageId = draft.copyId ?? draft.imageId;
     if (draft.copyId && draft.anchorId !== imageId) {
-      beginDrawing(current, imageId, removed ? current.state.doc.content.size : undefined);
+      if (draft.backgroundFileId) {
+        current.commands.insertContentAt(current.state.doc.content.size, { type: "image", attrs: { imageId, fileId: draft.backgroundFileId } });
+      } else {
+        beginDrawing(current, imageId, removed ? current.state.doc.content.size : undefined);
+      }
       draft = { ...draft, anchorId: imageId };
       retain(draft);
     }
-    commitDrawing(current, { imageId, sourceId: result.source.id, previewId: result.preview.id, expectedSourceId: draft.copyId ? null : result.expectedSourceId ?? null });
-    if (isNativeHost()) {
+    commitDrawing(current, { imageId, sourceId: result.source.id, previewId: result.preview.id, expectedSourceId: draft.copyId ? null : result.expectedSourceId ?? null },
+      draft.backgroundFileId ? { fileId: draft.backgroundFileId, width: result.width, height: result.height } : undefined);
+    if (isNativeHost() && !draft.backgroundFileId) {
       // Reuse the existing image attribute understood by desktop and iOS.
       current.state.doc.descendants((node, position) => {
         if (node.type.name === "image" && node.attrs.imageId === imageId) {
@@ -123,7 +132,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
   };
   // Registered once per editor; always calls the latest runDrawing closure.
   const runDrawingRef = useRef<(current: import("@tiptap/core").Editor) => Promise<void>>(async () => {});
-  const runDrawing = async (current: import("@tiptap/core").Editor, target?: PendingDrawing, retry = false, append = false) => {
+  const runDrawing = async (current: import("@tiptap/core").Editor, target?: PendingDrawing, retry = false, append = false, inline?: { anchor: HTMLElement; signal: AbortSignal }) => {
     if (busy.current || current.isDestroyed || !current.isEditable) return;
     if (pendingRef.current && pendingRef.current.imageId !== target?.imageId) {
       setDrawingError("Save or reopen the retained local drawing before opening another drawing."); return;
@@ -145,14 +154,17 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
         if (!target) beginDrawing(current, draft.imageId, append ? current.state.doc.content.size : undefined);
         retain(pendingRef.current?.imageId === draft.imageId ? { ...pendingRef.current, ...draft } : draft);
         await owner.flushDurable();
-        if (isNativeHost()) {
+        if (isNativeHost() && !draft.backgroundFileId) {
           // Anchor the real question before the shell gives its lower half to
           // PencilKit. The answer editor stays mounted and owns publication.
           current.commands.blur();
           current.view.dom.closest("section")?.scrollIntoView({ block: "start", behavior: "instant" });
           await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         }
-        const result = await call<DrawingResult>(isNativeHost() ? "worksheet_drawing_open" : "edit_drawing", drawingArgs(draft));
+        if (draft.backgroundFileId && !inline) throw new Error("Select the image to edit its annotation.");
+        const result = draft.backgroundFileId
+          ? await (await import("./portable-drawing")).openPortableDrawing({ ...drawingArgs(draft), backgroundFileId: draft.backgroundFileId, inline })
+          : await call<DrawingResult>(isNativeHost() ? "worksheet_drawing_open" : "edit_drawing", drawingArgs(draft));
         assertWritable(permit);
         const latest = mountedEditor.current;
         if (!latest || latest.isDestroyed) throw new Error("Reopen this answer to save its drawing draft.");
@@ -161,7 +173,7 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
           retain(updated);
           await publishDrawing(latest, updated);
         } else if (["empty", "discarded", "unchanged"].includes(result.status) || result.status === "cancel" && !result.hasChanges) {
-          discardEmptyDrawing(latest, draft.imageId); await owner.flushDurable();
+          if (!draft.backgroundFileId) { discardEmptyDrawing(latest, draft.imageId); await owner.flushDurable(); }
           clear();
         } else if (result.status === "active" && !retainedBeforeOpen) {
           if (!target) { discardEmptyDrawing(latest, draft.imageId); await owner.flushDurable(); }
@@ -169,7 +181,11 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
         }
       });
     } catch (cause) {
-      if (pendingRef.current) setDrawingError(`${String(cause)} Your local drawing draft is retained.`);
+      const retained = pendingRef.current;
+      if (retained?.backgroundFileId && !retained.result && !openDraft(drawingArgs(retained)).retained) {
+        clear();
+        setDrawingError(String(cause));
+      } else if (retained) setDrawingError(`${String(cause)} Your local drawing draft is retained.`);
     }
     finally { busy.current = false; setDrawingBusy(false); }
   };
@@ -236,9 +252,16 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
   }), [editor, owner.readOnly]);
   const [recoverable, setRecoverable] = useState(false);
   useEffect(() => {
-    if (owner.readOnly || !isNativeHost() || !pending || drawingBusy || !editor) return;
+    if (owner.readOnly || !pending || drawingBusy || !editor) return;
     // A publication receipt remains recoverable until durable save and native acknowledgement.
     if (pending.result) { setRecoverable(true); return; }
+    if (pending.backgroundFileId) {
+      const hasDraft = !!openDraft(drawingArgs(pending)).retained;
+      setRecoverable(hasDraft);
+      if (!hasDraft) clear();
+      return;
+    }
+    if (!isNativeHost()) return;
     let cancelled = false;
     setRecoverable(false);
     let sourceId = pending.sourceId;
@@ -258,6 +281,9 @@ function AnswerEditor({ doc, label, save, flush, owner, autoFocus, placeholder }
       <FilesContext.Provider value={{ moduleId: owner.moduleId, files, flashcards: false, worksheet: true, saveImage,
         readImage: async fileId => { const read = await call<{ bytes: number[]; file_type: string }>("read_file", { moduleId: owner.moduleId, fileId }); return new Blob([new Uint8Array(read.bytes)], { type: read.file_type }); },
         editDrawing: !owner.readOnly && capabilities.worksheetDrawing ? (imageId, sourceId) => { if (editor) void runDrawing(editor, { imageId, sourceId }); } : undefined,
+        annotateImage: canAnnotateImages ? async (imageId, backgroundFileId, sourceId, inline) => {
+          if (editor) await runDrawing(editor, { imageId, backgroundFileId, sourceId }, false, false, inline);
+        } : undefined,
         unsavedDrawingId: pending && !drawingBusy && (!isNativeHost() || recoverable) ? pending.anchorId ?? pending.imageId : null }}>
         <div className="worksheet-answer-field">
           <EditorContent editor={editor} />
